@@ -20271,6 +20271,71 @@ if (manualSendModal) {
     }
   }
 
+  // ==========================================================================
+  // miniPC LINK DOT (green pulse next to the 設備 tag)
+  // Green  = the machine's miniPC runs the current listener (its /state lists
+  //          live_cycle_count_v1) and answered in the last LINK_STALE_MS.
+  // Red    = it was green on this page, then stopped answering (Wi-Fi / PC / script).
+  // Hidden = no miniPC IP, or only a legacy listener (no capabilities) - legacy
+  //          machines are normal, so they get no warning.
+  // Fed by the existing /state poll + SSE status events: no extra requests.
+  // ==========================================================================
+  const LINK_STALE_MS = 20000;
+  const miniPCLink = {};   // ip -> { lastOk, latest, seenLatest }
+
+  function reportMiniPCLink(ip, state) {
+    if (!ip) return;
+    const l = miniPCLink[ip] || (miniPCLink[ip] = { lastOk: 0, latest: false, seenLatest: false });
+    if (state && typeof state === 'object') {
+      if (Array.isArray(state.capabilities)) {
+        l.latest = state.capabilities.indexOf('live_cycle_count_v1') >= 0;
+      }
+      if (l.latest) { l.lastOk = Date.now(); l.seenLatest = true; }
+    }
+    renderMiniPCLinkDot();
+  }
+
+  function renderMiniPCLinkDot() {
+    const tag = document.getElementById('headerMachineTag');
+    if (!tag) return;
+    let dot = document.getElementById('miniPCLinkDot');
+    if (!dot) {
+      if (!document.getElementById('miniPCLinkDotStyle')) {
+        const st = document.createElement('style');
+        st.id = 'miniPCLinkDotStyle';
+        st.textContent = `
+          .minipc-link-dot { position: relative; display: none; width: 10px; height: 10px; border-radius: 50%;
+            margin-left: -4px; flex-shrink: 0; vertical-align: middle; }
+          .minipc-link-dot.is-on { display: inline-block; background: #12B76A; }
+          .minipc-link-dot.is-on::after { content: ''; position: absolute; inset: 0; border-radius: 50%;
+            background: #12B76A; animation: minipcLinkPulse 1.8s ease-out infinite; }
+          .minipc-link-dot.is-lost { display: inline-block; background: #F04438; }
+          @keyframes minipcLinkPulse { 0% { transform: scale(1); opacity: .7; } 100% { transform: scale(2.6); opacity: 0; } }
+          @media (prefers-reduced-motion: reduce) { .minipc-link-dot.is-on::after { animation: none; } }`;
+        document.head.appendChild(st);
+      }
+      dot = document.createElement('span');
+      dot.id = 'miniPCLinkDot';
+      dot.className = 'minipc-link-dot';
+      dot.setAttribute('role', 'status');
+      tag.insertAdjacentElement('afterend', dot);
+    }
+    const now = Date.now();
+    const ips = getAllCNCMiniPCIPs().filter(ip => miniPCLink[ip] && miniPCLink[ip].seenLatest);
+    const lost = ips.filter(ip => now - miniPCLink[ip].lastOk > LINK_STALE_MS);
+    const on = ips.length > 0 && lost.length === 0;
+    dot.classList.toggle('is-on', on);
+    dot.classList.toggle('is-lost', lost.length > 0);
+    const label = !ips.length ? ''
+      : lost.length ? `miniPC 通信なし / No link: ${lost.join(', ')}`
+      : `miniPC 接続中 / Connected: ${ips.join(', ')}`;
+    dot.title = label;
+    dot.setAttribute('aria-label', label);
+  }
+  // re-check every few seconds so a silent miniPC turns red even when no reply comes
+  setInterval(renderMiniPCLinkDot, 4000);
+  window.renderMiniPCLinkDot = renderMiniPCLinkDot;
+
   // REST State Fetcher (Polls all machines for grouped setup)
   async function pollGatekeeperState() {
     const allIps = getAllCNCMiniPCIPs();
@@ -20289,6 +20354,7 @@ if (manualSendModal) {
               state.hold_reason = null;
             }
           }
+          reportMiniPCLink(ip, state);
           syncGatekeeperState(state, ip, startedAt);
           continue;
         }
@@ -20320,6 +20386,7 @@ if (manualSendModal) {
     es.addEventListener('status', (e) => {
       try {
         const data = JSON.parse(e.data || '{}');
+        reportMiniPCLink(ip, data);
         syncGatekeeperState(data, ip);
       } catch (err) {
         console.error("Error parsing status event:", err);
