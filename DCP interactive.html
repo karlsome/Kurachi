@@ -4761,6 +4761,7 @@
             if (window.SCNA && SCNA.defectSummaryHtml) { const dh = SCNA.defectSummaryHtml(); if (dh) html += row('', '<div style="font-size:.85rem;">' + dh + '</div>'); }
             else if (window.DCPDefects && window.DCPDefects.summaryHtml) { const dh = window.DCPDefects.summaryHtml(); if (dh) html += row('', '<div style="font-size:.85rem;">' + dh + '</div>'); }
             html += row(_t('submit_lbl_good_total'), '<span style="font-weight: bold; color: var(--accent-green);">' + values.totalGood + '</span>');
+            if (typeof window.ozeSpareSummaryRows === 'function') html += window.ozeSpareSummaryRows(row, values.totalGood);
             html += row(_t('submit_lbl_cycle_check'), _t('submit_lbl_first_check') + ': ' + values.photosHatsumono + ' | ' + _t('submit_lbl_last_check') + ': ' + values.photosAtomono);
             html += row(_t('submit_lbl_label_photos'), values.photosMaterial + _t('submit_lbl_photos_unit'));
             html += '</div>';

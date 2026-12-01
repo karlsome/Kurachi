@@ -6085,6 +6085,28 @@ function getOzeRun(sebanggo) {
   run.spare = Array.isArray(run.spare) ? run.spare : [];
   return run;
 }
+// Submit > Data Summary rows for spare (小瀬 only): spare pieces were made on an earlier day and are already in that
+// day's report, so they are NOT added to Qty / Good Total. Shown apart, with their lots, plus good + spare.
+window.ozeSpareSummaryRows = function (row, goodTotal) {
+  try {
+    if (typeof isOzeBoxPage === 'function' && !isOzeBoxPage()) return '';
+    const run = getOzeRun(ozeSebanggo());
+    const spare = (run.spare || []).filter(sp => (parseInt(sp.pieces, 10) || 0) > 0);
+    if (!spare.length) return '';
+    const total = ozeSum(spare, 'pieces');
+    const lines = spare.map(sp => {
+      const lots = (Array.isArray(sp.lots) && sp.lots.length ? sp.lots : [sp.lotNumber]).filter(Boolean).map(ozeEsc).join(', ');
+      return `<div>${sp.pieces} ${ozeL('個', 'pcs')} · ${ozeL('ロット', 'Lot')} ${lots || '---'}` +
+        (sp.sourceBoxId ? ` <span style="color:var(--text-muted,#6B7280);font-size:.85em;">(${ozeL('箱', 'box')} ${ozeEsc(sp.sourceBoxId)})</span>` : '') + `</div>`;
+    }).join('');
+    const good = parseInt(goodTotal, 10);
+    return row(ozeL('予備品から (前回製作分):', 'Partial from spare (made earlier):'),
+        `<b>${total}</b> ${ozeL('個', 'pcs')}<div style="font-size:.9rem;margin-top:2px;">${lines}</div>`) +
+      (Number.isFinite(good)
+        ? row(ozeL('箱入れ合計 (良品 + 予備品):', 'Total boxed (good + spare):'), `<b>${good + total}</b> ${ozeL('個', 'pcs')} <span style="color:var(--text-muted,#6B7280);font-size:.85em;">(${good} + ${total})</span>`)
+        : '');
+  } catch (e) { return ''; }
+};
 function ozePendingSpare(run) { return (run.spare || []).filter(s => !s.used); }
 // Machine pieces in printed boxes (spare pieces in a box were made earlier, so they are not this run's pieces)
 function ozeBoxedPieces(run) { return (run.prints || []).reduce((n, p) => n + Math.max(0, (p.qty || 0) - (p.sparePieces || 0)), 0); }
