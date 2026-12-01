@@ -6100,29 +6100,34 @@ function ozeLiveSinceLastPrint(run) {
   return Math.max(0, ozeGoodNow() - (run.goodAtLastPrint || 0));
 }
 
-const OZE_BTN = {
-  primary: 'background:#16a34a;color:#fff;',
-  warn: 'background:#f59e0b;color:#111;',
-  danger: 'background:#dc2626;color:#fff;',
-  plain: 'background:#e5e7eb;color:#111;',
-};
+// One language: Japanese on a Japanese tablet, English otherwise
+function ozeL(ja, en) {
+  let lang = 'ja';
+  try { lang = (typeof getCurrentLanguage === 'function' ? getCurrentLanguage() : localStorage.getItem('appLanguage')) || 'ja'; } catch (e) { }
+  return lang === 'ja' ? ja : en;
+}
+const OZE_BTN_CLASS = { primary: 'btn btn-primary', warn: 'btn btn-secondary', danger: 'btn btn-secondary', plain: 'btn btn-secondary' };
+const OZE_CARD = 'background:var(--bg-surface,#fff);color:var(--text-main,#101828);border:1px solid var(--border,#e4e7ec);' +
+  'border-radius:var(--card-radius,14px);box-shadow:var(--shadow-pop,0 20px 50px rgba(0,0,0,.25));width:100%;max-height:92vh;overflow:auto;padding:22px;';
 // Own overlay (the page's keypads and modals are not touched). buttons: [{ label, value, kind }] -> Promise(value)
 function ozeDialog(title, html, buttons) {
   return new Promise(resolve => {
     const ov = document.createElement('div');
     ov.className = 'oze-dialog';
-    ov.style.cssText = 'position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px;';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:2147483000;background:rgba(16,24,40,.45);display:flex;align-items:center;justify-content:center;padding:20px;';
     const box = document.createElement('div');
-    box.style.cssText = 'background:#fff;color:#111;border-radius:14px;max-width:540px;width:100%;padding:20px;box-shadow:0 10px 40px rgba(0,0,0,.35);font-size:17px;line-height:1.45;max-height:92vh;overflow:auto;';
-    box.innerHTML = `<div style="font-weight:800;font-size:20px;margin-bottom:10px;">${title}</div><div class="oze-dialog-body">${html || ''}</div>` +
-      '<div class="oze-dialog-btns" style="display:flex;flex-direction:column;gap:10px;margin-top:16px;"></div>';
+    box.style.cssText = OZE_CARD + 'max-width:460px;font-size:15px;line-height:1.5;';
+    box.innerHTML = `<div style="font-weight:800;font-size:19px;margin-bottom:8px;">${title}</div>` +
+      `<div class="oze-dialog-body" style="color:var(--text-muted,#475467);">${html || ''}</div>` +
+      '<div class="oze-dialog-btns" style="display:flex;flex-direction:column;gap:10px;margin-top:18px;"></div>';
     const wrap = box.querySelector('.oze-dialog-btns');
     buttons.forEach(b => {
       const el = document.createElement('button');
       el.type = 'button';
+      el.className = (OZE_BTN_CLASS[b.kind] || OZE_BTN_CLASS.plain) + ' btn-full';
       el.innerHTML = b.label;
       el.dataset.ozeValue = b.value;
-      el.style.cssText = 'min-height:56px;font-size:18px;font-weight:700;border-radius:10px;border:none;cursor:pointer;padding:8px 12px;' + (OZE_BTN[b.kind] || OZE_BTN.plain);
+      el.style.cssText = 'min-height:52px;font-size:16px;' + (b.kind === 'danger' ? 'color:var(--red,#dc2626);' : '');
       el.onclick = () => { ov.remove(); resolve(b.value); };
       wrap.appendChild(el);
     });
@@ -6138,20 +6143,21 @@ function ozeNumberPad(title, sub, initial, allowHyphen) {
     let suggested = val !== ''; // a suggested value is replaced by the first key, not appended to (70 + "70" must not become 7070)
     const ov = document.createElement('div');
     ov.className = 'oze-dialog oze-pad';
-    ov.style.cssText = 'position:fixed;inset:0;z-index:2147483001;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px;';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:2147483001;background:rgba(16,24,40,.45);display:flex;align-items:center;justify-content:center;padding:20px;';
     const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', allowHyphen ? '-' : 'C', '0', '⌫'];
-    ov.innerHTML = '<div style="background:#fff;color:#111;border-radius:14px;width:100%;max-width:380px;padding:18px;">' +
-      `<div style="font-weight:800;font-size:19px;">${title}</div><div style="color:#555;font-size:14px;margin:4px 0 10px;">${sub || ''}</div>` +
-      '<div class="oze-pad-val" style="font-size:34px;font-weight:900;text-align:right;border:2px solid #d1d5db;border-radius:10px;padding:6px 12px;min-height:56px;margin-bottom:10px;"></div>' +
+    ov.innerHTML = `<div style="${OZE_CARD}max-width:360px;">` +
+      `<div style="font-weight:800;font-size:18px;">${title}</div><div style="color:var(--text-muted,#475467);font-size:14px;margin:4px 0 12px;">${sub || ''}</div>` +
+      '<div class="oze-pad-val" style="font-size:32px;font-weight:800;text-align:right;border:1px solid var(--border-strong,#d0d5dd);border-radius:10px;padding:6px 12px;min-height:54px;margin-bottom:12px;"></div>' +
       '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;">' +
-      keys.map(k => `<button type="button" data-k="${k}" style="min-height:58px;font-size:24px;font-weight:800;border-radius:10px;border:none;background:#f3f4f6;">${k}</button>`).join('') +
-      '</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">' +
-      `<button type="button" data-k="cancel" style="min-height:56px;font-size:18px;font-weight:700;border-radius:10px;border:none;${OZE_BTN.plain}">キャンセル / Cancel</button>` +
-      `<button type="button" data-k="ok" style="min-height:56px;font-size:18px;font-weight:700;border-radius:10px;border:none;${OZE_BTN.primary}">OK</button>` +
+      keys.map(k => `<button type="button" class="btn btn-secondary" data-k="${k}" style="min-height:56px;font-size:22px;">${k}</button>`).join('') +
+      '</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;">' +
+      `<button type="button" class="btn btn-secondary" data-k="cancel" style="min-height:52px;">${ozeL('キャンセル', 'Cancel')}</button>` +
+      '<button type="button" class="btn btn-primary" data-k="ok" style="min-height:52px;">OK</button>' +
       '</div></div>';
-    const show = () => { const el = ov.querySelector('.oze-pad-val'); el.textContent = val; el.style.color = suggested ? '#9ca3af' : '#111'; };
+    const show = () => { const el = ov.querySelector('.oze-pad-val'); el.textContent = val; el.style.color = suggested ? 'var(--text-soft,#98a2b3)' : 'inherit'; };
     ov.addEventListener('click', e => {
-      const k = e.target && e.target.dataset ? e.target.dataset.k : null;
+      const t = e.target && e.target.closest ? e.target.closest('[data-k]') : null;
+      const k = t ? t.dataset.k : null;
       if (!k) return;
       if (k === 'cancel') { ov.remove(); resolve(null); return; }
       if (k === 'ok') { ov.remove(); resolve(val); return; }
@@ -6174,42 +6180,39 @@ async function ozeAskBox(qtyLabel, run) {
   const spareSum = ozeSum(pending, 'pieces');
   const live = ozeLiveSinceLastPrint(run);
   const last = run.prints[run.prints.length - 1];
-  let html = '<div style="color:#555;font-size:15px;">収容数 / Box quantity</div>' +
-    `<div style="font-size:44px;font-weight:900;line-height:1.1;">${full || '—'}</div>` +
-    `<div style="color:#555;font-size:15px;margin-top:4px;">${ozeEsc(ozeSebanggo())} · 箱 / box #${run.prints.length + 1}</div>`;
+  let html = `${ozeEsc(ozeSebanggo())} · ${ozeL('箱', 'Box')} ${run.prints.length + 1} · ${ozeL('収容数', 'Box quantity')} <b>${full || '—'}</b>`;
   if (spareSum) {
-    html += `<div style="margin-top:10px;padding:8px 10px;border-radius:8px;background:#eff6ff;">スペア ${spareSum} 個を含む (${pending.map(s => ozeEsc(s.lotNumber)).join(', ')}) / ` +
-      `includes ${spareSum} pcs from spare</div>`;
+    html += `<div style="margin-top:6px;">${ozeL(`スペア ${spareSum} 個を含む`, `Includes ${spareSum} pcs from spare`)} (${pending.map(s => ozeEsc(s.lotNumber)).join(', ')})</div>`;
   }
   if (live != null) {
-    html += `<div style="margin-top:10px;padding:8px 10px;border-radius:8px;background:#f0fdf4;">前回ラベル以降の良品 (カウンター) / Good pieces since last label (counter): <b>${live}</b></div>`;
+    html += `<div style="margin-top:6px;">${ozeL('前回ラベル以降の良品 (カウンター)', 'Good pieces since the last label (counter)')}: <b>${live}</b></div>`;
   }
   const buttons = [];
-  if (full) buttons.push({ label: `満杯 ${full} 個 — 印刷<br><small>Box full — Print</small>`, value: 'full', kind: 'primary' });
-  buttons.push({ label: '満杯ではない — 数量を入力<br><small>Not full — enter the count</small>', value: 'partial', kind: 'warn' });
+  if (full) buttons.push({ label: ozeL(`満杯 (${full} 個) — 印刷`, `Full (${full} pcs) — Print`), value: 'full', kind: 'primary' });
+  buttons.push({ label: ozeL('満杯ではない — 数量を入力', 'Not full — enter the count'), value: 'partial', kind: 'warn' });
   if (last && run.lastQuery) {
-    buttons.push({ label: `前回のラベルを再印刷 (${ozeEsc(last.boxId || 'IDなし / no ID')})<br><small>Reprint last label — same box</small>`, value: 'reprint', kind: 'plain' });
+    buttons.push({ label: ozeL('前回のラベルを再印刷', 'Reprint the last label'), value: 'reprint', kind: 'plain' });
   }
-  buttons.push({ label: 'キャンセル / Cancel', value: 'cancel', kind: 'plain' });
-  let choice = await ozeDialog('この箱は満杯ですか？ / Is this box full?', html, buttons);
+  buttons.push({ label: ozeL('キャンセル', 'Cancel'), value: 'cancel', kind: 'plain' });
+  let choice = await ozeDialog(ozeL('この箱は満杯ですか？', 'Is this box full?'), html, buttons);
 
   if (choice === 'full' && live != null && live + spareSum < full) {
-    choice = await ozeDialog('カウンターと合いません / Counter does not match',
-      `カウンターでは前回ラベル以降 <b>${live + spareSum}</b> 個です (収容数 ${full})。<br>The counter shows only <b>${live + spareSum}</b> pcs since the last label (box ${full}).`,
-      [{ label: `数量を入力 / Enter the real count`, value: 'partial', kind: 'warn' },
-       { label: `満杯として印刷 / Print as full anyway`, value: 'full', kind: 'danger' },
-       { label: 'キャンセル / Cancel', value: 'cancel', kind: 'plain' }]);
+    choice = await ozeDialog(ozeL('カウンターと合いません', 'Counter does not match'),
+      ozeL(`カウンターでは前回ラベル以降 <b>${live + spareSum}</b> 個です (収容数 ${full})。`, `The counter shows only <b>${live + spareSum}</b> pcs since the last label (box quantity ${full}).`),
+      [{ label: ozeL('数量を入力', 'Enter the real count'), value: 'partial', kind: 'primary' },
+       { label: ozeL('満杯として印刷', 'Print as full anyway'), value: 'full', kind: 'danger' },
+       { label: ozeL('キャンセル', 'Cancel'), value: 'cancel', kind: 'plain' }]);
   }
   if (choice === 'full') return { kind: 'full', qty: full };
   if (choice === 'reprint') return { kind: 'reprint' };
   if (choice !== 'partial') return { kind: 'cancel' };
 
   const hint = live != null ? Math.min(live + spareSum, full ? full - 1 : live + spareSum) : '';
-  const raw = await ozeNumberPad('この箱の実数 / Pieces in this box', full ? `収容数 ${full} 個未満 / less than ${full}` : '', hint || '');
+  const raw = await ozeNumberPad(ozeL('この箱の実数', 'Pieces in this box'), full ? ozeL(`収容数 ${full} 個未満`, `Less than ${full}`) : '', hint || '');
   if (raw == null) return { kind: 'cancel' };
   const n = parseInt(raw, 10);
-  if (!(n > 0)) { ozeToast('数量を入力してください / Enter a count above 0'); return { kind: 'cancel' }; }
-  if (full && n > full) { ozeToast(`収容数 ${full} を超えています / More than the box quantity ${full}`, 5000); return { kind: 'cancel' }; }
+  if (!(n > 0)) { ozeToast(ozeL('数量を入力してください', 'Enter a count above 0')); return { kind: 'cancel' }; }
+  if (full && n > full) { ozeToast(ozeL(`収容数 ${full} を超えています`, `More than the box quantity ${full}`), 5000); return { kind: 'cancel' }; }
   if (full && n === full) return { kind: 'full', qty: full };
   return { kind: 'partial', qty: n };
 }
@@ -6228,7 +6231,7 @@ async function postOzeBox(body) {
 // Print with the box ID appended to the QR value (qrBase = "品番,収容数" exactly as it is in the query)
 async function sendLabelWithOzeBoxId(query, qrBase, qtyLabel) {
   if (!isOzeBoxPage()) { sendBrotherPrint(query); return; }
-  if (window.__ozePrintBusy) { ozeToast('印刷中です / Already printing'); return; }
+  if (window.__ozePrintBusy) { ozeToast(ozeL('印刷中です', 'Already printing')); return; }
   window.__ozePrintBusy = true;
   try {
     const sebanggo = ozeSebanggo();
@@ -6294,7 +6297,7 @@ async function sendLabelWithOzeBoxId(query, qrBase, qtyLabel) {
       console.log('🏷️ OZE box ID:', boxId);
       logTabletAction('Label printed with box ID', 'Completed', { boxId, qr: `${qrBase},${boxId}`, partial, qty }).catch(() => { });
     } else {
-      ozeToast('ボックスIDなしで印刷しました (サーバー未接続) / Printed without a box ID (server unreachable)', 5000);
+      ozeToast(ozeL('ボックスIDなしで印刷しました (サーバー未接続)', 'Printed without a box ID (server unreachable)'), 5000);
       logTabletAction('Label printed without box ID', 'in-progress', { qr: qrBase, partial, qty }).catch(() => { });
     }
     // The physical box exists even without an ID: record the print either way
@@ -6306,7 +6309,7 @@ async function sendLabelWithOzeBoxId(query, qrBase, qtyLabel) {
     run.lastQuery = query;
     writeOzeRun(run);
     ozeRefreshSpareField();
-    if (partial) ozeToast(`部分箱 ${qty} 個を印刷 / Partial box of ${qty} pcs printed`, 4000);
+    if (partial) ozeToast(ozeL(`部分箱 ${qty} 個を印刷`, `Partial box of ${qty} pcs printed`), 4000);
     sendBrotherPrint(query);
   } finally {
     window.__ozePrintBusy = false;
@@ -6322,7 +6325,7 @@ function ozeRefreshSpareField() {
   const n = ozeSum(pending, 'pieces');
   inp.value = n ? String(n) : '';
   const used = run && Array.isArray(run.spare) ? run.spare.filter(s => s.used).length : 0;
-  inp.placeholder = used ? `0 (${used} 済 / used)` : '0';
+  inp.placeholder = used ? `0 (${used} ${ozeL('済', 'used')})` : '0';
 }
 function ozeKnownLots(run) {
   const out = [];
@@ -6332,25 +6335,25 @@ function ozeKnownLots(run) {
 }
 async function ozeAddSpare() {
   const sebanggo = ozeSebanggo();
-  if (!sebanggo) { ozeToast('先に背番号を選んでください / Choose the 背番号 first'); return; }
-  const raw = await ozeNumberPad('スペアの数量 / Spare quantity', 'スペアから箱に入れる数 (個) / Pieces taken from spare into the next box', '');
+  if (!sebanggo) { ozeToast(ozeL('先に背番号を選んでください', 'Choose the 背番号 first')); return; }
+  const raw = await ozeNumberPad(ozeL('スペアの数量', 'Spare quantity'), ozeL('スペアから次の箱に入れる数', 'Pieces taken from spare into the next box'), '');
   if (raw == null) return;
   const pieces = parseInt(raw, 10);
-  if (!(pieces > 0)) { ozeToast('数量を入力してください / Enter a count above 0'); return; }
+  if (!(pieces > 0)) { ozeToast(ozeL('数量を入力してください', 'Enter a count above 0')); return; }
   const full = parseInt(document.getElementById('収容数')?.value, 10) || 0;
   if (full && pieces >= full) {
-    const ok = await ozeDialog('確認 / Check', `スペア ${pieces} 個は収容数 ${full} 以上です。<br>Spare ${pieces} pcs is a full box (${full}) or more.`,
-      [{ label: 'このまま追加 / Add anyway', value: 'yes', kind: 'warn' }, { label: 'キャンセル / Cancel', value: 'no', kind: 'plain' }]);
+    const ok = await ozeDialog(ozeL('確認', 'Check'), ozeL(`スペア ${pieces} 個は収容数 ${full} 以上です。`, `Spare ${pieces} pcs is a full box (${full}) or more.`),
+      [{ label: ozeL('このまま追加', 'Add anyway'), value: 'yes', kind: 'primary' }, { label: ozeL('キャンセル', 'Cancel'), value: 'no', kind: 'plain' }]);
     if (ok !== 'yes') return;
   }
   let run = getOzeRun(sebanggo);
   const lots = ozeKnownLots(run);
-  const pick = await ozeDialog(`スペアのロット番号 / Spare lot number`, `${pieces} 個 / pcs`,
+  const pick = await ozeDialog(ozeL('スペアのロット番号', 'Spare lot number'), ozeL(`${pieces} 個`, `${pieces} pcs`),
     lots.map((l, i) => ({ label: ozeEsc(l), value: 'lot:' + i, kind: 'plain' }))
-      .concat([{ label: '他のロット (入力) / Other lot (type it)', value: 'other', kind: 'warn' }, { label: 'キャンセル / Cancel', value: 'cancel', kind: 'plain' }]));
+      .concat([{ label: ozeL('他のロット (入力)', 'Other lot (type it)'), value: 'other', kind: 'plain' }, { label: ozeL('キャンセル', 'Cancel'), value: 'cancel', kind: 'plain' }]));
   let lotNumber = null;
   if (pick && pick.startsWith('lot:')) lotNumber = lots[parseInt(pick.slice(4), 10)];
-  else if (pick === 'other') lotNumber = await ozeNumberPad('スペアのロット番号 / Spare lot number', `${pieces} 個 / pcs`, '', true);
+  else if (pick === 'other') lotNumber = await ozeNumberPad(ozeL('スペアのロット番号', 'Spare lot number'), ozeL(`${pieces} 個`, `${pieces} pcs`), '', true);
   if (!lotNumber || !String(lotNumber).trim()) return;
   run = getOzeRun(sebanggo);
   run.spare.push({ id: ozeUid('sp-'), pieces, lotNumber: String(lotNumber).trim(), at: new Date().toISOString(), worker: document.getElementById('Machine Operator')?.value || '', used: false, boxId: null });
@@ -6361,16 +6364,16 @@ async function ozeAddSpare() {
 async function ozeOpenSpareManager() {
   for (;;) {
     const run = getOzeRun(ozeSebanggo());
-    const rows = run.spare.map((s, i) => `<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid #eee;">` +
-      `<span><b>${s.pieces}</b> 個 · ${ozeEsc(s.lotNumber)}</span><span style="color:#555;font-size:14px;">${s.used ? '→ ' + ozeEsc(s.boxId || 'IDなし / no ID') : '次の箱 / next box'}</span></div>`).join('');
+    const rows = run.spare.map((s, i) => `<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--border,#eee);">` +
+      `<span style="color:var(--text-main,#101828);"><b>${s.pieces}</b> ${ozeL('個', 'pcs')} · ${ozeEsc(s.lotNumber)}</span><span style="font-size:14px;">${s.used ? '→ ' + ozeEsc(s.boxId || ozeL('IDなし', 'no ID')) : ozeL('次の箱', 'next box')}</span></div>`).join('');
     const pending = ozePendingSpare(run);
-    const html = (rows || '<div style="color:#777;">なし / None</div>') +
-      `<div style="text-align:right;font-weight:800;margin-top:8px;">次の箱に入る / Goes into the next box: ${ozeSum(pending, 'pieces')} 個</div>` +
-      '<div style="color:#555;font-size:13px;margin-top:6px;">スペアは加工数に含まれません / Spare is not part of Process Quantity.</div>';
-    const buttons = [{ label: '＋ 追加 / Add', value: 'add', kind: 'primary' }]
-      .concat(run.spare.map((s, i) => s.used ? null : { label: `✕ 削除 ${s.pieces} 個 · ${ozeEsc(s.lotNumber)} / Remove`, value: 'del:' + s.id, kind: 'danger' }).filter(Boolean))
-      .concat([{ label: '閉じる / Close', value: 'close', kind: 'plain' }]);
-    const v = await ozeDialog('スペアからの部分数 / Partial from spare', html, buttons);
+    const html = (rows || `<div>${ozeL('なし', 'None')}</div>`) +
+      `<div style="text-align:right;font-weight:800;margin-top:8px;color:var(--text-main,#101828);">${ozeL('次の箱に入る', 'Goes into the next box')}: ${ozeSum(pending, 'pieces')} ${ozeL('個', 'pcs')}</div>` +
+      `<div style="font-size:13px;margin-top:6px;">${ozeL('スペアは加工数に含まれません', 'Spare is not part of Process Quantity')}</div>`;
+    const buttons = [{ label: ozeL('＋ 追加', '+ Add'), value: 'add', kind: 'primary' }]
+      .concat(run.spare.map((s, i) => s.used ? null : { label: ozeL(`✕ 削除 ${s.pieces} 個 · ${ozeEsc(s.lotNumber)}`, `✕ Remove ${s.pieces} pcs · ${ozeEsc(s.lotNumber)}`), value: 'del:' + s.id, kind: 'danger' }).filter(Boolean))
+      .concat([{ label: ozeL('閉じる', 'Close'), value: 'close', kind: 'plain' }]);
+    const v = await ozeDialog(ozeL('スペアからの部分数', 'Partial from spare'), html, buttons);
     if (v === 'add') { await ozeAddSpare(); continue; }
     if (v && v.startsWith('del:')) {
       const r = getOzeRun(ozeSebanggo());
@@ -6390,7 +6393,7 @@ function ozeMountSpareField() {
   const box = document.createElement('div');
   box.className = 'form-group';
   box.id = 'ozePartialSpareGroup';
-  box.innerHTML = '<label for="ozePartialSpare">スペアからの部分数 / Partial from spare</label>' +
+  box.innerHTML = `<label for="ozePartialSpare">${ozeL('スペアからの部分数', 'Partial from spare')}</label>` +
     '<input type="text" id="ozePartialSpare" class="tap-field" readonly placeholder="0">';
   group.parentNode.insertBefore(box, group.nextSibling);
   document.getElementById('ozePartialSpare').addEventListener('click', ozeOpenSpareManager);
@@ -6414,11 +6417,11 @@ window.ozeCheckBoxesBeforeSubmit = async function () {
 
   const pending = ozePendingSpare(r);
   if (pending.length) {
-    const v = await ozeDialog('箱に入っていないスペア / Spare not in a box',
-      `スペア ${ozeSum(pending, 'pieces')} 個 (${pending.map(s => ozeEsc(s.lotNumber)).join(', ')}) は、まだどの箱にも入っていません。<br>` +
-      `Spare ${ozeSum(pending, 'pieces')} pcs was added but no label was printed after it.`,
-      [{ label: '戻る (ラベルを印刷) / Back (print a label)', value: 'back', kind: 'primary' },
-       { label: 'スペアを削除して送信 / Remove the spare and submit', value: 'drop', kind: 'warn' }]);
+    const v = await ozeDialog(ozeL('箱に入っていないスペア', 'Spare not in a box'),
+      ozeL(`スペア ${ozeSum(pending, 'pieces')} 個 (${pending.map(s => ozeEsc(s.lotNumber)).join(', ')}) は、まだどの箱にも入っていません。`,
+        `Spare ${ozeSum(pending, 'pieces')} pcs (${pending.map(s => ozeEsc(s.lotNumber)).join(', ')}) was added but no label was printed after it.`),
+      [{ label: ozeL('戻る (ラベルを印刷)', 'Back (print a label)'), value: 'back', kind: 'primary' },
+       { label: ozeL('スペアを削除して送信', 'Remove the spare and submit'), value: 'drop', kind: 'plain' }]);
     if (v !== 'drop') return false;
     r.spare = r.spare.filter(s => s.used);
     writeOzeRun(r);
@@ -6426,18 +6429,19 @@ window.ozeCheckBoxesBeforeSubmit = async function () {
   }
 
   if (left > 0 && kept !== left) {
-    const lines = `良品 / Good: <b>${good}</b> 個<br>印刷した箱 / In printed boxes: <b>${boxed}</b> 個 (${r.prints.length} 箱 / boxes)<br>` +
-      `<span style="color:#b45309;font-weight:800;">箱に入っていない / Not in a box: ${left} 個</span>`;
+    const lines = `${ozeL('良品', 'Good')}: <b>${good}</b> ${ozeL('個', 'pcs')}<br>` +
+      `${ozeL('印刷した箱', 'In printed boxes')}: <b>${boxed}</b> ${ozeL('個', 'pcs')} (${r.prints.length} ${ozeL('箱', 'boxes')})<br>` +
+      `<span style="color:#b45309;font-weight:800;">${ozeL('箱に入っていない', 'Not in a box')}: ${left} ${ozeL('個', 'pcs')}</span>`;
     const buttons = [];
-    if (!full || left < full) buttons.push({ label: `部分箱 ${left} 個を印刷<br><small>Print a partial box of ${left}</small>`, value: 'print', kind: 'primary' });
-    else buttons.push({ label: `ラベルを印刷 (満杯の箱)<br><small>Print a label (full box) — ${left} pcs are not boxed</small>`, value: 'printfull', kind: 'primary' });
-    buttons.push({ label: `スペア (在庫) として保管: ${left} 個<br><small>Keep ${left} pcs as spare (在庫)</small>`, value: 'spare', kind: 'warn' });
-    buttons.push({ label: '戻る / Back', value: 'back', kind: 'plain' });
-    const v = await ozeDialog('残りがあります / Pieces left over', lines, buttons);
+    if (!full || left < full) buttons.push({ label: ozeL(`部分箱 ${left} 個を印刷`, `Print a partial box of ${left}`), value: 'print', kind: 'primary' });
+    else buttons.push({ label: ozeL('ラベルを印刷 (満杯の箱)', 'Print a label (full box)'), value: 'printfull', kind: 'primary' });
+    buttons.push({ label: ozeL(`スペア (在庫) として保管: ${left} 個`, `Keep ${left} pcs as spare (在庫)`), value: 'spare', kind: 'plain' });
+    buttons.push({ label: ozeL('戻る', 'Back'), value: 'back', kind: 'plain' });
+    const v = await ozeDialog(ozeL('残りがあります', 'Pieces left over'), lines, buttons);
     if (v === 'print' || v === 'printfull') {
       if (v === 'print') window.__ozeForceBoxQty = left;
       if (typeof printLabel === 'function') printLabel();
-      ozeToast('印刷後にもう一度送信してください / Submit again after the label is printed', 5000);
+      ozeToast(ozeL('印刷後にもう一度送信してください', 'Submit again after the label is printed'), 5000);
       return false;
     }
     if (v !== 'spare') return false;
@@ -6449,12 +6453,12 @@ window.ozeCheckBoxesBeforeSubmit = async function () {
   }
 
   if (left < 0) {
-    const v = await ozeDialog('ラベルが多すぎます / More labels than pieces',
-      `印刷した箱 / In printed boxes: <b>${boxed}</b> 個<br>良品 / Good: <b>${good}</b> 個<br>` +
-      `<span style="color:#dc2626;font-weight:800;">${-left} 個多い / ${-left} pcs too many</span><br>` +
-      'ショット数・不良数・部分箱を確認してください。<br>Check the shot count, the defects and partial boxes.',
-      [{ label: '戻って確認 / Back to check', value: 'back', kind: 'primary' },
-       { label: 'このまま送信 / Submit anyway', value: 'go', kind: 'danger' }]);
+    const v = await ozeDialog(ozeL('ラベルが多すぎます', 'More labels than pieces'),
+      `${ozeL('印刷した箱', 'In printed boxes')}: <b>${boxed}</b> ${ozeL('個', 'pcs')}<br>${ozeL('良品', 'Good')}: <b>${good}</b> ${ozeL('個', 'pcs')}<br>` +
+      `<span style="color:#dc2626;font-weight:800;">${ozeL(`${-left} 個多い`, `${-left} pcs too many`)}</span><br>` +
+      ozeL('ショット数・不良数・部分箱を確認してください。', 'Check the shot count, the defects and partial boxes.'),
+      [{ label: ozeL('戻って確認', 'Back to check'), value: 'back', kind: 'primary' },
+       { label: ozeL('このまま送信', 'Submit anyway'), value: 'go', kind: 'danger' }]);
     if (v !== 'go') return false;
     r.mismatch = { labelled: boxed, good, at: new Date().toISOString() };
     writeOzeRun(r);
