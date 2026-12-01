@@ -9499,6 +9499,9 @@ app.post('/api/approval-paginate', async (req, res) => {
     const offsetHours = -timezoneOffset / 60;
     const offsetSign = offsetHours >= 0 ? '+' : '';
     const offsetString = `${offsetSign}${String(Math.floor(Math.abs(offsetHours))).padStart(2, '0')}:${String(Math.round((Math.abs(offsetHours) % 1) * 60)).padStart(2, '0')}`;
+    // Date/time mismatch checks compare the typed Date/Time with the save time in the RECORD's factory clock:
+    // SCNA (Indiana) types its own local time, so its save time is read in America/Indiana/Indianapolis.
+    const recordTimezone = { $cond: [{ $eq: ['$工場', 'SCNA'] }, 'America/Indiana/Indianapolis', offsetString] };
 
     // Add non-date filters
     Object.keys(filters).forEach(key => {
@@ -9542,13 +9545,13 @@ app.post('/api/approval-paginate', async (req, res) => {
             $dateToString: {
               format: "%Y-%m-%d",
               date: { $toDate: "$_id" },
-              timezone: offsetString,
+              timezone: recordTimezone,
             }
           },
           // Flag if user-entered Date doesn't match ObjectId date
           _hasDateMismatch: {
             $cond: {
-              if: { $ne: ["$Date", { $dateToString: { format: "%Y-%m-%d", date: { $toDate: "$_id" }, timezone: offsetString } }] },
+              if: { $ne: ["$Date", { $dateToString: { format: "%Y-%m-%d", date: { $toDate: "$_id" }, timezone: recordTimezone } }] },
               then: 1,
               else: 0
             }
@@ -9558,7 +9561,7 @@ app.post('/api/approval-paginate', async (req, res) => {
             $dateToString: {
               format: "%H:%M",
               date: { $toDate: "$_id" },
-              timezone: offsetString,
+              timezone: recordTimezone,
             }
           },
           // Flag if Time_end is off by more than 30 minutes
@@ -9594,7 +9597,7 @@ app.post('/api/approval-paginate', async (req, res) => {
                                         $dateToString: {
                                           format: "%H",
                                           date: { $toDate: "$_id" },
-                                          timezone: offsetString,
+                                          timezone: recordTimezone,
                                         }
                                       }
                                     },
@@ -9606,7 +9609,7 @@ app.post('/api/approval-paginate', async (req, res) => {
                                     $dateToString: {
                                       format: "%M",
                                       date: { $toDate: "$_id" },
-                                      timezone: offsetString,
+                                      timezone: recordTimezone,
                                     }
                                   }
                                 }
@@ -13560,6 +13563,177 @@ async function computeLiveProduction(factory, date) {
         return { bySerial, machines };
 }
 
+// ==================== Live defects (freyaAdmin2: 3D machine panel + NG alert, Daily Report "right now") ====================
+// GET  /api/defects/live?factory=小瀬&date=2026-12-01
+//   -> { machines: [{ machine, 背番号, sessionID, worker, pieces, ng, pct, defects: [{ key, name, count }], over, alert,
+//                     ack: { by, at, ng, pct } | null, acks: [...] }], rule: {...} }
+//   What each running machine's live NG is made of, from the defect button presses the tablets already log in tabletLogDB
+//   ("Counter 18 incremented" on the classic page = 疵引不良, "Defect <name> incremented" on the dynamic defect list).
+//   pieces / NG come from the same numbers as /api/planner/live-production (NG = the tablet's live total).
+// POST /api/defects/ack { factory, date, machine, 背番号, sessionID, ng, pieces, pct, defects, by, role }
+//   An admin acknowledged a machine's NG alert -> Sasaki_Coating_MasterDB.freyaAdmin2Logs (who / when / what it was).
+//   The same collection also holds the Daily Report comments / checks (dailyReports.js), told apart by `type`.
+// Alert: NG >= 3% of the run's pieces and at least 5 NG. After an acknowledgement it stays quiet for that run (session)
+// unless NG grows by 3+ or the % rises by 1 point more.
+const DEFECT_ALERT_RULE = { pct: 3, minNg: 5, realertNg: 3, realertPct: 1 };
+const DEFECT_ACK_COLLECTION = 'freyaAdmin2Logs';
+const LIVE_DEFECTS_TTL_MS = 5000;
+const liveDefectsCache = new Map(); // key -> { at, promise }
+const CLASSIC_COUNTER_NAMES = { 18: '疵引不良', 19: '加工不良', 20: 'その他', 12: '検査 その他' };
+
+function liveDefectFromLog(log) {
+    const action = String(log.Action || '');
+    const add = log.AdditionalData || {};
+    let m = action.match(/^Counter (\d+) (incremented|decremented)$/);
+    if (m) {
+        const n = Number(m[1]);
+        const name = CLASSIC_COUNTER_NAMES[n] || (n >= 1 && n <= 11 ? `検査 ${n}` : `Counter ${n}`);
+        return { key: `c${n}`, name, value: Number(add.newValue) };
+    }
+    m = action.match(/^Defect (.+) (incremented|decremented)$/);
+    if (m) {
+        const name = String(add.defect || m[1]);
+        // Grouped tablet (dynamic list): also the pressed machine and its own count
+        const machine = add.machine ? String(add.machine).trim().toUpperCase() : '';
+        return { key: `d:${add.defectId || name}`, name, value: Number(add.newValue), machine, machineValue: Number(add.machineValue) };
+    }
+    return null;
+}
+
+function cachedLiveProduction(factory, date) {
+    const cacheKey = `${factory}|${date}`;
+    const hit = liveProductionCache.get(cacheKey);
+    if (hit && Date.now() - hit.at < LIVE_PRODUCTION_TTL_MS) return hit.promise;
+    const promise = computeLiveProduction(factory, date);
+    liveProductionCache.set(cacheKey, { at: Date.now(), promise });
+    promise.catch(() => { if (liveProductionCache.get(cacheKey)?.promise === promise) liveProductionCache.delete(cacheKey); });
+    return promise;
+}
+
+async function computeLiveDefects(factory, date) {
+    const submittedDb = client.db('submittedDB');
+    const [live, logs, acks] = await Promise.all([
+        cachedLiveProduction(factory, date),
+        submittedDb.collection('tabletLogDB')
+            .find({ 工場: factory, Date: date })
+            .project({ Timestamp: 1, Action: 1, Status: 1, 背番号: 1, 設備: 1, SpecificMachine: 1, AdditionalData: 1, sessionID: 1, Worker_Name: 1 })
+            .toArray(),
+        client.db(DB_NAME).collection(DEFECT_ACK_COLLECTION).find({ type: 'defectAck', factory, date }).sort({ at: -1 }).toArray(),
+    ]);
+    logs.sort((a, b) => String(a.Timestamp || '').localeCompare(String(b.Timestamp || '')));
+
+    // Running session per machine (same rule as computeLiveProduction): its latest event today, Reset / Submit = idle
+    const latestByMachine = new Map();
+    const bySession = new Map(); // sessionID -> { defects: Map(key -> { name, count }), worker }
+    logs.forEach((l) => {
+        if (l.AdditionalData && l.AdditionalData.legacyApp) return;
+        const raw = l.SpecificMachine || l.AdditionalData?.specificMachine || l.設備 || '';
+        const ids = String(raw).split(',').map((x) => x.trim().toUpperCase()).filter(Boolean);
+        const action = String(l.Action || '');
+        const status = String(l.Status || '');
+        const closed = action.includes('Reset') || status === 'Reset' || (action.includes('Submit') && status === 'Completed') || action.includes('clear');
+        ids.forEach((id) => {
+            if (closed) latestByMachine.set(id, { closed: true });
+            else if (l.背番号) latestByMachine.set(id, { closed: false, sebanggo: l.背番号, sessionID: l.sessionID || '' });
+        });
+        if (!l.sessionID) return;
+        const sess = bySession.get(l.sessionID) || bySession.set(l.sessionID, { defects: new Map(), byMachine: new Map(), worker: '' }).get(l.sessionID);
+        if (l.Worker_Name) sess.worker = l.Worker_Name;
+        const d = liveDefectFromLog(l);
+        if (d && Number.isFinite(d.value)) sess.defects.set(d.key, { name: d.name, count: Math.max(0, d.value) });
+        if (d && d.machine && Number.isFinite(d.machineValue)) {
+            if (!sess.byMachine.has(d.machine)) sess.byMachine.set(d.machine, new Map());
+            sess.byMachine.get(d.machine).set(d.key, { name: d.name, count: Math.max(0, d.machineValue) });
+        }
+    });
+
+    const states = factoryMachineState.get(factory) || new Map();
+    const liveById = new Map((live.machines || []).map((m) => [String(m.machine).toUpperCase(), m]));
+    const machines = [];
+    for (const [id, v] of latestByMachine) {
+        if (v.closed || !v.sebanggo) continue;
+        const sess = bySession.get(v.sessionID) || { defects: new Map(), byMachine: new Map(), worker: '' };
+        // Grouped tablet that logs per machine -> this machine's own presses; otherwise the tablet's run total
+        const perMachine = sess.byMachine.get(id);
+        const defects = [...(perMachine || sess.defects).entries()]
+            .filter(([, d]) => d.count > 0)
+            .map(([key, d]) => ({ key, name: d.name, count: d.count }))
+            .sort((a, b) => b.count - a.count);
+        const lm = liveById.get(id);
+        // Pair / grouped tablet: the cycle counter may sit on the other machine of the same session -> use the session's pieces
+        const sessionPieces = [...latestByMachine.entries()]
+            .filter(([oid, ov]) => !ov.closed && ov.sessionID && ov.sessionID === v.sessionID)
+            .reduce((sum, [oid]) => sum + (Number(liveById.get(oid)?.pieces) || 0), 0);
+        const fromButtons = defects.reduce((sum, d) => sum + d.count, 0);
+        const ng = Number(states.get(id)?.totalNG) || Number(lm?.ng) || fromButtons;
+        const ownPieces = lm ? Number(lm.pieces) || 0 : 0;
+        const pieces = ownPieces > 0 ? ownPieces : sessionPieces > 0 ? sessionPieces : null; // null = no live counter (no % possible)
+        const pct = pieces > 0 ? Math.round((ng / pieces) * 1000) / 10 : null;
+        const over = pct != null && pct >= DEFECT_ALERT_RULE.pct && ng >= DEFECT_ALERT_RULE.minNg;
+        const mine = acks.filter((a) => a.machine === id && a.sessionID === v.sessionID);
+        const last = mine[0] || null;
+        const stillAcked = !!last && ng < (Number(last.ng) || 0) + DEFECT_ALERT_RULE.realertNg
+            && (pct == null || pct < (Number(last.pct) || 0) + DEFECT_ALERT_RULE.realertPct);
+        const pub = (a) => ({ by: a.by, role: a.role || '', at: a.at, ng: a.ng, pct: a.pct, pieces: a.pieces });
+        machines.push({
+            machine: id, 背番号: v.sebanggo, sessionID: v.sessionID, worker: sess.worker, defectsPerMachine: !!perMachine,
+            pieces, ng, pct, defects, over, alert: over && !stillAcked,
+            ack: last ? pub(last) : null, acks: mine.map(pub),
+        });
+    }
+    machines.sort((a, b) => (b.alert - a.alert) || ((b.pct || 0) - (a.pct || 0)) || a.machine.localeCompare(b.machine));
+    return { machines, rule: DEFECT_ALERT_RULE };
+}
+
+app.get('/api/defects/live', async (req, res) => {
+    try {
+        const factory = String(req.query.factory || '');
+        const date = String(req.query.date || '');
+        if (!factory || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ success: false, error: 'factory and date are required' });
+        const cacheKey = `${factory}|${date}`;
+        const hit = liveDefectsCache.get(cacheKey);
+        if (hit && Date.now() - hit.at < LIVE_DEFECTS_TTL_MS) return res.json({ success: true, data: await hit.promise });
+        const promise = computeLiveDefects(factory, date);
+        liveDefectsCache.set(cacheKey, { at: Date.now(), promise });
+        promise.catch(() => { if (liveDefectsCache.get(cacheKey)?.promise === promise) liveDefectsCache.delete(cacheKey); });
+        if (liveDefectsCache.size > 50) {
+            for (const [k, v] of liveDefectsCache) if (Date.now() - v.at > LIVE_DEFECTS_TTL_MS * 4) liveDefectsCache.delete(k);
+        }
+        res.json({ success: true, data: await promise });
+    } catch (error) {
+        console.error('Error computing live defects:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+app.post('/api/defects/ack', async (req, res) => {
+    try {
+        const b = req.body || {};
+        const str = (v, n = 120) => String(v == null ? '' : v).trim().slice(0, n);
+        const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
+        const factory = str(b.factory, 40);
+        const date = str(b.date, 10);
+        const machine = str(b.machine, 40).toUpperCase();
+        const by = str(b.by, 80);
+        if (!factory || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !machine || !by) {
+            return res.status(400).json({ success: false, error: 'factory, date, machine and by are required' });
+        }
+        const defects = (Array.isArray(b.defects) ? b.defects : []).slice(0, 40)
+            .map((d) => ({ name: str(d && d.name, 60), count: num(d && d.count) || 0 }));
+        const doc = {
+            type: 'defectAck', factory, date, machine, 背番号: str(b.背番号 || b.sebanggo, 40), sessionID: str(b.sessionID, 120),
+            worker: str(b.worker, 80), ng: num(b.ng), pieces: num(b.pieces), pct: num(b.pct), defects,
+            by, role: str(b.role, 40), note: str(b.note, 500), at: new Date(),
+        };
+        await client.db(DB_NAME).collection(DEFECT_ACK_COLLECTION).insertOne(doc);
+        liveDefectsCache.delete(`${factory}|${date}`);
+        res.json({ success: true, ack: doc });
+    } catch (error) {
+        console.error('Error saving defect acknowledgement:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
 // Broken-down machines stay broken until someone marks them repaired (like the legacy Freya Admin), so a day without its
 // own list inherits the list of the nearest EARLIER plan that has one. Read-only, returns only that field.
 app.get('/api/production-plans/unavailable-carry', async (req, res) => {
@@ -14777,7 +14951,7 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
         .toArray(),
       submittedDb.collection('tabletLogDB')
         .find({ 工場: factory, Date: { $in: logDates || [...new Set([productionDate, calendarDate])] } })
-        .project({ 設備: 1, sessionID: 1, 背番号: 1, 品番: 1, Worker_Name: 1, Action: 1, Status: 1, Timestamp: 1 })
+        .project({ 設備: 1, sessionID: 1, 背番号: 1, 品番: 1, Worker_Name: 1, Action: 1, Status: 1, Timestamp: 1, AdditionalData: 1 })
         .toArray(),
       submittedDb.collection('pressDB')
         .find({ 工場: factory, Date: { $in: [...new Set([productionDate, calendarDate])] } })
@@ -14802,7 +14976,7 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
         machines.set(id, {
           id, noOfHead: 1, tableLength: null, hasCycleSensor: false,
           cycleRaw: null, lastCycleMs: null,
-          stopCallAt: null, cncCancelAt: null, maintenanceAt: null, breakAt: null, breakIntervals: [], stopIntervals: [],
+          stopCallAt: null, cncCancelAt: null, maintenanceAt: null, breakAt: null, breakIntervals: [], stopIntervals: [], stopEvents: [],
           lastLogMs: null, lastLogStatus: null, sessionEquipment: '',
           worker: '', sebanggo: '', hinban: '', sebanggoAt: 0, lotStartMs: 0,
           // Tablet session: 'Start time set' opens it, 'End time set' marks wrap-up, Submit/Reset closes it
@@ -14872,6 +15046,39 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
         // Stop intervals (stop call / CNC cancel lock) for the shift timeline: open on activation, close on unlock
         const openStop = () => { if (!m.stopIntervals.some((b) => b.endMs === null)) m.stopIntervals.push({ startMs: log.ms, endMs: null }); };
         const closeStop = () => m.stopIntervals.forEach((b) => { if (b.endMs === null) b.endMs = log.ms; });
+        // Stop call / CNC cancel breakdown for the drawer: who called, which leader came, how long it took
+        const extra = log.AdditionalData && typeof log.AdditionalData === 'object' ? log.AdditionalData : {};
+        const isStopStart = action.startsWith('Stop call activated') || action.startsWith('CNC Cancel Button Detected');
+        const isStopEnd = /^Stop call (unlocked|resolved|canceled)/.test(action) || action.startsWith('CNC Cancel Unlocked');
+        if (isStopStart) {
+          const type = action.startsWith('CNC') ? 'cncCancel' : 'stopCall';
+          // A repeat activation while one is still open is the same event (pairs log once per tablet)
+          const open = m.stopEvents.find((e) => e.endMs === null && e.type === type);
+          if (!open) {
+            m.stopEvents.push({
+              type, startMs: log.ms, endMs: null, caller: log.Worker_Name || '', sebanggo: log.背番号 || '',
+              unit: extra.machine && extra.machine !== 'primary' ? String(extra.machine) : '',
+              reason: extra.holdReason || '', leaderName: '', leaderRole: '', waitSeconds: null, resolution: '',
+            });
+          }
+        } else if (isStopEnd) {
+          // Close the newest open event; a follow-up log (script unlock → leader unlock a second later) fills in the leader
+          const ev = [...m.stopEvents].reverse().find((e) => e.endMs === null)
+            || [...m.stopEvents].reverse().find((e) => !e.leaderName && e.endMs !== null && log.ms - e.endMs < 2 * 60 * 1000);
+          if (ev) {
+            if (ev.endMs === null) ev.endMs = log.ms;
+            if (extra.leaderName) { ev.leaderName = String(extra.leaderName); ev.leaderRole = String(extra.leaderRole || ''); }
+            if (Number.isFinite(Number(extra.waitSeconds)) && extra.waitSeconds !== null && extra.waitSeconds !== '') ev.waitSeconds = Number(extra.waitSeconds);
+            const resolution = /canceled/.test(action) ? 'canceled'
+              : /Gatekeeper/.test(action) ? 'gatekeeper'
+              : /Leader/.test(action) ? 'leader'
+              : 'script';
+            // Keep the most telling resolution: a leader unlock beats the script unlock logged just before it
+            const rank = { '': 0, script: 1, canceled: 2, gatekeeper: 3, leader: 3 };
+            if (rank[resolution] >= rank[ev.resolution || '']) ev.resolution = resolution;
+          }
+        }
+
         if (action.startsWith('Stop call activated')) { m.stopCallAt = log.ms; openStop(); }
         else if (/^Stop call (unlocked|resolved|canceled)/.test(action)) {
           // The leader unlock (gatekeeper) also releases a CNC cancel lock.
@@ -14899,6 +15106,7 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
         } else if (action === 'Submit button pressed' || action === 'Reset button pressed') {
           m.breakIntervals.forEach((b) => { if (b.endMs === null) b.endMs = log.ms; });
           m.stopIntervals.forEach((b) => { if (b.endMs === null) b.endMs = log.ms; });
+          m.stopEvents.forEach((e) => { if (e.endMs === null) e.endMs = log.ms; });
           m.breakAt = null;
           m.maintenanceAt = null;
           m.sessionStartMs = null;
@@ -14911,7 +15119,9 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
             m.sebanggoAt = log.ms;
           }
         }
-        if (log.Status === 'Completed' || log.Status === 'Reset') {
+        // 'Break ended' / 'Kensa mode checkbox toggled' are also logged with Completed/Reset status but do not end the job
+        const closesSession = action !== 'Break ended' && !action.startsWith('Kensa mode');
+        if (closesSession && (log.Status === 'Completed' || log.Status === 'Reset')) {
           m.sessionStartMs = null;
           m.endTimeSet = false;
         }
@@ -15087,13 +15297,20 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
 
       // Active run object (if currently in progress)
       let activeRun = null;
-      if ((m.lastLogStatus === 'in-progress' || m.sessionStartMs) && status !== 'off') {
+      // A schedule is still open while its 背番号 is set (cleared on Reset / completed Submit). The last log's status alone
+      // is not enough: 'Break ended' and the Kensa toggle are logged as Completed/Reset mid-job.
+      if ((m.lastLogStatus === 'in-progress' || m.sessionStartMs || m.sebanggo) && status !== 'off') {
         let activeStartMin = 480;
+        const toJstMin = (ms) => { const d = new Date(ms + DIGITAL_TWIN_JST_OFFSET_MS); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
+        const lastRunEndMin = completedRuns.length > 0 ? completedRuns[completedRuns.length - 1].endMin : null;
         if (m.sessionStartMs) {
-          const d = new Date(m.sessionStartMs + DIGITAL_TWIN_JST_OFFSET_MS);
-          activeStartMin = d.getUTCHours() * 60 + d.getUTCMinutes();
-        } else if (completedRuns.length > 0 && completedRuns[completedRuns.length - 1].endMin) {
-          activeStartMin = completedRuns[completedRuns.length - 1].endMin;
+          activeStartMin = toJstMin(m.sessionStartMs);
+        } else if (m.lotStartMs) {
+          // First log of the current schedule (kanban scan), never earlier than the last submitted run's end.
+          // (sebanggoAt is the LATEST log with a 背番号, e.g. a counter tap, so it is not the start.)
+          activeStartMin = Math.max(toJstMin(m.lotStartMs), lastRunEndMin ?? 0);
+        } else if (lastRunEndMin) {
+          activeStartMin = lastRunEndMin;
         } else if (m.sebanggoAt) {
           const d = new Date(m.sebanggoAt + DIGITAL_TWIN_JST_OFFSET_MS);
           activeStartMin = d.getUTCHours() * 60 + d.getUTCMinutes();
@@ -15180,6 +15397,24 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
         activeRun,
         timeline,
         timelineSummary,
+        stopEvents: m.stopEvents.map((e) => ({
+          id: `${e.type}-${e.startMs}`,
+          type: e.type,
+          start: minutesToDigitalTwinTime(Math.floor((e.startMs + DIGITAL_TWIN_JST_OFFSET_MS) / 60000) % 1440),
+          end: e.endMs !== null ? minutesToDigitalTwinTime(Math.floor((e.endMs + DIGITAL_TWIN_JST_OFFSET_MS) / 60000) % 1440) : '',
+          startedAt: new Date(e.startMs).toISOString(),
+          endedAt: e.endMs !== null ? new Date(e.endMs).toISOString() : null,
+          durationSec: Math.max(0, Math.round(((e.endMs ?? nowMs) - e.startMs) / 1000)),
+          waitSeconds: e.waitSeconds,
+          open: e.endMs === null,
+          caller: e.caller,
+          sebanggo: e.sebanggo,
+          unit: e.unit,
+          reason: e.reason,
+          leaderName: e.leaderName,
+          leaderRole: e.leaderRole,
+          resolution: e.resolution,
+        })),
         pair: null,
         _sessionEquipment: m.sessionEquipment,
       });
@@ -16839,11 +17074,28 @@ app.post("/batchUpdateMasterRecords", async (req, res) => {
       return res.json({ success: true, modifiedCount: 0, matchedCount: oldRecords.length });
     }
 
+    // Price / Box = Price / Pc × 収容数. It differs per record (each has its own 収容数), so when
+    // pricePerPc or 収容数 changes and pricePerBox is not set explicitly, compute it per record.
+    const toNum = (v) => (v === null || v === undefined || String(v).trim() === "" ? NaN : Number(v));
+    const derivePricePerBox = !("pricePerBox" in sanitizedUpdates)
+      && ("pricePerPc" in sanitizedUpdates || "収容数" in sanitizedUpdates);
+    const newDataFor = (oldRecord) => {
+      if (!derivePricePerBox) return sanitizedUpdates;
+      const perPc = toNum("pricePerPc" in sanitizedUpdates ? sanitizedUpdates.pricePerPc : oldRecord.pricePerPc);
+      const qty = toNum("収容数" in sanitizedUpdates ? sanitizedUpdates["収容数"] : oldRecord["収容数"]);
+      if (!Number.isFinite(perPc) || !Number.isFinite(qty)) return sanitizedUpdates;
+      return { ...sanitizedUpdates, pricePerBox: Math.round(perPc * qty * 100) / 100 };
+    };
+
     // Perform batch update
-    const updateResult = await masterColl.updateMany(
-      { _id: { $in: objectIds } },
-      { $set: sanitizedUpdates }
-    );
+    const updateResult = derivePricePerBox
+      ? await masterColl.bulkWrite(oldRecords.map((oldRecord) => ({
+          updateOne: { filter: { _id: oldRecord._id }, update: { $set: newDataFor(oldRecord) } },
+        })))
+      : await masterColl.updateMany(
+          { _id: { $in: objectIds } },
+          { $set: sanitizedUpdates }
+        );
 
     if (updateResult.modifiedCount === 0) {
       return res.status(304).json({ message: "No changes made" });
@@ -16856,7 +17108,7 @@ app.post("/batchUpdateMasterRecords", async (req, res) => {
       username,
       timestamp: new Date(Date.now() + 9 * 60 * 60 * 1000), // JST = UTC + 9 hours
       oldData: oldRecord,
-      newData: sanitizedUpdates,
+      newData: newDataFor(oldRecord),
       batchUpdate: true // Flag to indicate this was part of a batch update
     }));
 
@@ -17297,6 +17549,457 @@ app.post('/defectDefinitions', async (req, res) => {
     res.json({ success: true, upsertedId: result.upsertedId, modifiedCount: result.modifiedCount });
   } catch (err) {
     console.error('Error upserting defectDefinitions:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ---- Defect master + per-process lists + per-model differences (不良管理) ----
+// MasterDB collections:
+//   defectCatalog            { id, jp, en, system?, deleted, createdAt, updatedAt, updatedBy }
+//   processDefectDefinitions { process, items: [id], updatedAt, updatedBy }   (base list, その他 last)
+//   modelDefectOverrides     { process, model, sources?: ['base'|setId], hidden: [id], extras: [id], updatedAt, updatedBy }
+//   defectSets               { id, name, items: [id], createdAt, updatedAt, updatedBy }  (shared across processes)
+// Tablets read the resolved list: items of the model's sources (default: the base list) in source
+// order, de-duplicated, − hidden + extras, その他 always last.
+// Submissions store their own label snapshot, so renaming a master item never rewrites history.
+const DEFECT_PROCESSES = ['kensaDB', 'pressDB', 'slitDB', 'SRSDB'];
+const DEFECT_OTHER_ID = 'other';
+const DEFECT_SEED_MODEL_KENSA = '255D'; // kensa base list is seeded from this model's counter names
+const DEFECT_SEED_PROCESS_ITEMS = {
+  pressDB: [{ jp: '疵引不良', en: 'Scratch Defect' }, { jp: '加工不良', en: 'Processing Defect' }],
+  slitDB:  [{ jp: '疵引不良', en: 'Scratch Defect' }, { jp: '加工不良', en: 'Processing Defect' }],
+  SRSDB: [
+    { jp: 'くっつき・めくれ', en: 'Sticking / Peeling' }, { jp: 'シワ', en: 'Wrinkle' },
+    { jp: '転写位置ズレ', en: 'Transfer Position Shift' }, { jp: '転写不良', en: 'Transfer Defect' },
+    { jp: '文字欠け', en: 'Character Missing' }
+  ]
+};
+
+function _defectColls() {
+  const db = client.db('Sasaki_Coating_MasterDB');
+  return {
+    catalog: db.collection('defectCatalog'),
+    process: db.collection('processDefectDefinitions'),
+    overrides: db.collection('modelDefectOverrides'),
+    sets: db.collection('defectSets'),
+    legacyKensa: db.collection('defectDefinitions')
+  };
+}
+
+// Seeded items get a deterministic id from their name so concurrent seeding can't duplicate them
+function _seedDefectId(jp) {
+  return 'd_' + require('crypto').createHash('sha1').update(String(jp)).digest('hex').slice(0, 10);
+}
+function _newDefectId() {
+  return 'd_' + require('crypto').randomBytes(6).toString('hex');
+}
+
+function _cleanDefectName(value) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim();
+}
+
+// Ensures a non-deleted catalog item named `jp` exists; returns its id
+async function _ensureCatalogItem(colls, jp, en, username) {
+  const name = _cleanDefectName(jp);
+  if (!name) return null;
+  if (name === 'その他') return DEFECT_OTHER_ID;
+  const existing = await colls.catalog.findOne({ jp: name, deleted: { $ne: true } });
+  if (existing) return existing.id;
+  const id = _seedDefectId(name);
+  const now = new Date();
+  await colls.catalog.updateOne(
+    { id },
+    { $setOnInsert: { id, jp: name, en: _cleanDefectName(en), deleted: false, createdAt: now, updatedAt: now, updatedBy: username } },
+    { upsert: true }
+  );
+  return id;
+}
+
+// One-time seed (idempotent): その他, press/slit/SRS defaults, 255D kensa names. Also converts any
+// processDefectDefinitions docs saved in the earlier {jp, en} shape into id lists.
+let _defectSeedPromise = null;
+function ensureDefectCatalogSeeded() {
+  if (!_defectSeedPromise) {
+    _defectSeedPromise = _seedDefectCatalog().catch(err => { _defectSeedPromise = null; throw err; });
+  }
+  return _defectSeedPromise;
+}
+
+async function _seedDefectCatalog() {
+  await client.connect();
+  const colls = _defectColls();
+  const now = new Date();
+  await colls.catalog.updateOne(
+    { id: DEFECT_OTHER_ID },
+    { $setOnInsert: { id: DEFECT_OTHER_ID, jp: 'その他', en: 'Other', system: true, deleted: false, createdAt: now, updatedAt: now, updatedBy: 'system' } },
+    { upsert: true }
+  );
+
+  for (const processKey of DEFECT_PROCESSES) {
+    const doc = await colls.process.findOne({ process: processKey });
+    const legacyShape = doc && Array.isArray(doc.items) && doc.items.some(it => it && typeof it === 'object');
+    if (doc && !legacyShape) continue; // already an id list
+
+    let source;
+    if (legacyShape) {
+      source = doc.items.filter(it => it && it.jp);
+    } else if (processKey === 'kensaDB') {
+      const def = await colls.legacyKensa.findOne({ モデル: DEFECT_SEED_MODEL_KENSA });
+      source = Array.from({ length: 12 }, (_, i) => ({
+        jp: def?.counters?.[`counter-${i + 1}`], en: def?.counters_en?.[`counter-${i + 1}`]
+      })).filter(it => _cleanDefectName(it.jp));
+      if (!def) console.warn(`⚠️ defect seed: no defectDefinitions for model ${DEFECT_SEED_MODEL_KENSA}; kensa base list starts with その他 only`);
+    } else {
+      source = DEFECT_SEED_PROCESS_ITEMS[processKey] || [];
+    }
+
+    const ids = [];
+    for (const it of source) {
+      const id = await _ensureCatalogItem(colls, it.jp, it.en, 'system');
+      if (id && !ids.includes(id)) ids.push(id);
+    }
+    await colls.process.updateOne(
+      { process: processKey },
+      { $set: { process: processKey, items: _withOtherLast(ids), updatedAt: now, updatedBy: doc?.updatedBy || 'system' } },
+      { upsert: true }
+    );
+  }
+}
+
+function _withOtherLast(ids = []) {
+  return [...ids.filter(id => id !== DEFECT_OTHER_ID), DEFECT_OTHER_ID];
+}
+
+function _uniqueStrings(list) {
+  return [...new Set((Array.isArray(list) ? list : []).map(v => String(v || '').trim()).filter(Boolean))];
+}
+
+const DEFECT_BASE_SOURCE = 'base';
+
+function _overrideSources(override) {
+  const sources = _uniqueStrings(override?.sources);
+  return sources.length ? sources : [DEFECT_BASE_SOURCE];
+}
+
+// sources (base list and/or sets, in order, de-duplicated) − hidden + extras, その他 last;
+// deleted catalog items and unknown sets are skipped
+function resolveDefectList(baseIds, override, catalogById, setsById = new Map()) {
+  const hidden = new Set(override?.hidden || []);
+  const ids = [];
+  const add = id => { if (id !== DEFECT_OTHER_ID && !ids.includes(id)) ids.push(id); };
+  for (const source of _overrideSources(override)) {
+    const sourceIds = source === DEFECT_BASE_SOURCE ? (baseIds || []) : (setsById.get(source)?.items || []);
+    for (const id of sourceIds) if (!hidden.has(id)) add(id);
+  }
+  for (const id of override?.extras || []) add(id);
+  ids.push(DEFECT_OTHER_ID);
+  return ids
+    .map(id => catalogById.get(id))
+    .filter(it => it && (it.id === DEFECT_OTHER_ID || !it.deleted))
+    .map(it => ({ id: it.id, jp: it.jp, en: it.en || '' }));
+}
+
+function _isEmptyOverride(sources, hidden, extras) {
+  return !hidden.length && !extras.length && sources.length === 1 && sources[0] === DEFECT_BASE_SOURCE;
+}
+
+function _defectUsername(req) {
+  return String(req.body?.username || '').trim();
+}
+
+// GET /defectCatalog — every master item (deleted ones flagged, for history/restore)
+app.get('/defectCatalog', async (req, res) => {
+  try {
+    await ensureDefectCatalogSeeded();
+    const items = await _defectColls().catalog.find({}, { projection: { _id: 0 } }).sort({ createdAt: 1 }).toArray();
+    res.json(items);
+  } catch (err) {
+    console.error('Error fetching defectCatalog:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /defectCatalog — { action: 'create'|'update'|'delete'|'restore', id?, jp?, en?, username }
+app.post('/defectCatalog', async (req, res) => {
+  const { action, id } = req.body || {};
+  const username = _defectUsername(req);
+  if (!username) return res.status(400).json({ error: 'Missing username' });
+  try {
+    await ensureDefectCatalogSeeded();
+    const colls = _defectColls();
+    const now = new Date();
+
+    const checkName = async (jp, selfId) => {
+      if (!jp) return 'Defect name (JP) cannot be empty';
+      if (jp.length > 40) return `Defect name too long: ${jp}`;
+      const dup = await colls.catalog.findOne({ jp, deleted: { $ne: true }, id: { $ne: selfId || null } });
+      return dup ? `Defect already exists: ${jp}` : '';
+    };
+
+    if (action === 'create') {
+      const jp = _cleanDefectName(req.body.jp);
+      const en = _cleanDefectName(req.body.en);
+      const problem = await checkName(jp);
+      if (problem) return res.status(400).json({ error: problem });
+      const item = { id: _newDefectId(), jp, en, deleted: false, createdAt: now, updatedAt: now, updatedBy: username };
+      await colls.catalog.insertOne({ ...item });
+      return res.json({ success: true, item });
+    }
+
+    const current = id ? await colls.catalog.findOne({ id }) : null;
+    if (!current) return res.status(404).json({ error: `Defect not found: ${id}` });
+    if (current.system && action !== 'update') return res.status(400).json({ error: 'その他 cannot be deleted' });
+
+    if (action === 'update') {
+      const jp = current.system ? current.jp : _cleanDefectName(req.body.jp);
+      const en = _cleanDefectName(req.body.en);
+      const problem = current.system ? '' : await checkName(jp, id);
+      if (problem) return res.status(400).json({ error: problem });
+      await colls.catalog.updateOne({ id }, { $set: { jp, en, updatedAt: now, updatedBy: username } });
+    } else if (action === 'delete') {
+      await colls.catalog.updateOne({ id }, { $set: { deleted: true, deletedAt: now, updatedAt: now, updatedBy: username } });
+    } else if (action === 'restore') {
+      const problem = await checkName(current.jp, id);
+      if (problem) return res.status(400).json({ error: problem });
+      await colls.catalog.updateOne({ id }, { $set: { deleted: false, updatedAt: now, updatedBy: username }, $unset: { deletedAt: '' } });
+    } else {
+      return res.status(400).json({ error: `Unknown action: ${action}` });
+    }
+    const item = await colls.catalog.findOne({ id }, { projection: { _id: 0 } });
+    res.json({ success: true, item });
+  } catch (err) {
+    console.error('Error updating defectCatalog:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /processDefectDefinitions — base lists [{ process, items: [id], updatedAt, updatedBy }]
+app.get('/processDefectDefinitions', async (req, res) => {
+  try {
+    await ensureDefectCatalogSeeded();
+    const docs = await _defectColls().process.find({ process: { $in: DEFECT_PROCESSES } }, { projection: { _id: 0 } }).toArray();
+    const byProcess = new Map(docs.map(d => [d.process, d]));
+    res.json(DEFECT_PROCESSES.map(p => ({
+      process: p,
+      items: _withOtherLast(_uniqueStrings(byProcess.get(p)?.items)),
+      updatedAt: byProcess.get(p)?.updatedAt || null,
+      updatedBy: byProcess.get(p)?.updatedBy || ''
+    })));
+  } catch (err) {
+    console.error('Error fetching processDefectDefinitions:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Validates a list of catalog ids (must exist and not be deleted)
+async function _validateDefectIds(colls, ids) {
+  const wanted = ids.filter(id => id !== DEFECT_OTHER_ID);
+  if (!wanted.length) return '';
+  const found = await colls.catalog.find({ id: { $in: wanted }, deleted: { $ne: true } }, { projection: { id: 1 } }).toArray();
+  const ok = new Set(found.map(f => f.id));
+  const bad = wanted.filter(id => !ok.has(id));
+  return bad.length ? `Unknown or deleted defect ids: ${bad.join(', ')}` : '';
+}
+
+// POST /processDefectDefinitions — { process, items: [id], username }  (その他 is forced last)
+app.post('/processDefectDefinitions', async (req, res) => {
+  const { process, items } = req.body || {};
+  const username = _defectUsername(req);
+  if (!process || !Array.isArray(items) || !username) return res.status(400).json({ error: 'Missing required fields: process, items, username' });
+  if (!DEFECT_PROCESSES.includes(process)) return res.status(400).json({ error: `Unknown process: ${process}` });
+  try {
+    await ensureDefectCatalogSeeded();
+    const colls = _defectColls();
+    const ids = _withOtherLast(_uniqueStrings(items));
+    const problem = await _validateDefectIds(colls, ids);
+    if (problem) return res.status(400).json({ error: problem });
+    const now = new Date();
+    await colls.process.updateOne({ process }, { $set: { process, items: ids, updatedAt: now, updatedBy: username } }, { upsert: true });
+    res.json({ success: true, process, items: ids, updatedAt: now, updatedBy: username });
+  } catch (err) {
+    console.error('Error saving processDefectDefinitions:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /modelDefectOverrides?process=pressDB — per-model differences for one process (or all)
+app.get('/modelDefectOverrides', async (req, res) => {
+  const { process } = req.query;
+  if (process && !DEFECT_PROCESSES.includes(process)) return res.status(400).json({ error: `Unknown process: ${process}` });
+  try {
+    await ensureDefectCatalogSeeded();
+    const docs = await _defectColls().overrides.find(process ? { process } : {}, { projection: { _id: 0 } }).toArray();
+    res.json(docs);
+  } catch (err) {
+    console.error('Error fetching modelDefectOverrides:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /modelDefectOverrides — { process, model, hidden: [id], extras: [id], username }; empty → removed
+app.post('/modelDefectOverrides', async (req, res) => {
+  const { process, model } = req.body || {};
+  const username = _defectUsername(req);
+  const modelName = String(model || '').trim();
+  if (!process || !modelName || !username) return res.status(400).json({ error: 'Missing required fields: process, model, username' });
+  if (!DEFECT_PROCESSES.includes(process)) return res.status(400).json({ error: `Unknown process: ${process}` });
+  try {
+    await ensureDefectCatalogSeeded();
+    const colls = _defectColls();
+    const hidden = _uniqueStrings(req.body.hidden).filter(id => id !== DEFECT_OTHER_ID);
+    const extras = _uniqueStrings(req.body.extras).filter(id => id !== DEFECT_OTHER_ID && !hidden.includes(id));
+    const sources = _overrideSources({ sources: req.body.sources });
+    const problem = await _validateDefectIds(colls, extras);
+    if (problem) return res.status(400).json({ error: problem });
+    const setIds = sources.filter(src => src !== DEFECT_BASE_SOURCE);
+    if (setIds.length) {
+      const found = await colls.sets.find({ id: { $in: setIds } }, { projection: { id: 1 } }).toArray();
+      const missing = setIds.filter(id => !found.some(f => f.id === id));
+      if (missing.length) return res.status(400).json({ error: `Unknown defect sets: ${missing.join(', ')}` });
+    }
+    const now = new Date();
+    if (_isEmptyOverride(sources, hidden, extras)) {
+      await colls.overrides.deleteOne({ process, model: modelName });
+      return res.json({ success: true, removed: true, process, model: modelName });
+    }
+    await colls.overrides.updateOne(
+      { process, model: modelName },
+      { $set: { process, model: modelName, sources, hidden, extras, updatedAt: now, updatedBy: username } },
+      { upsert: true }
+    );
+    res.json({ success: true, process, model: modelName, sources, hidden, extras, updatedAt: now, updatedBy: username });
+  } catch (err) {
+    console.error('Error saving modelDefectOverrides:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /resolvedDefectList?process=pressDB&model=XXX  (or &背番号=YYY to look the model up)
+// Tablet entry point: [{ id, jp, en }] in display order, その他 last.
+app.get('/resolvedDefectList', async (req, res) => {
+  const process = String(req.query.process || '');
+  if (!DEFECT_PROCESSES.includes(process)) return res.status(400).json({ error: `Unknown process: ${process}` });
+  try {
+    await ensureDefectCatalogSeeded();
+    const colls = _defectColls();
+    let model = String(req.query.model || '').trim();
+    const ban = String(req.query['背番号'] || '').trim();
+    if (!model && ban) {
+      const master = await client.db('Sasaki_Coating_MasterDB').collection('masterDB')
+        .findOne({ 背番号: ban }, { projection: { モデル: 1 } });
+      model = String(master?.モデル || '').trim();
+    }
+    const [base, override, catalog, sets] = await Promise.all([
+      colls.process.findOne({ process }),
+      model ? colls.overrides.findOne({ process, model }) : null,
+      colls.catalog.find({}).toArray(),
+      colls.sets.find({}).toArray()
+    ]);
+    const catalogById = new Map(catalog.map(it => [it.id, it]));
+    const setsById = new Map(sets.map(set => [set.id, set]));
+    res.json({ process, model, items: resolveDefectList(base?.items || [], override, catalogById, setsById) });
+  } catch (err) {
+    console.error('Error resolving defect list:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ---- Defect sets (不良セット): named groups of master defects, shared across processes ----
+
+// Models (any process) whose sources include the set
+async function _setUsage(colls, setId) {
+  const docs = await colls.overrides.find({ sources: setId }, { projection: { _id: 0, process: 1, model: 1 } }).toArray();
+  return docs.map(d => ({ process: d.process, model: d.model }));
+}
+
+// GET /defectSets — every set
+app.get('/defectSets', async (req, res) => {
+  try {
+    await ensureDefectCatalogSeeded();
+    const sets = await _defectColls().sets.find({}, { projection: { _id: 0 } }).sort({ createdAt: 1 }).toArray();
+    res.json(sets);
+  } catch (err) {
+    console.error('Error fetching defectSets:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /defectSets — { action: 'create'|'update'|'delete', id?, name?, items?: [id], username }
+// delete is refused (409, with the affected models) while any model still uses the set.
+app.post('/defectSets', async (req, res) => {
+  const { action, id } = req.body || {};
+  const username = _defectUsername(req);
+  if (!username) return res.status(400).json({ error: 'Missing username' });
+  try {
+    await ensureDefectCatalogSeeded();
+    const colls = _defectColls();
+    const now = new Date();
+
+    if (action === 'delete') {
+      const current = id ? await colls.sets.findOne({ id }) : null;
+      if (!current) return res.status(404).json({ error: `Defect set not found: ${id}` });
+      const usedBy = await _setUsage(colls, id);
+      if (usedBy.length) return res.status(409).json({ error: 'Defect set is still used by models', usedBy });
+      await colls.sets.deleteOne({ id });
+      return res.json({ success: true, deleted: true, id });
+    }
+
+    const name = _cleanDefectName(req.body.name);
+    if (!name) return res.status(400).json({ error: 'Set name cannot be empty' });
+    if (name.length > 40) return res.status(400).json({ error: `Set name too long: ${name}` });
+    const dup = await colls.sets.findOne({ name, id: { $ne: action === 'update' ? id : null } });
+    if (dup) return res.status(400).json({ error: `Defect set already exists: ${name}` });
+    const items = _uniqueStrings(req.body.items).filter(item => item !== DEFECT_OTHER_ID);
+    const problem = await _validateDefectIds(colls, items);
+    if (problem) return res.status(400).json({ error: problem });
+
+    if (action === 'create') {
+      const set = { id: 's_' + require('crypto').randomBytes(6).toString('hex'), name, items, createdAt: now, updatedAt: now, updatedBy: username };
+      await colls.sets.insertOne({ ...set });
+      return res.json({ success: true, set });
+    }
+    if (action === 'update') {
+      const current = id ? await colls.sets.findOne({ id }) : null;
+      if (!current) return res.status(404).json({ error: `Defect set not found: ${id}` });
+      await colls.sets.updateOne({ id }, { $set: { name, items, updatedAt: now, updatedBy: username } });
+      const set = await colls.sets.findOne({ id }, { projection: { _id: 0 } });
+      return res.json({ success: true, set });
+    }
+    res.status(400).json({ error: `Unknown action: ${action}` });
+  } catch (err) {
+    console.error('Error saving defectSets:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /defectSets/detach — { setId, targets: [{ process, model }] | all: true, username }
+// Removes the set from those models' sources; a model left with no sources goes back to the base list.
+app.post('/defectSets/detach', async (req, res) => {
+  const { setId, targets, all } = req.body || {};
+  const username = _defectUsername(req);
+  if (!setId || !username || (!all && !Array.isArray(targets))) return res.status(400).json({ error: 'Missing required fields: setId, targets|all, username' });
+  try {
+    await ensureDefectCatalogSeeded();
+    const colls = _defectColls();
+    const list = all ? await _setUsage(colls, setId) : targets.filter(t => t && t.process && t.model);
+    const now = new Date();
+    const updated = [];
+    for (const { process, model } of list) {
+      const doc = await colls.overrides.findOne({ process, model });
+      if (!doc) continue;
+      const sources = _overrideSources(doc).filter(src => src !== setId);
+      const nextSources = sources.length ? sources : [DEFECT_BASE_SOURCE];
+      if (_isEmptyOverride(nextSources, doc.hidden || [], doc.extras || [])) {
+        await colls.overrides.deleteOne({ process, model });
+        updated.push({ process, model, removed: true });
+      } else {
+        await colls.overrides.updateOne({ process, model }, { $set: { sources: nextSources, updatedAt: now, updatedBy: username } });
+        updated.push({ process, model, sources: nextSources, hidden: doc.hidden || [], extras: doc.extras || [], updatedAt: now, updatedBy: username });
+      }
+    }
+    res.json({ success: true, updated, remaining: await _setUsage(colls, setId) });
+  } catch (err) {
+    console.error('Error detaching defect set:', err);
     res.status(500).json({ error: err.message });
   }
 });
@@ -28604,6 +29307,9 @@ app.delete("/api/scna-nc-programs/:id", async (req, res) => {
 
 // ==================== END SCNA NC PROGRAMS ====================
 
+// CCD mark app (ioT/ccd_mark on the cutter miniPC): recipes + per-sheet mark results backup
+require("./ccdMark").registerCcdMarkRoutes(app, client, { dbName: DB_NAME, bucket: () => admin.storage().bucket() });
+
 // ==================== SCNA LABEL LAYOUTS ====================
 // Layouts drawn in freyaAdmin2 (SCNA > Label Designer). The miniPC print server
 // (print_DBprinter.py) reads them straight from the `labelLayouts` collection via /queries:
@@ -35998,6 +36704,307 @@ app.patch('/api/video-manuals-studio/projects/:id/steps/:stepId', async (req, re
   }
 });
 
+// ==================== Video Manual: auto steps from voice ====================
+// The browser extracts a small mono MP3 from the uploaded video (ffmpeg.wasm) and posts it here.
+// This route only forwards it to Gemini Transcribe and returns words with timestamps: no media
+// processing happens on this server. Step detection, subtitles and titles are built in the browser.
+// Every transcript is cached in MongoDB by the SHA-256 of the audio, so the same audio never reaches
+// Gemini twice (page reload, lost connection after Gemini answered, double click, retry).
+const VMSS_TRANSCRIBE_MODEL = process.env.VMSS_TRANSCRIBE_MODEL || 'gemini-3.5-transcribe';
+const VMSS_TRANSCRIBE_MAX_BYTES = 40 * 1024 * 1024; // 30 min of 48 kbps mono MP3 is ~11 MB
+const VMSS_TRANSCRIBE_MAX_CONCURRENT = 2;
+const VMSS_TRANSCRIBE_TIMEOUT_MS = 5 * 60 * 1000;
+const VMSS_TRANSCRIBE_MIME_TYPES = new Set(['audio/mp3', 'audio/mpeg', 'audio/m4a', 'audio/aac', 'audio/ogg', 'audio/opus', 'audio/webm', 'audio/wav', 'audio/flac']);
+const VMSS_TRANSCRIPTS_COLLECTION = 'videoManualTranscripts';
+const VMSS_AUTO_STEP_DRAFTS_COLLECTION = 'videoManualAutoStepDrafts';
+const VMSS_AUTO_STEPS_RETENTION_MS = 15 * 24 * 60 * 60 * 1000; // transcripts and drafts unused for 15 days are removed
+const VMSS_AUTO_STEP_DRAFT_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
+let vmssTranscribeActive = 0;
+let vmssTranscribeAi = null;
+let vmssAutoStepsIndexesReady = null;
+let vmssAutoStepDraftCleanupAt = 0;
+const vmssTranscribeInFlight = new Map(); // audioHash -> Promise<transcript>
+
+function vmssParseOffset(value) {
+  const n = parseFloat(String(value ?? '').replace(/s$/, ''));
+  return Number.isFinite(n) ? Math.max(0, n) : null;
+}
+
+function vmssEnsureAutoStepsIndexes(db) {
+  if (!vmssAutoStepsIndexesReady) {
+    vmssAutoStepsIndexesReady = Promise.all([
+      db.collection(VMSS_TRANSCRIPTS_COLLECTION).createIndex({ audioHash: 1, model: 1 }, { unique: true }),
+      // TTL on lastUsedAt: a transcript that keeps being reused (e.g. by an open draft) stays alive.
+      db.collection(VMSS_TRANSCRIPTS_COLLECTION).createIndex({ lastUsedAt: 1 }, { expireAfterSeconds: Math.round(VMSS_AUTO_STEPS_RETENTION_MS / 1000) }),
+      db.collection(VMSS_AUTO_STEP_DRAFTS_COLLECTION).createIndex({ projectId: 1, username: 1 }, { unique: true }),
+      db.collection(VMSS_AUTO_STEP_DRAFTS_COLLECTION).createIndex({ updatedAt: 1 }),
+    ]).catch((err) => {
+      vmssAutoStepsIndexesReady = null;
+      console.error('❌ video-manuals-studio auto steps index error:', err);
+    });
+  }
+  return vmssAutoStepsIndexesReady;
+}
+
+// Returns { text, words } for a cached transcript (and refreshes its retention), or null.
+async function vmssFindTranscript(db, audioHash) {
+  if (!audioHash) return null;
+  const doc = await db.collection(VMSS_TRANSCRIPTS_COLLECTION).findOneAndUpdate(
+    { audioHash, model: VMSS_TRANSCRIBE_MODEL },
+    { $set: { lastUsedAt: new Date() } },
+    { returnDocument: 'after', projection: { text: 1, words: 1 } }
+  );
+  const found = doc && doc.value !== undefined ? doc.value : doc; // driver v4 returns { value }, v6 the document
+  return found ? { text: found.text || '', words: Array.isArray(found.words) ? found.words : [] } : null;
+}
+
+async function vmssCallGeminiTranscribe(audio, mimeType) {
+  const { GoogleGenAI } = require('@google/genai');
+  if (!vmssTranscribeAi) vmssTranscribeAi = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY, httpOptions: { apiVersion: 'v1beta' } });
+  const response = await vmssTranscribeAi.models.generateContent({
+    model: VMSS_TRANSCRIBE_MODEL,
+    contents: [{ role: 'user', parts: [{ inlineData: { mimeType, data: audio.toString('base64') } }] }],
+    // VERBATIM (default) mode is required for word timestamps; no languageCodes => auto-detect incl. EN/JP mixed.
+    config: { audioTranscriptionConfig: { wordTimestamp: true }, abortSignal: AbortSignal.timeout(VMSS_TRANSCRIBE_TIMEOUT_MS) },
+  });
+  const parts = response?.candidates?.[0]?.content?.parts || [];
+  const texts = [];
+  const words = [];
+  for (const part of parts) {
+    const tr = part?.audioTranscription;
+    if (!tr) continue;
+    if (tr.text) texts.push(String(tr.text));
+    for (const w of tr.words || []) {
+      const start = vmssParseOffset(w.startOffset);
+      const end = vmssParseOffset(w.endOffset);
+      const word = String(w.word ?? '').trim();
+      if (!word || start == null || end == null) continue;
+      words.push({ word, start, end: Math.max(start, end) });
+    }
+  }
+  words.sort((a, b) => a.start - b.start);
+  return { text: texts.join('\n').trim(), words };
+}
+
+// POST /projects/:id/transcribe  (raw audio body, Content-Type audio/*)
+//   -> { text, words: [{ word, start, end }], audioHash, cached }
+app.post('/api/video-manuals-studio/projects/:id/transcribe',
+  express.raw({ type: 'audio/*', limit: VMSS_TRANSCRIBE_MAX_BYTES }),
+  async (req, res) => {
+    try {
+      const ctx = await vmssLoadEditableProject(req, res);
+      if (!ctx) return;
+      const { db } = ctx;
+      const audio = req.body;
+      if (!Buffer.isBuffer(audio) || !audio.length) return res.status(400).json({ error: 'Audio body is required' });
+      const mimeType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+      if (!VMSS_TRANSCRIBE_MIME_TYPES.has(mimeType)) return res.status(415).json({ error: `Unsupported audio type: ${mimeType || 'none'}` });
+      await vmssEnsureAutoStepsIndexes(db);
+
+      const audioHash = require('crypto').createHash('sha256').update(audio).digest('hex');
+      const cached = await vmssFindTranscript(db, audioHash);
+      if (cached) {
+        console.log(`🎙️ video-manuals-studio transcribe ${req.params.id}: cache hit ${audioHash.slice(0, 12)}`);
+        return res.json({ ...cached, audioHash, cached: true, model: VMSS_TRANSCRIBE_MODEL });
+      }
+
+      // Same audio already being transcribed (double click / retry): wait for that call instead of a new one.
+      let task = vmssTranscribeInFlight.get(audioHash);
+      if (!task) {
+        if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: 'GEMINI_API_KEY is not configured' });
+        if (vmssTranscribeActive >= VMSS_TRANSCRIBE_MAX_CONCURRENT) {
+          return res.status(429).json({ error: 'Another transcription is running. Please try again in a minute.' });
+        }
+        vmssTranscribeActive += 1;
+        const started = Date.now();
+        task = (async () => {
+          try {
+            const result = await vmssCallGeminiTranscribe(audio, mimeType);
+            // Saved before answering, so the result survives a client that disconnected meanwhile.
+            const now = new Date();
+            await db.collection(VMSS_TRANSCRIPTS_COLLECTION).updateOne(
+              { audioHash, model: VMSS_TRANSCRIBE_MODEL },
+              { $set: { ...result, bytes: audio.length, mimeType, lastUsedAt: now }, $setOnInsert: { createdAt: now } },
+              { upsert: true }
+            );
+            console.log(`🎙️ video-manuals-studio transcribe ${req.params.id}: Gemini ${audio.length} bytes, ${result.words.length} words, ${Date.now() - started} ms`);
+            return result;
+          } finally {
+            vmssTranscribeActive -= 1;
+            vmssTranscribeInFlight.delete(audioHash);
+          }
+        })();
+        vmssTranscribeInFlight.set(audioHash, task);
+      }
+      const result = await task;
+      if (!res.headersSent) res.json({ ...result, audioHash, cached: false, model: VMSS_TRANSCRIBE_MODEL });
+    } catch (err) {
+      console.error('❌ video-manuals-studio transcribe error:', err);
+      const kind = ffLabelErrorKind(err);
+      const status = kind === 'quota' ? 429 : kind === 'auth' ? 503 : kind === 'timeout' ? 504 : 502;
+      if (!res.headersSent) res.status(status).json({ error: err.message || 'Transcription failed', kind });
+    }
+  }
+);
+
+// ---- Auto steps drafts: one per (project, user), so a reload / lost connection can continue where it left off ----
+// { projectId, username, file: { name, size, lastModified, duration }, asset: { assetId, url }, audioHash, cuts, updatedAt }
+
+// Drafts untouched for 15 days are deleted; their uploaded video goes to the asset recycle bin when no step uses it.
+async function vmssCleanupExpiredAutoStepDrafts(db) {
+  if (Date.now() - vmssAutoStepDraftCleanupAt < VMSS_AUTO_STEP_DRAFT_CLEANUP_INTERVAL_MS) return;
+  vmssAutoStepDraftCleanupAt = Date.now();
+  const cutoff = new Date(Date.now() - VMSS_AUTO_STEPS_RETENTION_MS);
+  const expired = await db.collection(VMSS_AUTO_STEP_DRAFTS_COLLECTION).find({ updatedAt: { $lt: cutoff } }).limit(100).toArray();
+  for (const draft of expired) {
+    try {
+      await vmssRecycleUnusedAutoStepAsset(db, draft, 'auto-steps-cleanup');
+      await db.collection(VMSS_AUTO_STEP_DRAFTS_COLLECTION).deleteOne({ _id: draft._id });
+    } catch (err) {
+      console.error('❌ video-manuals-studio auto steps draft cleanup error:', err);
+    }
+  }
+}
+
+async function vmssRecycleUnusedAutoStepAsset(db, draft, username) {
+  const assetId = String(draft?.asset?.assetId || '');
+  if (!assetId || !draft.playlistId) return false;
+  const playlistId = draft.playlistId;
+  const asset = await db.collection(VMSS_ASSETS_COLLECTION).findOne({
+    playlistId,
+    deleted: { $ne: true },
+    $or: [{ assetId }, ...(ObjectId.isValid(assetId) ? [{ _id: new ObjectId(assetId) }] : [])],
+  });
+  if (!asset) return false;
+  const usage = (await vmssBuildAssetUsageDetailsMap(db, playlistId, { assetDocs: [asset] })).get(String(asset._id));
+  if (Number(usage?.usageCount) > 0) return false; // a step uses it: keep
+  await db.collection(VMSS_ASSETS_COLLECTION).updateOne(
+    { _id: asset._id },
+    { $set: { ...vmssBuildDeletedAssetMetadata(username), updatedAt: new Date() } }
+  );
+  return true;
+}
+
+function vmssAutoStepDraftPayload(draft) {
+  if (!draft) return null;
+  return {
+    file: draft.file || null,
+    asset: draft.asset || null,
+    audioHash: draft.audioHash || '',
+    cuts: Array.isArray(draft.cuts) ? draft.cuts : null,
+    updatedAt: draft.updatedAt || null,
+  };
+}
+
+// GET /projects/:id/auto-steps-draft -> { draft, transcript } (transcript is null when not cached any more)
+app.get('/api/video-manuals-studio/projects/:id/auto-steps-draft', async (req, res) => {
+  try {
+    const ctx = await vmssLoadEditableProject(req, res);
+    if (!ctx) return;
+    const { db, project, username } = ctx;
+    await vmssEnsureAutoStepsIndexes(db);
+    vmssCleanupExpiredAutoStepDrafts(db).catch((err) => console.error('❌ video-manuals-studio auto steps draft cleanup error:', err));
+    const draft = await db.collection(VMSS_AUTO_STEP_DRAFTS_COLLECTION).findOne({ projectId: project._id, username });
+    const transcript = draft?.audioHash ? await vmssFindTranscript(db, draft.audioHash) : null;
+    res.json({ draft: vmssAutoStepDraftPayload(draft), transcript });
+  } catch (err) {
+    console.error('❌ video-manuals-studio auto steps draft get error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// PUT /projects/:id/auto-steps-draft  { file?, asset?, audioHash?, cuts? }  (merges the given fields)
+app.put('/api/video-manuals-studio/projects/:id/auto-steps-draft', async (req, res) => {
+  try {
+    const ctx = await vmssLoadEditableProject(req, res);
+    if (!ctx) return;
+    const { db, project, username } = ctx;
+    await vmssEnsureAutoStepsIndexes(db);
+    const body = req.body || {};
+    const set = { playlistId: project.playlistId, updatedAt: new Date() };
+    if (body.file !== undefined) {
+      const f = body.file || {};
+      set.file = { name: String(f.name || '').slice(0, 300), size: vmssNum(f.size), lastModified: vmssNum(f.lastModified), duration: vmssNum(f.duration) };
+    }
+    if (body.asset !== undefined) set.asset = body.asset ? { assetId: String(body.asset.assetId || ''), url: String(body.asset.url || '') } : null;
+    if (body.audioHash !== undefined) set.audioHash = /^[a-f0-9]{64}$/.test(String(body.audioHash || '')) ? String(body.audioHash) : '';
+    if (body.cuts !== undefined) {
+      set.cuts = Array.isArray(body.cuts)
+        ? body.cuts.slice(0, VMSS_STEP_MAX).map((cut) => ({
+          id: String(cut?.id || '').slice(0, 80),
+          start: Math.max(0, vmssNum(cut?.start)),
+          title: String(cut?.title || '').slice(0, 300),
+          kind: String(cut?.kind || 'step').slice(0, 20),
+        }))
+        : null;
+    }
+    await db.collection(VMSS_AUTO_STEP_DRAFTS_COLLECTION).updateOne(
+      { projectId: project._id, username },
+      { $set: set, $setOnInsert: { createdAt: new Date() } },
+      { upsert: true }
+    );
+    res.json({ saved: true });
+  } catch (err) {
+    console.error('❌ video-manuals-studio auto steps draft save error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// DELETE /projects/:id/auto-steps-draft?recycleAsset=1 -> removes the draft (and recycles its unused video)
+app.delete('/api/video-manuals-studio/projects/:id/auto-steps-draft', async (req, res) => {
+  try {
+    const ctx = await vmssLoadEditableProject(req, res);
+    if (!ctx) return;
+    const { db, project, username } = ctx;
+    const draft = await db.collection(VMSS_AUTO_STEP_DRAFTS_COLLECTION).findOne({ projectId: project._id, username });
+    let recycled = false;
+    if (draft && String(req.query.recycleAsset || '') === '1') recycled = await vmssRecycleUnusedAutoStepAsset(db, draft, username);
+    if (draft) await db.collection(VMSS_AUTO_STEP_DRAFTS_COLLECTION).deleteOne({ _id: draft._id });
+    res.json({ deleted: Boolean(draft), recycled });
+  } catch (err) {
+    console.error('❌ video-manuals-studio auto steps draft delete error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /projects/:id/steps/bulk  { steps: [{ title, edit, assetSourceMap, subtitles }] }
+// Appends several ready-made steps with a single save (used by "Create steps from video").
+app.post('/api/video-manuals-studio/projects/:id/steps/bulk', async (req, res) => {
+  try {
+    const ctx = await vmssLoadEditableProject(req, res);
+    if (!ctx) return;
+    const { db, project, username } = ctx;
+    const incoming = Array.isArray(req.body?.steps) ? req.body.steps : [];
+    if (!incoming.length) return res.status(400).json({ error: 'steps is required' });
+    const steps = Array.isArray(project.steps) ? [...project.steps] : [];
+    if (steps.length + incoming.length > VMSS_STEP_MAX) return res.status(400).json({ error: `A project can have at most ${VMSS_STEP_MAX} steps` });
+    const now = new Date();
+    const created = [];
+    for (const item of incoming) {
+      const edit = item?.edit ?? null;
+      if (edit !== null && !Array.isArray(edit?.timeline?.tracks)) return res.status(400).json({ error: 'edit.timeline.tracks is required' });
+      created.push({
+        id: new ObjectId().toString(),
+        title: String(item?.title || '').trim() || `Step ${steps.length + created.length + 1}`,
+        edit,
+        assetSourceMap: item?.assetSourceMap && typeof item.assetSourceMap === 'object' ? item.assetSourceMap : {},
+        subtitles: vmssNormalizeSubtitles(item?.subtitles),
+        durationSeconds: vmssStepEditDuration(edit),
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    const next = [...steps, ...created];
+    const { composed } = await vmssSaveSteps(db, project, next, username);
+    // The auto steps draft (if any) is finished: its video is now used by these steps.
+    await db.collection(VMSS_AUTO_STEP_DRAFTS_COLLECTION).deleteOne({ projectId: project._id, username }).catch(() => {});
+    res.json({ steps: created.map(vmssStepSummary), order: next.map((s) => s.id), duration: composed.duration });
+  } catch (err) {
+    console.error('❌ video-manuals-studio step bulk create error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.delete('/api/video-manuals-studio/projects/:id/steps/:stepId', async (req, res) => {
   try {
     const ctx = await vmssLoadEditableProject(req, res);
@@ -43388,6 +44395,462 @@ app.post('/api/pce/upload', async (req, res) => {
   }
 });
 
+// ==================== NC PROGRAMS (non-SCNA AOL cutters: PCE -> JSON points) ====================
+// One PCE per 背番号 per machine type (noOfHead + tableLength, e.g. "1h_12"), plus optional versions for one
+// specific machine (tolerances). The browser converts the PCE to points (Mongo ncProgramsDB); the PCE itself is
+// kept in Google Drive "freyaAdmin pce 2". The original "freyaAdmin pce" folder (used by the Xiao send) is not touched.
+// Tablet / listener pick for a machine: that machine's own version > its machine type > (none: Xiao send).
+// Replacing keeps the old document as inactive history and moves its file to _history (restore moves it back).
+
+const NC_PROGRAMS_COLLECTION = "ncProgramsDB";
+const NC_AOL_MACHINE_RE = /^(OZNC\d+|NCC01)$/i;   // the only AOL cutters outside SCNA
+const NC_TYPE_RE = /^\d+h_\d{2}$/;
+
+function _ncIsAolMachine(name) { return NC_AOL_MACHINE_RE.test(String(name || "").trim()); }
+
+// Same rule as the listener's get_machine_suffix(): "<noOfHead>h_<first 2 digits of tableLength>", default 1h_12
+function _ncTypeFromRecord(rec) {
+  if (!rec) return null;
+  const heads = String(rec.noOfHead ?? "").trim();
+  const len = String(rec.tableLength ?? "").trim();
+  if (!heads && !len) return null;
+  return `${heads || "1"}h_${(len || "1200").slice(0, 2)}`;
+}
+
+async function _ncMachineType(database, machine) {
+  const setsubi = database.collection("setsubiDB");
+  const rec = await setsubi.findOne({ name: machine });
+  let type = _ncTypeFromRecord(rec);
+  if (!type && rec && String(rec.name || "").includes(",")) {
+    for (const m of String(rec.name).split(",").map(s => s.trim()).filter(Boolean)) {
+      type = _ncTypeFromRecord(await setsubi.findOne({ name: m }));
+      if (type) break;
+    }
+  }
+  return type || "1h_12";
+}
+
+function _ncPublic(doc) {
+  if (!doc) return null;
+  const { points, ...rest } = doc;
+  return rest;
+}
+
+// ---- Google Drive storage: "freyaAdmin pce 2" (the original "freyaAdmin pce" folder is never written) ----
+//   freyaAdmin pce 2/<背番号>_<type>.pce         machine-type program
+//   freyaAdmin pce 2/<machine>/<背番号>.pce      machine-specific version
+//   freyaAdmin pce 2/_history/<...>__<time>.pce  replaced / removed versions (restore moves them back)
+// The folder is GOOGLE_DRIVE_PCE2_FOLDER_ID, or a folder of that name created next to GOOGLE_DRIVE_PCE_FOLDER_ID.
+const NC_PCE2_FOLDER_NAME = "freyaAdmin pce 2";
+const NC_FOLDER_MIME = "application/vnd.google-apps.folder";
+let _ncRootFolderId = null;
+const _ncFolderCache = new Map();
+
+function _ncQ(s) { return String(s).replace(/\\/g, "\\\\").replace(/'/g, "\\'"); }
+
+async function _ncEnsureFolder(drive, parentId, name) {
+  const key = `${parentId}/${name}`;
+  if (_ncFolderCache.has(key)) return _ncFolderCache.get(key);
+  const found = await drive.files.list({
+    q: `'${parentId}' in parents and mimeType = '${NC_FOLDER_MIME}' and name = '${_ncQ(name)}' and trashed = false`,
+    supportsAllDrives: true, includeItemsFromAllDrives: true, fields: "files(id)",
+  });
+  let id = (found.data.files || [])[0]?.id;
+  if (!id) {
+    const r = await drive.files.create({ requestBody: { name, mimeType: NC_FOLDER_MIME, parents: [parentId] }, supportsAllDrives: true, fields: "id" });
+    id = r.data.id;
+  }
+  _ncFolderCache.set(key, id);
+  return id;
+}
+
+async function _ncRootFolder(drive) {
+  if (_ncRootFolderId) return _ncRootFolderId;
+  if (process.env.GOOGLE_DRIVE_PCE2_FOLDER_ID) return (_ncRootFolderId = process.env.GOOGLE_DRIVE_PCE2_FOLDER_ID);
+  const oldId = process.env.GOOGLE_DRIVE_PCE_FOLDER_ID;
+  if (!oldId) throw new Error("GOOGLE_DRIVE_PCE2_FOLDER_ID / GOOGLE_DRIVE_PCE_FOLDER_ID is not set");
+  const old = await drive.files.get({ fileId: oldId, supportsAllDrives: true, fields: "id,parents,driveId" });
+  const parent = (old.data.parents || [])[0] || old.data.driveId;
+  if (!parent) throw new Error("Could not find the folder that holds 'freyaAdmin pce'");
+  _ncRootFolderId = await _ncEnsureFolder(drive, parent, NC_PCE2_FOLDER_NAME);
+  return _ncRootFolderId;
+}
+
+function _ncSlotName(sebanggo, machineType, machine) { return machine ? `${sebanggo}.pce` : `${sebanggo}_${machineType}.pce`; }
+// The uploaded file's own name, safe for a Drive / Windows file name ("VKY01 final.pce" -> "VKY01 final.pce")
+function _ncSafeOriginal(name) {
+  const base = String(name || "").split(/[\\/]/).pop().replace(/\.pce$/i, "")
+    .replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").replace(/\s+/g, " ").trim().slice(0, 80);
+  return base ? `${base}.pce` : "";
+}
+// _history/<背番号>_<type or machine>__<upload time>__<original name>.pce
+function _ncHistoryName(doc) {
+  const stamp = String(doc.uploadedAt || new Date().toISOString()).replace(/\.\d+Z$/, "").replace(/[:.]/g, "-");
+  const original = _ncSafeOriginal(doc.fileName);
+  return `${doc.背番号}_${doc.machine || doc.machineType}__${stamp}${original ? `__${original}` : ".pce"}`;
+}
+function _ncDescription(fileName, uploadedBy, iso) {
+  return `Original: ${fileName || "?"} · by ${uploadedBy || "admin"} · ${iso}`;
+}
+
+async function _ncSlotFolder(drive, machine) {
+  const root = await _ncRootFolder(drive);
+  return machine ? _ncEnsureFolder(drive, root, machine) : root;
+}
+
+async function _ncMove(drive, fileId, toFolderId, newName) {
+  const cur = await drive.files.get({ fileId, supportsAllDrives: true, fields: "parents" });
+  await drive.files.update({
+    fileId, supportsAllDrives: true, fields: "id",
+    addParents: toFolderId, removeParents: (cur.data.parents || []).join(","),
+    requestBody: newName ? { name: newName } : {},
+  });
+}
+
+// Files with the slot's name that are not the active program (e.g. put there by hand) go to _history too.
+async function _ncClearSlot(drive, folderId, name, keepId) {
+  const found = await drive.files.list({
+    q: `'${folderId}' in parents and name = '${_ncQ(name)}' and trashed = false`,
+    supportsAllDrives: true, includeItemsFromAllDrives: true, fields: "files(id)",
+  });
+  const hist = await _ncEnsureFolder(drive, await _ncRootFolder(drive), "_history");
+  for (const f of found.data.files || []) {
+    if (f.id === keepId) continue;
+    await _ncMove(drive, f.id, hist, name.replace(/\.pce$/i, `__untracked_${Date.now()}.pce`));
+  }
+}
+
+// AOL machines grouped by machine type (admin cards). ?factory= limits to one 工場; when that leaves nothing,
+// every AOL machine is returned with allFactories: true.
+app.get("/api/nc-programs/machine-types", async (req, res) => {
+  try {
+    await client.connect();
+    const rows = await client.db(DB_NAME).collection("setsubiDB")
+      .find({}, { projection: { name: 1, 工場: 1, noOfHead: 1, tableLength: 1 } }).toArray();
+    const aol = rows.filter(r => _ncIsAolMachine(r.name));
+    const factory = String(req.query.factory || "").trim();
+    let list = factory ? aol.filter(r => String(r.工場 || "").trim() === factory) : aol;
+    const allFactories = !!factory && list.length === 0;
+    if (allFactories) list = aol;
+    const groups = new Map();
+    list.forEach(r => {
+      const type = _ncTypeFromRecord(r) || "1h_12";
+      if (!groups.has(type)) {
+        const [h, l] = type.split("h_");
+        groups.set(type, { machineType: type, heads: Number(h) || 1, tableLength: String(r.tableLength || `${l}00`), machines: [] });
+      }
+      groups.get(type).machines.push({ name: String(r.name).trim(), 工場: r.工場 || "" });
+    });
+    const out = [...groups.values()]
+      .map(g => ({ ...g, machines: g.machines.sort((a, b) => a.name.localeCompare(b.name, "ja", { numeric: true })) }))
+      .sort((a, b) => a.heads - b.heads || String(a.tableLength).localeCompare(String(b.tableLength), "ja", { numeric: true }));
+    res.json({ factory, allFactories, types: out });
+  } catch (error) {
+    console.error("❌ Error listing NC machine types:", error);
+    res.status(500).json({ error: "Failed to list machine types", details: error.message });
+  }
+});
+
+// Active programs of one 背番号 (no points)
+app.get("/api/nc-programs/by-sebanggo/:sebanggo", async (req, res) => {
+  try {
+    await client.connect();
+    const list = await client.db(DB_NAME).collection(NC_PROGRAMS_COLLECTION)
+      .find({ 背番号: req.params.sebanggo, isActive: true }).project({ points: 0 })
+      .sort({ machineType: 1, machine: 1 }).toArray();
+    res.json(list);
+  } catch (error) {
+    console.error("❌ Error listing NC programs:", error);
+    res.status(500).json({ error: "Failed to list NC programs", details: error.message });
+  }
+});
+
+// Which 背番号 have programs (admin table badge)
+app.get("/api/nc-programs/counts", async (req, res) => {
+  try {
+    await client.connect();
+    const rows = await client.db(DB_NAME).collection(NC_PROGRAMS_COLLECTION).aggregate([
+      { $match: { isActive: true } }, { $group: { _id: "$背番号", count: { $sum: 1 } } },
+    ]).toArray();
+    res.json(Object.fromEntries(rows.map(r => [r._id, r.count])));
+  } catch (error) {
+    res.status(500).json({ error: "Failed to count NC programs", details: error.message });
+  }
+});
+
+// Version history of one slot (?sebanggo=&machineType=&machine= ; no machine = the machine-type file)
+app.get("/api/nc-programs/history", async (req, res) => {
+  try {
+    const { sebanggo, machineType } = req.query;
+    if (!sebanggo || !machineType) return res.status(400).json({ error: "sebanggo and machineType are required" });
+    await client.connect();
+    const list = await client.db(DB_NAME).collection(NC_PROGRAMS_COLLECTION)
+      .find({ 背番号: sebanggo, machineType, machine: req.query.machine || null }).project({ points: 0 })
+      .sort({ uploadedAt: -1 }).limit(50).toArray();
+    res.json(list);
+  } catch (error) {
+    res.status(500).json({ error: "Failed to load history", details: error.message });
+  }
+});
+
+// What a tablet should send to one machine: { machine, machineType, aol, source: "machine"|"type"|null, program }
+app.get("/api/nc-programs/resolve", async (req, res) => {
+  try {
+    const sebanggo = String(req.query.sebanggo || "").trim();
+    const machine = String(req.query.machine || "").trim();
+    if (!sebanggo || !machine) return res.status(400).json({ error: "sebanggo and machine are required" });
+    await client.connect();
+    const database = client.db(DB_NAME);
+    const machineType = await _ncMachineType(database, machine);
+    const programs = database.collection(NC_PROGRAMS_COLLECTION);
+    const own = await programs.findOne({ 背番号: sebanggo, machine, isActive: true }, { projection: { points: 0 }, sort: { uploadedAt: -1 } });
+    const typed = own ? null : await programs.findOne({ 背番号: sebanggo, machineType, machine: null, isActive: true }, { projection: { points: 0 }, sort: { uploadedAt: -1 } });
+    const program = own || typed;
+    res.json({ sebanggo, machine, machineType, aol: _ncIsAolMachine(machine), source: own ? "machine" : typed ? "type" : null, program: program || null });
+  } catch (error) {
+    console.error("❌ Error resolving NC program:", error);
+    res.status(500).json({ error: "Failed to resolve NC program", details: error.message });
+  }
+});
+
+// Points (listener + admin JSON download). Inactive versions only with ?any=1 (admin history download).
+app.get("/api/nc-programs/:id/points", async (req, res) => {
+  try {
+    if (!ObjectId.isValid(req.params.id)) return res.status(404).json({ error: "Program not found" });
+    await client.connect();
+    const q = { _id: new ObjectId(req.params.id) };
+    if (req.query.any !== "1") q.isActive = true;
+    const doc = await client.db(DB_NAME).collection(NC_PROGRAMS_COLLECTION).findOne(q,
+      { projection: { displayName: 1, 背番号: 1, machineType: 1, machine: 1, fileName: 1, points: 1 } });
+    if (!doc) return res.status(404).json({ error: "Program not found" });
+    res.json({ id: doc._id, 背番号: doc.背番号, displayName: doc.displayName, machineType: doc.machineType, machine: doc.machine, fileName: doc.fileName, points: doc.points });
+  } catch (error) {
+    console.error("❌ Error fetching NC program points:", error);
+    res.status(500).json({ error: "Failed to fetch NC program", details: error.message });
+  }
+});
+
+// Saves one program into its slot (背番号 + machineType [+ machine]): the new file is written first, then the
+// active one moves to _history, then the new one takes the slot name. Returns the new document (no points).
+async function _ncSaveProgram(database, drive, { item, sebanggo, machineType, machine, fileName, buffer, points, layers, uploadedBy }) {
+  const programs = database.collection(NC_PROGRAMS_COLLECTION);
+  const folderId = await _ncSlotFolder(drive, machine);
+  const slotName = _ncSlotName(sebanggo, machineType, machine);
+  const body = new Readable(); body.push(buffer); body.push(null);
+  const created = await drive.files.create({
+    // The slot name stays fixed (the listener opens it by name); the uploaded file's name is kept in the
+    // Drive description (Details panel), in Mongo fileName and in the _history name.
+    requestBody: { name: `${slotName}.uploading`, parents: [folderId], description: _ncDescription(fileName, uploadedBy, new Date().toISOString()) },
+    media: { mimeType: "application/octet-stream", body }, supportsAllDrives: true, fields: "id",
+  });
+  const driveFileId = created.data.id;
+
+  const nowIso = new Date().toISOString();
+  const docId = new ObjectId();
+  const hist = await _ncEnsureFolder(drive, await _ncRootFolder(drive), "_history");
+  for (const old of await programs.find({ 背番号: sebanggo, machineType, machine, isActive: true }, { projection: { points: 0 } }).toArray()) {
+    const histName = _ncHistoryName(old);
+    if (old.driveFileId) {
+      try { await _ncMove(drive, old.driveFileId, hist, histName); }
+      catch (e) { console.warn("NC program: could not move old version to _history:", e.message); }
+    }
+    await programs.updateOne({ _id: old._id }, { $set: { isActive: false, replacedAt: nowIso, replacedBy: docId, updatedAt: nowIso, driveName: histName, drivePath: `_history/${histName}` } });
+  }
+  await _ncClearSlot(drive, folderId, slotName, driveFileId);
+  await drive.files.update({ fileId: driveFileId, supportsAllDrives: true, requestBody: { name: slotName }, fields: "id" });
+
+  const cleanPoints = points.map((p, i) => ({
+    index: i, flag: Number(p.flag), layer: Number(p.layer), x: Number(p.x), y: Number(p.y),
+    value: p.value === undefined ? 1.0 : Number(p.value),
+  }));
+  const doc = {
+    _id: docId, 背番号: sebanggo, 品番: item.品番 || "", 工場: item.工場 || "",
+    machineType, machine, displayName: machine ? `${sebanggo} (${machine})` : `${sebanggo}_${machineType}`,
+    fileName: String(fileName), sourceType: "pce",
+    driveFileId, driveName: slotName, drivePath: machine ? `${machine}/${slotName}` : slotName,
+    points: cleanPoints, pointCount: cleanPoints.length,
+    layers: Array.isArray(layers) ? layers.map(Number).filter(Number.isFinite) : [...new Set(cleanPoints.map(p => p.layer))],
+    uploadedBy: uploadedBy || "admin", uploadedAt: nowIso, updatedAt: nowIso, isActive: true,
+  };
+  await programs.insertOne(doc);
+  return _ncPublic(doc);
+}
+
+async function _ncFindItem(database, sebanggo) {
+  return await database.collection("masterDB").findOne({ 背番号: sebanggo, 工場: { $ne: "SCNA" } })
+    || await database.collection("masterDB").findOne({ 背番号: sebanggo });
+}
+
+// Upload / replace one slot. Body: { sebanggo, machineType, machine?, fileName, pceBase64, points, layers?, uploadedBy }
+app.post("/api/nc-programs", async (req, res) => {
+  try {
+    const { sebanggo, machineType, fileName, pceBase64, points, layers, uploadedBy } = req.body;
+    const machine = req.body.machine ? String(req.body.machine).trim() : null;
+    if (!sebanggo || !machineType || !fileName || !pceBase64) {
+      return res.status(400).json({ error: "sebanggo, machineType, fileName and pceBase64 are required" });
+    }
+    if (!NC_TYPE_RE.test(machineType)) return res.status(400).json({ error: `invalid machineType ${machineType}` });
+    if (machine && !_ncIsAolMachine(machine)) return res.status(400).json({ error: `${machine} is not an AOL machine` });
+    const pointsError = _validateScnaNcPoints(points);
+    if (pointsError) return res.status(400).json({ error: pointsError });
+
+    await client.connect();
+    const database = client.db(DB_NAME);
+    const item = await _ncFindItem(database, sebanggo);
+    if (!item) return res.status(400).json({ error: `背番号 ${sebanggo} not found in masterDB` });
+    if (machine) {
+      const t = await _ncMachineType(database, machine);
+      if (t !== machineType) return res.status(400).json({ error: `${machine} is machine type ${t}, not ${machineType}` });
+    }
+    const buffer = Buffer.from(String(pceBase64).split(",")[1] || pceBase64, "base64");
+    const program = await _ncSaveProgram(database, _buildDriveClient(), { item, sebanggo, machineType, machine, fileName, buffer, points, layers, uploadedBy });
+    res.status(201).json({ success: true, program });
+  } catch (error) {
+    console.error("❌ Error uploading NC program:", error);
+    res.status(500).json({ error: "Failed to upload NC program", details: error.message });
+  }
+});
+
+// One PCE for many items x machine types (PCE Files tab). Body:
+//   { entries: [{ code: <背番号>, suffix: <machineType> }], fileName, pceBase64, points, layers?, uploadedBy,
+//     overwrite: [<slot file names to replace>] }
+// Slots that already hold a program answer 409 { conflicts: [<file name>] } until each one is listed in overwrite
+// (replace: the old file moves to _history) or left out by the client (skip).
+app.post("/api/nc-programs/bulk", async (req, res) => {
+  try {
+    const { entries, fileName, pceBase64, points, layers, uploadedBy } = req.body;
+    const overwrite = Array.isArray(req.body.overwrite) ? req.body.overwrite : [];
+    if (!Array.isArray(entries) || !entries.length || !fileName || !pceBase64) {
+      return res.status(400).json({ error: "entries, fileName and pceBase64 are required" });
+    }
+    const pointsError = _validateScnaNcPoints(points);
+    if (pointsError) return res.status(400).json({ error: pointsError });
+    const slots = [];
+    const seen = new Set();
+    for (const e of entries) {
+      const sebanggo = String(e.code || e.sebanggo || "").trim();
+      const machineType = String(e.suffix || e.machineType || "").trim();
+      if (!sebanggo || !NC_TYPE_RE.test(machineType)) return res.status(400).json({ error: `invalid entry ${JSON.stringify(e)}` });
+      const name = _ncSlotName(sebanggo, machineType, null);
+      if (!seen.has(name)) { seen.add(name); slots.push({ sebanggo, machineType, name }); }
+    }
+
+    await client.connect();
+    const database = client.db(DB_NAME);
+    const programs = database.collection(NC_PROGRAMS_COLLECTION);
+    const conflicts = [];
+    for (const s of slots) {
+      const cur = await programs.findOne({ 背番号: s.sebanggo, machineType: s.machineType, machine: null, isActive: true }, { projection: { _id: 1 } });
+      if (cur) conflicts.push(s.name);
+    }
+    const unresolved = conflicts.filter(n => !overwrite.includes(n));
+    if (unresolved.length && !req.body.skipConflicts) {
+      return res.status(409).json({ error: "Programs already exist", conflicts: unresolved });
+    }
+
+    const drive = _buildDriveClient();
+    const buffer = Buffer.from(String(pceBase64).split(",")[1] || pceBase64, "base64");
+    const results = [];
+    for (const s of slots) {
+      if (conflicts.includes(s.name) && !overwrite.includes(s.name)) { results.push({ ...s, status: "skipped" }); continue; }
+      try {
+        const item = await _ncFindItem(database, s.sebanggo);
+        if (!item) { results.push({ ...s, status: "error", error: `背番号 ${s.sebanggo} not found` }); continue; }
+        const program = await _ncSaveProgram(database, drive, { item, sebanggo: s.sebanggo, machineType: s.machineType, machine: null, fileName, buffer, points, layers, uploadedBy });
+        results.push({ ...s, status: conflicts.includes(s.name) ? "replaced" : "created", id: program._id, drivePath: program.drivePath });
+      } catch (err) {
+        console.error(`❌ NC bulk upload failed for ${s.name}:`, err.message);
+        results.push({ ...s, status: "error", error: err.message });
+      }
+    }
+    res.json({ success: results.every(r => r.status !== "error"), results });
+  } catch (error) {
+    console.error("❌ Error in NC bulk upload:", error);
+    res.status(500).json({ error: "Failed to upload NC programs", details: error.message });
+  }
+});
+
+// The PCE file of a program (any version) from Drive
+app.get("/api/nc-programs/:id/pce", async (req, res) => {
+  try {
+    if (!ObjectId.isValid(req.params.id)) return res.status(404).json({ error: "Program not found" });
+    await client.connect();
+    const doc = await client.db(DB_NAME).collection(NC_PROGRAMS_COLLECTION).findOne(
+      { _id: new ObjectId(req.params.id) }, { projection: { driveFileId: 1, 背番号: 1, machineType: 1, machine: 1, uploadedAt: 1, fileName: 1 } });
+    if (!doc || !doc.driveFileId) return res.status(404).json({ error: "PCE file not found" });
+    const drive = _buildDriveClient();
+    const r = await drive.files.get({ fileId: doc.driveFileId, alt: "media", supportsAllDrives: true }, { responseType: "stream" });
+    // ?as=slot -> the Drive name (1GD_1h_12.pce); default -> the name it was uploaded with
+    const slotDownload = doc.machine ? `${doc.背番号}_${doc.machine}.pce` : `${doc.背番号}_${doc.machineType}.pce`;
+    const name = req.query.as === "slot" ? slotDownload : (_ncSafeOriginal(doc.fileName) || slotDownload);
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader("Content-Disposition", `attachment; filename="${name.replace(/[^\x20-\x7e]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}`);
+    r.data.on("error", () => { try { res.end(); } catch (e) { } }).pipe(res);
+  } catch (error) {
+    console.error("❌ Error downloading NC program PCE:", error.message);
+    if (!res.headersSent) res.status(500).json({ error: "Failed to download PCE", details: error.message });
+  }
+});
+
+// Make an older version active again: the current one moves to _history, this one moves back into the slot.
+app.post("/api/nc-programs/:id/restore", async (req, res) => {
+  try {
+    if (!ObjectId.isValid(req.params.id)) return res.status(404).json({ error: "Program not found" });
+    await client.connect();
+    const programs = client.db(DB_NAME).collection(NC_PROGRAMS_COLLECTION);
+    const doc = await programs.findOne({ _id: new ObjectId(req.params.id) }, { projection: { points: 0 } });
+    if (!doc) return res.status(404).json({ error: "Program not found" });
+    if (doc.isActive) return res.json({ success: true });
+    if (!doc.driveFileId) return res.status(400).json({ error: "This version has no Drive file" });
+    const drive = _buildDriveClient();
+    const nowIso = new Date().toISOString();
+    const hist = await _ncEnsureFolder(drive, await _ncRootFolder(drive), "_history");
+    const folderId = await _ncSlotFolder(drive, doc.machine || null);
+    const slotName = _ncSlotName(doc.背番号, doc.machineType, doc.machine);
+    for (const cur of await programs.find({ 背番号: doc.背番号, machineType: doc.machineType, machine: doc.machine || null, isActive: true }, { projection: { points: 0 } }).toArray()) {
+      const histName = _ncHistoryName(cur);
+      if (cur.driveFileId) { try { await _ncMove(drive, cur.driveFileId, hist, histName); } catch (e) { console.warn("NC restore: move to _history failed:", e.message); } }
+      await programs.updateOne({ _id: cur._id }, { $set: { isActive: false, replacedAt: nowIso, replacedBy: doc._id, updatedAt: nowIso, driveName: histName, drivePath: `_history/${histName}` } });
+    }
+    await _ncClearSlot(drive, folderId, slotName, doc.driveFileId);
+    await _ncMove(drive, doc.driveFileId, folderId, slotName);
+    await programs.updateOne({ _id: doc._id }, {
+      $set: { isActive: true, restoredAt: nowIso, updatedAt: nowIso, restoredBy: req.body?.user || "admin", driveName: slotName, drivePath: doc.machine ? `${doc.machine}/${slotName}` : slotName },
+      $unset: { replacedAt: "", replacedBy: "", removedAt: "", removedBy: "" },
+    });
+    res.json({ success: true });
+  } catch (error) {
+    console.error("❌ Error restoring NC program:", error);
+    res.status(500).json({ error: "Failed to restore NC program", details: error.message });
+  }
+});
+
+// Remove a version: deactivated in Mongo, its file moves to _history (it can be restored).
+app.delete("/api/nc-programs/:id", async (req, res) => {
+  try {
+    if (!ObjectId.isValid(req.params.id)) return res.status(404).json({ error: "Program not found" });
+    await client.connect();
+    const programs = client.db(DB_NAME).collection(NC_PROGRAMS_COLLECTION);
+    const doc = await programs.findOne({ _id: new ObjectId(req.params.id), isActive: true }, { projection: { points: 0 } });
+    if (!doc) return res.status(404).json({ error: "Program not found" });
+    const nowIso = new Date().toISOString();
+    const set = { isActive: false, removedAt: nowIso, updatedAt: nowIso, removedBy: req.query.user || "admin" };
+    if (doc.driveFileId) {
+      const drive = _buildDriveClient();
+      const histName = _ncHistoryName(doc);
+      await _ncMove(drive, doc.driveFileId, await _ncEnsureFolder(drive, await _ncRootFolder(drive), "_history"), histName);
+      set.driveName = histName; set.drivePath = `_history/${histName}`;
+    }
+    await programs.updateOne({ _id: doc._id }, { $set: set });
+    res.json({ success: true });
+  } catch (error) {
+    console.error("❌ Error removing NC program:", error);
+    res.status(500).json({ error: "Failed to remove NC program", details: error.message });
+  }
+});
+
+// ==================== END NC PROGRAMS ====================
+
 // ── Prototype (試作) Registration (Google Drive + MongoDB) ───────────────────
 const _shisakuSubfolderCache = new Map();
 
@@ -44344,6 +45807,9 @@ app.post("/api/analytics/stop-calls", async (req, res) => {
     res.status(500).json({ error: "Failed to fetch stop call analytics" });
   }
 });
+
+// Daily Reports (freyaAdmin2 › Factories › Reports): per-day findings vs 30-day normal
+require("./dailyReports").registerDailyReportRoutes(app, client);
 
 // ---------------------------------------------------------------------------
 // First Factory Daily Schedule API (for firstKojoNippo Tablet & Nippo)
