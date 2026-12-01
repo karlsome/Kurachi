@@ -13571,12 +13571,12 @@ async function computeLiveProduction(factory, date) {
 //   ("Counter 18 incremented" on the classic page = 疵引不良, "Defect <name> incremented" on the dynamic defect list).
 //   pieces / NG come from the same numbers as /api/planner/live-production (NG = the tablet's live total).
 // POST /api/defects/ack { factory, date, machine, 背番号, sessionID, ng, pieces, pct, defects, by, role }
-//   An admin acknowledged a machine's NG alert -> Sasaki_Coating_MasterDB.defectAlertAckLog (who / when / what it was).
+//   An admin acknowledged a machine's NG alert -> Sasaki_Coating_MasterDB.freyaAdmin2Logs (who / when / what it was).
 //   The same collection also holds the Daily Report comments / checks (dailyReports.js), told apart by `type`.
 // Alert: NG >= 3% of the run's pieces and at least 5 NG. After an acknowledgement it stays quiet for that run (session)
 // unless NG grows by 3+ or the % rises by 1 point more.
 const DEFECT_ALERT_RULE = { pct: 3, minNg: 5, realertNg: 3, realertPct: 1 };
-const DEFECT_ACK_COLLECTION = 'defectAlertAckLog';
+const DEFECT_ACK_COLLECTION = 'freyaAdmin2Logs';
 const LIVE_DEFECTS_TTL_MS = 5000;
 const liveDefectsCache = new Map(); // key -> { at, promise }
 const CLASSIC_COUNTER_NAMES = { 18: '疵引不良', 19: '加工不良', 20: 'その他', 12: '検査 その他' };

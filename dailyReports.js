@@ -1079,11 +1079,12 @@ function registerDailyReportRoutes(app, client) {
 }
 
 // ── Comments + shared "checked" on each report (finding) ──
-// Stored in Sasaki_Coating_MasterDB.defectAlertAckLog next to the live NG acknowledgements, told apart by `type`:
+// Stored in Sasaki_Coating_MasterDB.freyaAdmin2Logs: one log for freyaAdmin2 admin actions, told apart by `type`
+// (defectAck = live NG alert acknowledged, see server.js /api/defects/ack):
 //   { type: "reportComment", date, findingId, text, by, role, at, deletedAt? }
 //   { type: "reportCheck",   date, findingId, checked, by, role, at }   (latest one per finding wins; older ones = history)
 const ACTIVITY_DB = "Sasaki_Coating_MasterDB";
-const ACTIVITY_COLLECTION = "defectAlertAckLog";
+const ACTIVITY_COLLECTION = "freyaAdmin2Logs";
 
 function registerReportActivityRoutes(app, client) {
   const coll = () => client.db(ACTIVITY_DB).collection(ACTIVITY_COLLECTION);
