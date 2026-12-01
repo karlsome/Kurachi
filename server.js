@@ -29363,6 +29363,15 @@ app.post("/api/oze-boxes", async (req, res) => {
       }
       throw e;
     }
+    // Spare scanned from another box's label: note on that box where its pieces went (the tablet warns when
+    // the same box label is scanned as spare again). Best effort: the new box is already saved.
+    const fromBoxes = doc.lots.filter(l => l && l.source === "spare" && l.sourceBoxId && l.sourceBoxId !== doc.boxId);
+    for (const l of fromBoxes) {
+      try {
+        await col.updateOne({ boxId: String(l.sourceBoxId) },
+          { $push: { usedAsSpare: { intoBoxId: doc.boxId, pieces: Number(l.pieces) || 0, at: doc.printedAt || doc.createdAt } } });
+      } catch (e) { console.warn("OZE box: could not mark spare source", l.sourceBoxId, e.message); }
+    }
     res.status(201).json(doc);
   } catch (error) {
     console.error("❌ Error saving OZE box:", error);

@@ -6014,7 +6014,7 @@ window.getOzeRunPayload = function () {
     out.Printed_Boxes = prints.map(p => ({ boxId: p.boxId || null, qty: p.qty, partial: !!p.partial, sparePieces: p.sparePieces || 0, at: p.at, reprints: p.reprints || 0 }));
     out.Boxed_Pieces = prints.reduce((n, p) => n + Math.max(0, (p.qty || 0) - (p.sparePieces || 0)), 0);
   }
-  if (spare.length) out.Spare_Lots = spare.map(s => ({ lotNumber: s.lotNumber, pieces: s.pieces, at: s.at, worker: s.worker || '', boxId: s.boxId || null, used: !!s.used }));
+  if (spare.length) out.Spare_Lots = spare.map(s => ({ lotNumber: s.lotNumber, pieces: s.pieces, at: s.at, worker: s.worker || '', boxId: s.boxId || null, used: !!s.used, sourceBoxId: s.sourceBoxId || null, lots: Array.isArray(s.lots) ? s.lots : undefined }));
   if (run.leftover) out.Leftover_Spare = run.leftover;
   if (run.mismatch) out.Box_Mismatch = run.mismatch;
   return out;
@@ -6173,13 +6173,42 @@ function ozeNumberPad(title, sub, initial, allowHyphen) {
   });
 }
 
+// Labels of this run that can be printed again (each print keeps its exact print data; older runs only had the last one)
+function ozeReprintable(run) {
+  const out = [];
+  (run.prints || []).forEach((p, i) => {
+    const q = p.query || (i === run.prints.length - 1 ? run.lastQuery : null);
+    if (q) out.push(i);
+  });
+  return out;
+}
+// List of the printed labels of this run (newest first) -> index in run.prints, or null
+async function ozePickReprint(run) {
+  const idxs = ozeReprintable(run).reverse();
+  const time = iso => { const d = new Date(iso); return isNaN(d) ? '' : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  const buttons = idxs.map(i => {
+    const p = run.prints[i];
+    const tags = [p.partial ? ozeL('部分', 'partial') : '', p.reprints ? ozeL(`再印刷 ${p.reprints}回`, `reprinted ${p.reprints}×`) : ''].filter(Boolean).join(', ');
+    return {
+      label: `<span style="display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;text-align:left;">` +
+        `<span><b>${ozeL('箱', 'Box')} ${i + 1}</b> · ${p.qty || '—'} ${ozeL('個', 'pcs')}${tags ? ` <span style="color:#b45309;font-weight:600;">(${tags})</span>` : ''}` +
+        `<span style="display:block;font-size:13px;font-weight:500;color:var(--text-muted,#475467);">${ozeEsc(p.boxId || ozeL('IDなし', 'no ID'))}</span></span>` +
+        `<span style="font-size:14px;font-weight:600;color:var(--text-muted,#475467);">${time(p.at)}</span></span>`,
+      value: 'p:' + i, kind: 'plain',
+    };
+  });
+  buttons.push({ label: ozeL('キャンセル', 'Cancel'), value: 'cancel', kind: 'plain' });
+  const v = await ozeDialog(ozeL('どのラベルを再印刷しますか？', 'Which label to reprint?'),
+    ozeL('同じボックスIDで印刷されます (新しい箱にはなりません)。', 'It prints with the same box ID (not a new box).'), buttons);
+  return v && v.startsWith('p:') ? parseInt(v.slice(2), 10) : null;
+}
+
 // Ask what this print is. -> { kind: 'full'|'partial'|'reprint'|'cancel', qty }
 async function ozeAskBox(qtyLabel, run) {
   const full = parseInt(qtyLabel, 10) || 0;
   const pending = ozePendingSpare(run);
   const spareSum = ozeSum(pending, 'pieces');
   const live = ozeLiveSinceLastPrint(run);
-  const last = run.prints[run.prints.length - 1];
   let html = `${ozeEsc(ozeSebanggo())} · ${ozeL('箱', 'Box')} ${run.prints.length + 1} · ${ozeL('収容数', 'Box quantity')} <b>${full || '—'}</b>`;
   if (spareSum) {
     html += `<div style="margin-top:6px;">${ozeL(`スペア ${spareSum} 個を含む`, `Includes ${spareSum} pcs from spare`)} (${pending.map(s => ozeEsc(s.lotNumber)).join(', ')})</div>`;
@@ -6190,8 +6219,8 @@ async function ozeAskBox(qtyLabel, run) {
   const buttons = [];
   if (full) buttons.push({ label: ozeL(`満杯 (${full} 個) — 印刷`, `Full (${full} pcs) — Print`), value: 'full', kind: 'primary' });
   buttons.push({ label: ozeL('満杯ではない — 数量を入力', 'Not full — enter the count'), value: 'partial', kind: 'warn' });
-  if (last && run.lastQuery) {
-    buttons.push({ label: ozeL('前回のラベルを再印刷', 'Reprint the last label'), value: 'reprint', kind: 'plain' });
+  if (ozeReprintable(run).length) {
+    buttons.push({ label: ozeL('ラベルを再印刷', 'Reprint label'), value: 'reprint', kind: 'plain' });
   }
   buttons.push({ label: ozeL('キャンセル', 'Cancel'), value: 'cancel', kind: 'plain' });
   let choice = await ozeDialog(ozeL('この箱は満杯ですか？', 'Is this box full?'), html, buttons);
@@ -6204,7 +6233,10 @@ async function ozeAskBox(qtyLabel, run) {
        { label: ozeL('キャンセル', 'Cancel'), value: 'cancel', kind: 'plain' }]);
   }
   if (choice === 'full') return { kind: 'full', qty: full };
-  if (choice === 'reprint') return { kind: 'reprint' };
+  if (choice === 'reprint') {
+    const idx = await ozePickReprint(run);
+    return idx == null ? { kind: 'cancel' } : { kind: 'reprint', index: idx };
+  }
   if (choice !== 'partial') return { kind: 'cancel' };
 
   const hint = live != null ? Math.min(live + spareSum, full ? full - 1 : live + spareSum) : '';
@@ -6243,11 +6275,14 @@ async function sendLabelWithOzeBoxId(query, qrBase, qtyLabel) {
     if (decision.kind === 'cancel') return;
     run = getOzeRun(sebanggo); // re-read: nothing else may have changed it while the dialog was open, but be safe
     if (decision.kind === 'reprint') {
-      const last = run.prints[run.prints.length - 1];
-      last.reprints = (last.reprints || 0) + 1;
+      const i = decision.index;
+      const p = run.prints[i];
+      const q = p && (p.query || (i === run.prints.length - 1 ? run.lastQuery : null));
+      if (!q) return;
+      p.reprints = (p.reprints || 0) + 1;
       writeOzeRun(run);
-      logTabletAction('Label reprinted', 'Completed', { boxId: last.boxId || null }).catch(() => { });
-      sendBrotherPrint(run.lastQuery);
+      logTabletAction('Label reprinted', 'Completed', { boxId: p.boxId || null, box: i + 1 }).catch(() => { });
+      sendBrotherPrint(q);
       return;
     }
     const qty = decision.qty;
@@ -6278,7 +6313,8 @@ async function sendLabelWithOzeBoxId(query, qrBase, qtyLabel) {
       sparePieces,
       productionLot: document.getElementById('Lot No.')?.value || '',
       lots: ozeLotsSinceLastPrint(run.lastPrintAt).map(l => Object.assign({ source: 'material' }, l))
-        .concat(pending.map(s => ({ source: 'spare', lotNumber: s.lotNumber, pieces: s.pieces, machine: null }))),
+        .concat(pending.map(s => Object.assign({ source: 'spare', lotNumber: s.lotNumber, pieces: s.pieces, machine: null },
+          s.sourceBoxId ? { sourceBoxId: s.sourceBoxId, lots: s.lots || [] } : {}))),
     };
     let boxId = null;
     if (sebanggo) {
@@ -6302,7 +6338,7 @@ async function sendLabelWithOzeBoxId(query, qrBase, qtyLabel) {
     }
     // The physical box exists even without an ID: record the print either way
     if (boxId && !run.boxIds.includes(boxId)) run.boxIds.push(boxId);
-    run.prints.push({ boxId, qty, full: full || null, partial, sparePieces, at: body.printedAt });
+    run.prints.push({ boxId, qty, full: full || null, partial, sparePieces, at: body.printedAt, query });
     pending.forEach(s => { s.used = true; s.boxId = boxId; s.usedAt = body.printedAt; });
     run.lastPrintAt = body.printedAt; // the next box starts here
     run.goodAtLastPrint = ozeGoodNow();
@@ -6333,10 +6369,129 @@ function ozeKnownLots(run) {
   (run.spare || []).forEach(s => { if (s.lotNumber && !out.includes(s.lotNumber)) out.push(s.lotNumber); });
   return out;
 }
+// Camera QR scanner (own overlay) with a yellow manual button under it -> Promise({ text } | 'manual' | null)
+function ozeScanBoxLabel() {
+  return new Promise(resolve => {
+    const ov = document.createElement('div');
+    ov.className = 'oze-dialog oze-scan';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:2147483000;background:rgba(16,24,40,.45);display:flex;align-items:center;justify-content:center;padding:20px;';
+    ov.innerHTML = `<div style="${OZE_CARD}max-width:460px;">` +
+      `<div style="font-weight:800;font-size:19px;">${ozeL('スペア箱のラベルをスキャン', 'Scan the spare box label')}</div>` +
+      `<div style="color:var(--text-muted,#475467);font-size:14px;margin:4px 0 12px;">${ozeL('箱ラベルのQRコードをカメラに向けてください', 'Point the camera at the QR code on the box label')}</div>` +
+      '<div id="ozeSpareQrReader" style="width:100%;min-height:260px;border-radius:10px;overflow:hidden;background:#000;"></div>' +
+      '<div class="oze-scan-msg" style="font-size:14px;color:#dc2626;min-height:18px;margin-top:8px;"></div>' +
+      `<button type="button" class="btn btn-full" data-oze-scan="manual" style="min-height:52px;font-size:16px;margin-top:8px;background:#FACC15;color:#111;border-color:#EAB308;">${ozeL('手動で入力', 'Enter manually')}</button>` +
+      `<button type="button" class="btn btn-secondary btn-full" data-oze-scan="cancel" style="min-height:52px;font-size:16px;margin-top:10px;">${ozeL('キャンセル', 'Cancel')}</button>` +
+      '</div>';
+    document.body.appendChild(ov);
+    let scanner = null, done = false;
+    const finish = async v => {
+      if (done) return;
+      done = true;
+      try { if (scanner) { await scanner.stop(); scanner.clear(); } } catch (e) { }
+      ov.remove();
+      resolve(v);
+    };
+    ov.querySelector('[data-oze-scan="manual"]').onclick = () => finish('manual');
+    ov.querySelector('[data-oze-scan="cancel"]').onclick = () => finish(null);
+    if (typeof window.__ozeOnScan === 'function') { try { window.__ozeOnScan(finish, ov); } catch (e) { } }
+    if (typeof Html5Qrcode !== 'function') {
+      ov.querySelector('.oze-scan-msg').textContent = ozeL('スキャナーを使えません。手動で入力してください。', 'Scanner not available. Enter it manually.');
+      return;
+    }
+    try {
+      scanner = new Html5Qrcode('ozeSpareQrReader');
+      scanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: { width: 230, height: 230 } },
+        text => finish({ text: String(text || '').trim() }), () => { })
+        .catch(() => { if (!done) ov.querySelector('.oze-scan-msg').textContent = ozeL('カメラを使えません。手動で入力してください。', 'Cannot use the camera. Enter it manually.'); });
+    } catch (e) {
+      ov.querySelector('.oze-scan-msg').textContent = ozeL('カメラを使えません。手動で入力してください。', 'Cannot use the camera. Enter it manually.');
+    }
+  });
+}
+
+async function ozeFetchBox(boxId) {
+  const res = await fetch(`${serverURL}/api/oze-boxes/${encodeURIComponent(boxId)}`, { signal: AbortSignal.timeout(6000) });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return res.json();
+}
+
+// + Add: scan the label of the box the spare comes from -> count (editable) + that box's ID + its material lots.
+// No usable QR (old label without ID, other item, server down) -> the manual entry (count + lot).
 async function ozeAddSpare() {
   const sebanggo = ozeSebanggo();
   if (!sebanggo) { ozeToast(ozeL('先に背番号を選んでください', 'Choose the 背番号 first')); return; }
-  const raw = await ozeNumberPad(ozeL('スペアの数量', 'Spare quantity'), ozeL('スペアから次の箱に入れる数', 'Pieces taken from spare into the next box'), '');
+  const scan = await ozeScanBoxLabel();
+  if (scan == null) return;
+  if (scan === 'manual') return ozeAddSpareManual('');
+  const parts = scan.text.split(',').map(x => x.trim());
+  const hinban = document.getElementById('product-number')?.value || '';
+  if (parts.length < 2 || !(parseInt(parts[1], 10) > 0)) {
+    ozeToast(ozeL('箱ラベルのQRではありません', 'This is not a box label QR'), 5000);
+    return;
+  }
+  if (hinban && parts[0] !== hinban) {
+    await ozeDialog(ozeL('品番が違います', 'Different product'),
+      ozeL(`このラベルは ${ozeEsc(parts[0])} です (今の品番: ${ozeEsc(hinban)})。`, `This label is for ${ozeEsc(parts[0])} (this job: ${ozeEsc(hinban)}).`),
+      [{ label: 'OK', value: 'ok', kind: 'primary' }]);
+    return;
+  }
+  const labelQty = parseInt(parts[1], 10);
+  const boxId = parts[2] || '';
+  if (!boxId) {
+    ozeToast(ozeL('このラベルにはボックスIDがありません。ロットを入力してください。', 'This label has no box ID. Enter the lot manually.'), 5000);
+    return ozeAddSpareManual(labelQty);
+  }
+  let box = null;
+  try { box = await ozeFetchBox(boxId); } catch (e) { box = undefined; }
+  if (box === undefined) {
+    ozeToast(ozeL('サーバーに接続できません。ロットを入力してください。', 'Server not reachable. Enter the lot manually.'), 5000);
+    return ozeAddSpareManual(labelQty);
+  }
+  if (box === null) {
+    ozeToast(ozeL(`ボックス ${boxId} が見つかりません。ロットを入力してください。`, `Box ${boxId} not found. Enter the lot manually.`), 5000);
+    return ozeAddSpareManual(labelQty);
+  }
+  // Warn only: this box label was already used as spare (in this run or in an earlier box)
+  const run0 = getOzeRun(sebanggo);
+  const used = [].concat(
+    (run0.spare || []).filter(s => s.sourceBoxId === boxId).map(s => s.boxId || ozeL('次の箱', 'next box')),
+    (box.usedAsSpare || []).map(u => u.intoBoxId));
+  if (used.length) {
+    const v = await ozeDialog(ozeL('このラベルは使用済みです', 'Label already used'),
+      ozeL(`ボックス ${ozeEsc(boxId)} は既にスペアとして使われています (→ ${used.map(ozeEsc).join(', ')})。`,
+        `Box ${ozeEsc(boxId)} was already used as spare (→ ${used.map(ozeEsc).join(', ')}).`),
+      [{ label: ozeL('キャンセル', 'Cancel'), value: 'no', kind: 'primary' }, { label: ozeL('このまま追加', 'Add anyway'), value: 'yes', kind: 'danger' }]);
+    if (v !== 'yes') return;
+  }
+  const raw = await ozeNumberPad(ozeL('スペアの数量', 'Spare quantity'),
+    ozeL(`ボックス ${ozeEsc(boxId)} (${labelQty} 個) から次の箱に入れる数`, `Pieces taken from box ${ozeEsc(boxId)} (${labelQty} pcs) into the next box`), labelQty);
+  if (raw == null) return;
+  const pieces = parseInt(raw, 10);
+  if (!(pieces > 0)) { ozeToast(ozeL('数量を入力してください', 'Enter a count above 0')); return; }
+  if (pieces > labelQty) { ozeToast(ozeL(`ラベルの数量 ${labelQty} を超えています`, `More than the label count ${labelQty}`), 5000); return; }
+  const lots = [];
+  (box.lots || []).forEach(l => {
+    if (!l) return;
+    const ns = l.source === 'spare' && Array.isArray(l.lots) && l.lots.length ? l.lots : [l.lotNumber];
+    ns.forEach(n => { if (n && !lots.includes(String(n))) lots.push(String(n)); });
+  });
+  const run = getOzeRun(sebanggo);
+  run.spare.push({
+    id: ozeUid('sp-'), pieces, lotNumber: lots.join(', ') || boxId, lots, sourceBoxId: boxId,
+    at: new Date().toISOString(), worker: document.getElementById('Machine Operator')?.value || '', used: false, boxId: null,
+  });
+  writeOzeRun(run);
+  logTabletAction('Spare added from box label (OZE)', 'in-progress', { pieces, sourceBoxId: boxId, lots }).catch(() => { });
+  ozeToast(ozeL(`スペア ${pieces} 個を追加 (${boxId})`, `Added ${pieces} spare pcs (${boxId})`), 3000);
+  ozeRefreshSpareField();
+}
+
+// Manual spare entry (QR unreadable / no ID): count + lot number
+async function ozeAddSpareManual(prefill) {
+  const sebanggo = ozeSebanggo();
+  const raw = await ozeNumberPad(ozeL('スペアの数量', 'Spare quantity'), ozeL('スペアから次の箱に入れる数', 'Pieces taken from spare into the next box'), prefill || '');
   if (raw == null) return;
   const pieces = parseInt(raw, 10);
   if (!(pieces > 0)) { ozeToast(ozeL('数量を入力してください', 'Enter a count above 0')); return; }
@@ -6365,7 +6520,7 @@ async function ozeOpenSpareManager() {
   for (;;) {
     const run = getOzeRun(ozeSebanggo());
     const rows = run.spare.map((s, i) => `<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--border,#eee);">` +
-      `<span style="color:var(--text-main,#101828);"><b>${s.pieces}</b> ${ozeL('個', 'pcs')} · ${ozeEsc(s.lotNumber)}</span><span style="font-size:14px;">${s.used ? '→ ' + ozeEsc(s.boxId || ozeL('IDなし', 'no ID')) : ozeL('次の箱', 'next box')}</span></div>`).join('');
+      `<span style="color:var(--text-main,#101828);"><b>${s.pieces}</b> ${ozeL('個', 'pcs')} · ${ozeEsc(s.lotNumber)}${s.sourceBoxId ? `<span style="display:block;font-size:13px;color:var(--text-muted,#475467);">${ozeL('元の箱', 'From box')} ${ozeEsc(s.sourceBoxId)}</span>` : ''}</span><span style="font-size:14px;">${s.used ? '→ ' + ozeEsc(s.boxId || ozeL('IDなし', 'no ID')) : ozeL('次の箱', 'next box')}</span></div>`).join('');
     const pending = ozePendingSpare(run);
     const html = (rows || `<div>${ozeL('なし', 'None')}</div>`) +
       `<div style="text-align:right;font-weight:800;margin-top:8px;color:var(--text-main,#101828);">${ozeL('次の箱に入る', 'Goes into the next box')}: ${ozeSum(pending, 'pieces')} ${ozeL('個', 'pcs')}</div>` +
