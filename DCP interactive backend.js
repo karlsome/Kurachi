@@ -7370,8 +7370,9 @@ if (makerLabelButton) {
 function showPhotoOptionModalForMaterial(mapping, fileInput) {
   currentButtonId = 'makerLabelButton';
 
-  // On mobile, directly use file input (native camera)
-  if (isMobileDevice()) {
+  // On mobile, directly use file input (native camera). Also from the mandatory photo gate on a PC/Mac:
+  // "Take Photo" there opens the file browser straight away (no Webcam / Choose File step).
+  if (isMobileDevice() || document.getElementById('materialPhotoGateModal')?.classList.contains('open')) {
     fileInput.click();
     return;
   }
