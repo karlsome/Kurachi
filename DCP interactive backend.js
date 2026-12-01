@@ -6731,6 +6731,13 @@ const OZE_SET_TEXT = {
   noneFound: { ja: 'ブラザープリンターが見つかりません。電源とネットワークを確認してください。', en: 'No Brother printer found. Check its power and network.', pt: 'Nenhuma impressora Brother encontrada. Verifique energia e rede.', vi: 'Không tìm thấy máy in Brother. Kiểm tra nguồn và mạng.' },
   pcNo: { ja: '印刷PCに接続できないため、探せません。手動で入力するか、印刷PCを確認してください。', en: 'Cannot search: the print PC is not reachable. Enter the IP manually or check the print PC.', pt: 'Não é possível procurar: PC de impressão inacessível. Digite o IP ou verifique o PC.', vi: 'Không thể tìm: không kết nối được máy tính in. Nhập IP thủ công hoặc kiểm tra máy tính in.' },
   searching: { ja: '検索中', en: 'Searching', pt: 'Procurando', vi: 'Đang tìm' },
+  testPrint: { ja: 'テスト印刷', en: 'Test print', pt: 'Impressão de teste', vi: 'In thử' },
+  testPrinting: { ja: '印刷中', en: 'Printing', pt: 'Imprimindo', vi: 'Đang in' },
+  testOk: { ja: 'テストラベルを印刷しました', en: 'Test label printed', pt: 'Etiqueta de teste impressa', vi: 'Đã in nhãn thử' },
+  testPrinterErr: { ja: 'プリンターのエラー', en: 'Printer error', pt: 'Erro da impressora', vi: 'Lỗi máy in' },
+  testNoPrinter: { ja: '印刷PCからプリンターに届きません', en: 'The print PC cannot reach the printer', pt: 'O PC de impressão não alcança a impressora', vi: 'Máy tính in không kết nối được máy in' },
+  testPcNo: { ja: '印刷PCに接続できません', en: 'Cannot reach the print PC', pt: 'Não é possível alcançar o PC de impressão', vi: 'Không kết nối được máy tính in' },
+  testOld: { ja: '印刷PCのスクリプトが古いです (更新してください)', en: 'The print PC script is old (update it)', pt: 'O script do PC de impressão é antigo (atualize)', vi: 'Script máy tính in đã cũ (hãy cập nhật)' },
   rescan: { ja: 'もう一度探す', en: 'Search again', pt: 'Procurar novamente', vi: 'Tìm lại' },
   manual: { ja: 'IPを手動で入力', en: 'Enter IP manually', pt: 'Digitar IP manualmente', vi: 'Nhập IP thủ công' },
   printerIP: { ja: 'プリンターのIPアドレス', en: 'Printer IP address', pt: 'Endereço IP da impressora', vi: 'Địa chỉ IP máy in' },
@@ -6832,13 +6839,46 @@ function openOzePrinterSettings() {
     cur.style.borderWidth = ip ? '2px' : '';
     cur.innerHTML = `<div style="font-size:13px;color:${ip ? '#15803D' : 'var(--text-muted, #667085)'};">${ip ? '✓ ' : ''}${ozeSt('current')}</div>` +
       (ip ? `<div style="font-size:20px;font-weight:800;margin-top:2px;color:#15803D;">${ozeEsc(info ? info.model : (set.printerModel || 'Brother'))} · ${ozeEsc(ip)}</div>` +
-        (fromMaster ? `<div style="font-size:13px;color:var(--text-muted, #667085);">${ozeSt('fromMaster')}</div>` : '')
+        (fromMaster ? `<div style="font-size:13px;color:var(--text-muted, #667085);">${ozeSt('fromMaster')}</div>` : '') +
+        `<button type="button" id="ozeSetTestPrint" class="btn btn-secondary btn-full" style="margin-top:12px;min-height:46px;">🖨 ${ozeSt('testPrint')}</button>` +
+        `<div id="ozeSetTestMsg" style="font-size:14px;margin-top:6px;min-height:0;">${testMsg}</div>`
         : `<div style="font-size:17px;font-weight:700;color:#B45309;margin-top:2px;">${ozeSt('none')}</div>`) +
       (set.method === 'smooth' ? `<div style="font-size:13px;color:#B45309;margin-top:4px;">${ozeSt('smooth')}</div>` : '');
+    const tb = el('ozeSetTestPrint');
+    if (tb) tb.onclick = () => testPrint(ip, tb);
     el('ozeSetPrinterIP').value = set.printerIP || '';
     ov.querySelectorAll('input[name="ozeSetMethod"]').forEach(r => { r.checked = r.value === set.method; });
   }
+  // Test print: one built-in label (no template) from the print PC to this printer
+  let testMsg = '';
+  async function testPrint(ip, btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<span class="oze-spin"></span> ${ozeSt('testPrinting')}`;
+    ozeScanStyles();
+    let ok = false, text = '';
+    try {
+      const host = await ozePrintServerIP();
+      if (!OZE_IP_RE.test(host)) throw new Error('no print PC');
+      const res = await fetch(`http://${host}:${OZE_PRINT_PORT}/testprint?printer=${encodeURIComponent(ip)}&machine=${encodeURIComponent(selectedMachine || '')}`,
+        { cache: 'no-store', signal: AbortSignal.timeout(20000) });
+      if (res.status === 404) text = ozeSt('testOld');
+      else {
+        const j = await res.json().catch(() => ({}));
+        ok = !!j.ok;
+        text = ok ? ozeSt('testOk') : (j.printerError ? `${ozeSt('testPrinterErr')}: ${j.error || ''}` : ozeSt('testNoPrinter'));
+      }
+    } catch (e) {
+      text = ozeSt('testPcNo');
+    }
+    logTabletAction('Label printer test print', ok ? 'Completed' : 'in-progress', { printer: ip, ok, result: text }).catch(() => { });
+    testMsg = `<span style="color:${ok ? '#15803D' : '#DC2626'};font-weight:700;">${ok ? '✓' : '✕'} ${ozeEsc(text)}</span>`;
+    btn.disabled = false;
+    btn.innerHTML = `🖨 ${ozeSt('testPrint')}`;
+    const m = el('ozeSetTestMsg');
+    if (m) m.innerHTML = testMsg;
+  }
   function choose(p) {
+    testMsg = '';
     const set = ozePrintSettings();
     saveOzePrintSettings(Object.assign(set, { printerIP: p.ip, printerModel: p.model || '', method: 'auto' }));
     logTabletAction('Label printer chosen', 'Completed', { printer: p.ip, model: p.model }).catch(() => { });
