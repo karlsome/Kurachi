@@ -13563,6 +13563,177 @@ async function computeLiveProduction(factory, date) {
         return { bySerial, machines };
 }
 
+// ==================== Live defects (freyaAdmin2: 3D machine panel + NG alert, Daily Report "right now") ====================
+// GET  /api/defects/live?factory=小瀬&date=2026-12-01
+//   -> { machines: [{ machine, 背番号, sessionID, worker, pieces, ng, pct, defects: [{ key, name, count }], over, alert,
+//                     ack: { by, at, ng, pct } | null, acks: [...] }], rule: {...} }
+//   What each running machine's live NG is made of, from the defect button presses the tablets already log in tabletLogDB
+//   ("Counter 18 incremented" on the classic page = 疵引不良, "Defect <name> incremented" on the dynamic defect list).
+//   pieces / NG come from the same numbers as /api/planner/live-production (NG = the tablet's live total).
+// POST /api/defects/ack { factory, date, machine, 背番号, sessionID, ng, pieces, pct, defects, by, role }
+//   An admin acknowledged a machine's NG alert -> Sasaki_Coating_MasterDB.defectAlertAckLog (who / when / what it was).
+//   The same collection also holds the Daily Report comments / checks (dailyReports.js), told apart by `type`.
+// Alert: NG >= 3% of the run's pieces and at least 5 NG. After an acknowledgement it stays quiet for that run (session)
+// unless NG grows by 3+ or the % rises by 1 point more.
+const DEFECT_ALERT_RULE = { pct: 3, minNg: 5, realertNg: 3, realertPct: 1 };
+const DEFECT_ACK_COLLECTION = 'defectAlertAckLog';
+const LIVE_DEFECTS_TTL_MS = 5000;
+const liveDefectsCache = new Map(); // key -> { at, promise }
+const CLASSIC_COUNTER_NAMES = { 18: '疵引不良', 19: '加工不良', 20: 'その他', 12: '検査 その他' };
+
+function liveDefectFromLog(log) {
+    const action = String(log.Action || '');
+    const add = log.AdditionalData || {};
+    let m = action.match(/^Counter (\d+) (incremented|decremented)$/);
+    if (m) {
+        const n = Number(m[1]);
+        const name = CLASSIC_COUNTER_NAMES[n] || (n >= 1 && n <= 11 ? `検査 ${n}` : `Counter ${n}`);
+        return { key: `c${n}`, name, value: Number(add.newValue) };
+    }
+    m = action.match(/^Defect (.+) (incremented|decremented)$/);
+    if (m) {
+        const name = String(add.defect || m[1]);
+        // Grouped tablet (dynamic list): also the pressed machine and its own count
+        const machine = add.machine ? String(add.machine).trim().toUpperCase() : '';
+        return { key: `d:${add.defectId || name}`, name, value: Number(add.newValue), machine, machineValue: Number(add.machineValue) };
+    }
+    return null;
+}
+
+function cachedLiveProduction(factory, date) {
+    const cacheKey = `${factory}|${date}`;
+    const hit = liveProductionCache.get(cacheKey);
+    if (hit && Date.now() - hit.at < LIVE_PRODUCTION_TTL_MS) return hit.promise;
+    const promise = computeLiveProduction(factory, date);
+    liveProductionCache.set(cacheKey, { at: Date.now(), promise });
+    promise.catch(() => { if (liveProductionCache.get(cacheKey)?.promise === promise) liveProductionCache.delete(cacheKey); });
+    return promise;
+}
+
+async function computeLiveDefects(factory, date) {
+    const submittedDb = client.db('submittedDB');
+    const [live, logs, acks] = await Promise.all([
+        cachedLiveProduction(factory, date),
+        submittedDb.collection('tabletLogDB')
+            .find({ 工場: factory, Date: date })
+            .project({ Timestamp: 1, Action: 1, Status: 1, 背番号: 1, 設備: 1, SpecificMachine: 1, AdditionalData: 1, sessionID: 1, Worker_Name: 1 })
+            .toArray(),
+        client.db(DB_NAME).collection(DEFECT_ACK_COLLECTION).find({ type: 'defectAck', factory, date }).sort({ at: -1 }).toArray(),
+    ]);
+    logs.sort((a, b) => String(a.Timestamp || '').localeCompare(String(b.Timestamp || '')));
+
+    // Running session per machine (same rule as computeLiveProduction): its latest event today, Reset / Submit = idle
+    const latestByMachine = new Map();
+    const bySession = new Map(); // sessionID -> { defects: Map(key -> { name, count }), worker }
+    logs.forEach((l) => {
+        if (l.AdditionalData && l.AdditionalData.legacyApp) return;
+        const raw = l.SpecificMachine || l.AdditionalData?.specificMachine || l.設備 || '';
+        const ids = String(raw).split(',').map((x) => x.trim().toUpperCase()).filter(Boolean);
+        const action = String(l.Action || '');
+        const status = String(l.Status || '');
+        const closed = action.includes('Reset') || status === 'Reset' || (action.includes('Submit') && status === 'Completed') || action.includes('clear');
+        ids.forEach((id) => {
+            if (closed) latestByMachine.set(id, { closed: true });
+            else if (l.背番号) latestByMachine.set(id, { closed: false, sebanggo: l.背番号, sessionID: l.sessionID || '' });
+        });
+        if (!l.sessionID) return;
+        const sess = bySession.get(l.sessionID) || bySession.set(l.sessionID, { defects: new Map(), byMachine: new Map(), worker: '' }).get(l.sessionID);
+        if (l.Worker_Name) sess.worker = l.Worker_Name;
+        const d = liveDefectFromLog(l);
+        if (d && Number.isFinite(d.value)) sess.defects.set(d.key, { name: d.name, count: Math.max(0, d.value) });
+        if (d && d.machine && Number.isFinite(d.machineValue)) {
+            if (!sess.byMachine.has(d.machine)) sess.byMachine.set(d.machine, new Map());
+            sess.byMachine.get(d.machine).set(d.key, { name: d.name, count: Math.max(0, d.machineValue) });
+        }
+    });
+
+    const states = factoryMachineState.get(factory) || new Map();
+    const liveById = new Map((live.machines || []).map((m) => [String(m.machine).toUpperCase(), m]));
+    const machines = [];
+    for (const [id, v] of latestByMachine) {
+        if (v.closed || !v.sebanggo) continue;
+        const sess = bySession.get(v.sessionID) || { defects: new Map(), byMachine: new Map(), worker: '' };
+        // Grouped tablet that logs per machine -> this machine's own presses; otherwise the tablet's run total
+        const perMachine = sess.byMachine.get(id);
+        const defects = [...(perMachine || sess.defects).entries()]
+            .filter(([, d]) => d.count > 0)
+            .map(([key, d]) => ({ key, name: d.name, count: d.count }))
+            .sort((a, b) => b.count - a.count);
+        const lm = liveById.get(id);
+        // Pair / grouped tablet: the cycle counter may sit on the other machine of the same session -> use the session's pieces
+        const sessionPieces = [...latestByMachine.entries()]
+            .filter(([oid, ov]) => !ov.closed && ov.sessionID && ov.sessionID === v.sessionID)
+            .reduce((sum, [oid]) => sum + (Number(liveById.get(oid)?.pieces) || 0), 0);
+        const fromButtons = defects.reduce((sum, d) => sum + d.count, 0);
+        const ng = Number(states.get(id)?.totalNG) || Number(lm?.ng) || fromButtons;
+        const ownPieces = lm ? Number(lm.pieces) || 0 : 0;
+        const pieces = ownPieces > 0 ? ownPieces : sessionPieces > 0 ? sessionPieces : null; // null = no live counter (no % possible)
+        const pct = pieces > 0 ? Math.round((ng / pieces) * 1000) / 10 : null;
+        const over = pct != null && pct >= DEFECT_ALERT_RULE.pct && ng >= DEFECT_ALERT_RULE.minNg;
+        const mine = acks.filter((a) => a.machine === id && a.sessionID === v.sessionID);
+        const last = mine[0] || null;
+        const stillAcked = !!last && ng < (Number(last.ng) || 0) + DEFECT_ALERT_RULE.realertNg
+            && (pct == null || pct < (Number(last.pct) || 0) + DEFECT_ALERT_RULE.realertPct);
+        const pub = (a) => ({ by: a.by, role: a.role || '', at: a.at, ng: a.ng, pct: a.pct, pieces: a.pieces });
+        machines.push({
+            machine: id, 背番号: v.sebanggo, sessionID: v.sessionID, worker: sess.worker, defectsPerMachine: !!perMachine,
+            pieces, ng, pct, defects, over, alert: over && !stillAcked,
+            ack: last ? pub(last) : null, acks: mine.map(pub),
+        });
+    }
+    machines.sort((a, b) => (b.alert - a.alert) || ((b.pct || 0) - (a.pct || 0)) || a.machine.localeCompare(b.machine));
+    return { machines, rule: DEFECT_ALERT_RULE };
+}
+
+app.get('/api/defects/live', async (req, res) => {
+    try {
+        const factory = String(req.query.factory || '');
+        const date = String(req.query.date || '');
+        if (!factory || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ success: false, error: 'factory and date are required' });
+        const cacheKey = `${factory}|${date}`;
+        const hit = liveDefectsCache.get(cacheKey);
+        if (hit && Date.now() - hit.at < LIVE_DEFECTS_TTL_MS) return res.json({ success: true, data: await hit.promise });
+        const promise = computeLiveDefects(factory, date);
+        liveDefectsCache.set(cacheKey, { at: Date.now(), promise });
+        promise.catch(() => { if (liveDefectsCache.get(cacheKey)?.promise === promise) liveDefectsCache.delete(cacheKey); });
+        if (liveDefectsCache.size > 50) {
+            for (const [k, v] of liveDefectsCache) if (Date.now() - v.at > LIVE_DEFECTS_TTL_MS * 4) liveDefectsCache.delete(k);
+        }
+        res.json({ success: true, data: await promise });
+    } catch (error) {
+        console.error('Error computing live defects:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+app.post('/api/defects/ack', async (req, res) => {
+    try {
+        const b = req.body || {};
+        const str = (v, n = 120) => String(v == null ? '' : v).trim().slice(0, n);
+        const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
+        const factory = str(b.factory, 40);
+        const date = str(b.date, 10);
+        const machine = str(b.machine, 40).toUpperCase();
+        const by = str(b.by, 80);
+        if (!factory || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !machine || !by) {
+            return res.status(400).json({ success: false, error: 'factory, date, machine and by are required' });
+        }
+        const defects = (Array.isArray(b.defects) ? b.defects : []).slice(0, 40)
+            .map((d) => ({ name: str(d && d.name, 60), count: num(d && d.count) || 0 }));
+        const doc = {
+            type: 'defectAck', factory, date, machine, 背番号: str(b.背番号 || b.sebanggo, 40), sessionID: str(b.sessionID, 120),
+            worker: str(b.worker, 80), ng: num(b.ng), pieces: num(b.pieces), pct: num(b.pct), defects,
+            by, role: str(b.role, 40), note: str(b.note, 500), at: new Date(),
+        };
+        await client.db(DB_NAME).collection(DEFECT_ACK_COLLECTION).insertOne(doc);
+        liveDefectsCache.delete(`${factory}|${date}`);
+        res.json({ success: true, ack: doc });
+    } catch (error) {
+        console.error('Error saving defect acknowledgement:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
 // Broken-down machines stay broken until someone marks them repaired (like the legacy Freya Admin), so a day without its
 // own list inherits the list of the nearest EARLIER plan that has one. Read-only, returns only that field.
 app.get('/api/production-plans/unavailable-carry', async (req, res) => {

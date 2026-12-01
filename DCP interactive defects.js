@@ -172,7 +172,7 @@
   // machine: grouped tablet → count against that machine's current lot (and the run total)
   function changeCount(id, delta, machine) {
     var current = parseInt(state.counts[id], 10) || 0;
-    var next;
+    var next, mNextLogged = null;
     if (machine) {
       var lot = currentLotOf(machine);
       if (!lot || !machineOk(machine)) return;
@@ -183,6 +183,7 @@
       state.byMachine[machine][lot] = state.byMachine[machine][lot] || {};
       state.byMachine[machine][lot][id] = mNext;
       next = Math.max(0, current + (mNext - mCur));
+      mNextLogged = mNext;
     } else {
       next = Math.max(0, current + delta);
       if (next === current) return;
@@ -192,7 +193,10 @@
     var item = state.items.find(function (it) { return it.id === id; }) || { jp: id };
     try {
       if (typeof logTabletAction === 'function') {
-        logTabletAction('Defect ' + item.jp + (delta > 0 ? ' incremented' : ' decremented'), 'in-progress', { defectId: id, defect: item.jp, newValue: next });
+        // newValue = run total; grouped tablet also says which machine and that machine's count (freyaAdmin2 live defects)
+        var logData = { defectId: id, defect: item.jp, newValue: next };
+        if (machine) { logData.machine = machine; logData.machineValue = mNextLogged; }
+        logTabletAction('Defect ' + item.jp + (delta > 0 ? ' incremented' : ' decremented'), 'in-progress', logData);
       }
     } catch (e) { /* logging is best effort */ }
     if (typeof updateTotal === 'function') updateTotal();

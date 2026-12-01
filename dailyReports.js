@@ -1074,6 +1074,119 @@ function registerDailyReportRoutes(app, client) {
       res.status(500).json({ error: "Failed to build daily report" });
     }
   });
+
+  registerReportActivityRoutes(app, client);
+}
+
+// ── Comments + shared "checked" on each report (finding) ──
+// Stored in Sasaki_Coating_MasterDB.defectAlertAckLog next to the live NG acknowledgements, told apart by `type`:
+//   { type: "reportComment", date, findingId, text, by, role, at, deletedAt? }
+//   { type: "reportCheck",   date, findingId, checked, by, role, at }   (latest one per finding wins; older ones = history)
+const ACTIVITY_DB = "Sasaki_Coating_MasterDB";
+const ACTIVITY_COLLECTION = "defectAlertAckLog";
+
+function registerReportActivityRoutes(app, client) {
+  const coll = () => client.db(ACTIVITY_DB).collection(ACTIVITY_COLLECTION);
+  const str = (v, n) => String(v == null ? "" : v).trim().slice(0, n);
+  const okDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d);
+  const pubComment = (c) => ({ id: String(c._id), findingId: c.findingId, text: c.text, by: c.by, role: c.role || "", at: c.at });
+  const pubCheck = (c) => ({ checked: !!c.checked, by: c.by, role: c.role || "", at: c.at });
+
+  // Whole day: checked state + comment count per finding (list badges)
+  app.get("/api/reports/activity", async (req, res) => {
+    try {
+      const date = str(req.query.date, 10);
+      if (!okDate(date)) return res.status(400).json({ error: "date required" });
+      const docs = await coll()
+        .find({ type: { $in: ["reportComment", "reportCheck"] }, date, deletedAt: { $exists: false } })
+        .project({ type: 1, findingId: 1, checked: 1, by: 1, role: 1, at: 1 })
+        .sort({ at: 1 })
+        .toArray();
+      const byFinding = {};
+      docs.forEach((d) => {
+        const e = byFinding[d.findingId] || (byFinding[d.findingId] = { comments: 0, check: null });
+        if (d.type === "reportComment") e.comments += 1;
+        else e.check = pubCheck(d);
+      });
+      res.json({ date, findings: byFinding });
+    } catch (error) {
+      console.error("❌ Error in /api/reports/activity:", error);
+      res.status(500).json({ error: "Failed to load report activity" });
+    }
+  });
+
+  // One finding: its comments (oldest first) and check history (newest first)
+  app.get("/api/reports/comments", async (req, res) => {
+    try {
+      const date = str(req.query.date, 10);
+      const findingId = str(req.query.findingId, 300);
+      if (!okDate(date) || !findingId) return res.status(400).json({ error: "date and findingId required" });
+      const docs = await coll()
+        .find({ type: { $in: ["reportComment", "reportCheck"] }, date, findingId, deletedAt: { $exists: false } })
+        .sort({ at: 1 })
+        .toArray();
+      const checks = docs.filter((d) => d.type === "reportCheck").map(pubCheck).reverse();
+      res.json({
+        comments: docs.filter((d) => d.type === "reportComment").map(pubComment),
+        check: checks[0] || null,
+        checkHistory: checks,
+      });
+    } catch (error) {
+      console.error("❌ Error in GET /api/reports/comments:", error);
+      res.status(500).json({ error: "Failed to load comments" });
+    }
+  });
+
+  app.post("/api/reports/comments", async (req, res) => {
+    try {
+      const b = req.body || {};
+      const date = str(b.date, 10);
+      const findingId = str(b.findingId, 300);
+      const text = str(b.text, 2000);
+      const by = str(b.by, 80);
+      if (!okDate(date) || !findingId || !text || !by) return res.status(400).json({ error: "date, findingId, text and by required" });
+      const doc = { type: "reportComment", date, findingId, text, by, role: str(b.role, 40), title: str(b.title, 200), at: new Date() };
+      const r = await coll().insertOne(doc);
+      res.json({ comment: pubComment({ ...doc, _id: r.insertedId }) });
+    } catch (error) {
+      console.error("❌ Error in POST /api/reports/comments:", error);
+      res.status(500).json({ error: "Failed to save comment" });
+    }
+  });
+
+  // Only the writer can remove their comment; it is kept in the log with deletedAt (not erased)
+  app.delete("/api/reports/comments/:id", async (req, res) => {
+    try {
+      const { ObjectId } = require("mongodb");
+      const by = str(req.query.by || (req.body || {}).by, 80);
+      if (!ObjectId.isValid(req.params.id) || !by) return res.status(400).json({ error: "id and by required" });
+      const r = await coll().updateOne(
+        { _id: new ObjectId(req.params.id), type: "reportComment", by, deletedAt: { $exists: false } },
+        { $set: { deletedAt: new Date() } }
+      );
+      if (!r.matchedCount) return res.status(404).json({ error: "Comment not found (or not yours)" });
+      res.json({ ok: true });
+    } catch (error) {
+      console.error("❌ Error in DELETE /api/reports/comments:", error);
+      res.status(500).json({ error: "Failed to delete comment" });
+    }
+  });
+
+  app.post("/api/reports/check", async (req, res) => {
+    try {
+      const b = req.body || {};
+      const date = str(b.date, 10);
+      const findingId = str(b.findingId, 300);
+      const by = str(b.by, 80);
+      if (!okDate(date) || !findingId || !by) return res.status(400).json({ error: "date, findingId and by required" });
+      const doc = { type: "reportCheck", date, findingId, checked: !!b.checked, by, role: str(b.role, 40), title: str(b.title, 200), at: new Date() };
+      await coll().insertOne(doc);
+      res.json({ check: pubCheck(doc) });
+    } catch (error) {
+      console.error("❌ Error in POST /api/reports/check:", error);
+      res.status(500).json({ error: "Failed to save check" });
+    }
+  });
 }
 
 module.exports = { registerDailyReportRoutes, buildDailyReport, normalizeClock };
