@@ -29397,6 +29397,96 @@ app.get("/api/oze-boxes", async (req, res) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Label templates (Brother P-touch .lbx) for the 小瀬 / OZE DCP interactive print. Uploaded in freyaAdmin2
+// (Master Product > label templates) and assigned to items (masterDB labelTemplate = file name). The miniPC
+// print server (ioT/brotherPrinterSend.py) downloads them by name and caches them; the same file name stays on
+// the tablet for the Smooth Print fallback. A .lbx is a small zip (20-250 KB), stored as binary in Mongo.
+// Replaced / deleted versions move to labelTemplatesHistoryDB.
+// ---------------------------------------------------------------------------
+const _LABEL_TEMPLATE_NAME = /^[^\\/:*?"<>|]{1,120}\.lbx$/i;
+const _LABEL_TEMPLATE_MAX = 3 * 1024 * 1024;
+
+app.get("/api/label-templates", async (req, res) => {
+  try {
+    await client.connect();
+    const list = await client.db(DB_NAME).collection("labelTemplatesDB").find({})
+      .project({ data: 0 }).sort({ name: 1 }).toArray();
+    res.json(list);
+  } catch (error) {
+    res.status(500).json({ error: "Failed to list label templates", details: error.message });
+  }
+});
+
+// ?name=sample6.lbx[&sha=<sha256 the caller already has>] -> 304 when unchanged, else { name, sha256, data(base64) }
+app.get("/api/label-templates/file", async (req, res) => {
+  try {
+    const name = String(req.query.name || "").trim();
+    if (!_LABEL_TEMPLATE_NAME.test(name)) return res.status(400).json({ error: "name must be a .lbx file name" });
+    await client.connect();
+    const doc = await client.db(DB_NAME).collection("labelTemplatesDB").findOne({ name });
+    if (!doc) return res.status(404).json({ error: "Label template not found" });
+    if (req.query.sha && String(req.query.sha) === doc.sha256) return res.status(304).end();
+    const buf = doc.data && doc.data.buffer ? Buffer.from(doc.data.buffer) : Buffer.from(doc.data || "");
+    res.json({ name: doc.name, sha256: doc.sha256, size: doc.size, updatedAt: doc.updatedAt, data: buf.toString("base64") });
+  } catch (error) {
+    res.status(500).json({ error: "Failed to load label template", details: error.message });
+  }
+});
+
+// { name, data (base64 of the .lbx), uploadedBy } -> upsert; the version it replaces goes to history
+app.post("/api/label-templates", async (req, res) => {
+  try {
+    const name = String((req.body && req.body.name) || "").trim();
+    if (!_LABEL_TEMPLATE_NAME.test(name)) return res.status(400).json({ error: "name must be a .lbx file name" });
+    const b64 = String((req.body && req.body.data) || "").replace(/^data:[^,]*,/, "");
+    const buf = Buffer.from(b64, "base64");
+    if (!buf.length) return res.status(400).json({ error: "data (base64 .lbx) is required" });
+    if (buf.length > _LABEL_TEMPLATE_MAX) return res.status(400).json({ error: "file is larger than 3 MB" });
+    if (buf[0] !== 0x50 || buf[1] !== 0x4b || !buf.includes(Buffer.from("label.xml"))) {
+      return res.status(400).json({ error: "not a P-touch .lbx file (zip with label.xml)" });
+    }
+    const sha256 = require("crypto").createHash("sha256").update(buf).digest("hex");
+    await client.connect();
+    const db = client.db(DB_NAME);
+    const col = db.collection("labelTemplatesDB");
+    const now = new Date().toISOString();
+    const uploadedBy = String((req.body && req.body.uploadedBy) || "unknown").slice(0, 80);
+    const old = await col.findOne({ name });
+    if (old && old.sha256 === sha256) return res.json({ name, sha256, size: buf.length, unchanged: true });
+    if (old) {
+      const { _id, ...rest } = old;
+      await db.collection("labelTemplatesHistoryDB").insertOne({ ...rest, templateId: _id, replacedAt: now, replacedBy: uploadedBy });
+    }
+    await col.updateOne(
+      { name },
+      { $set: { name, data: buf, sha256, size: buf.length, updatedAt: now, uploadedBy }, $setOnInsert: { createdAt: now } },
+      { upsert: true }
+    );
+    res.status(old ? 200 : 201).json({ name, sha256, size: buf.length, updatedAt: now, replaced: !!old });
+  } catch (error) {
+    console.error("❌ Error saving label template:", error);
+    res.status(500).json({ error: "Failed to save label template", details: error.message });
+  }
+});
+
+app.delete("/api/label-templates", async (req, res) => {
+  try {
+    const name = String(req.query.name || "").trim();
+    if (!_LABEL_TEMPLATE_NAME.test(name)) return res.status(400).json({ error: "name must be a .lbx file name" });
+    await client.connect();
+    const db = client.db(DB_NAME);
+    const old = await db.collection("labelTemplatesDB").findOne({ name });
+    if (!old) return res.status(404).json({ error: "Label template not found" });
+    const { _id, ...rest } = old;
+    await db.collection("labelTemplatesHistoryDB").insertOne({ ...rest, templateId: _id, deletedAt: new Date().toISOString(), deletedBy: String(req.query.by || "unknown").slice(0, 80) });
+    await db.collection("labelTemplatesDB").deleteOne({ _id });
+    res.json({ deleted: name });
+  } catch (error) {
+    res.status(500).json({ error: "Failed to delete label template", details: error.message });
+  }
+});
+
 app.get("/api/scna-boxes/:boxId", async (req, res) => {
   try {
     await client.connect();
