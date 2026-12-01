@@ -20680,7 +20680,7 @@ if (manualSendModal) {
 // (masterDB 離型紙上/下: 上 = up, 下 = down) and blade (masterDB 刃物, photo from
 // Sasaki_Coating_MasterDB.NCBladeDB by name). "確認しました" continues, "戻る" goes back to page 1.
 (function () {
-  const PAPER_IMAGES = { up: 'src/releasePaperUp.jpg', down: 'src/releasePaperDown.jpg' };
+  const PAPER_IMAGES = { up: 'src/releasePaperUp.jpg?v=20261201', down: 'src/releasePaperDown.jpg?v=20261201' };   // ?v: new photos, skip the tablet cache
   const bladeCache = new Map(); // blade name -> Promise<record|null>
 
   const tr = (key, fallback) => {
