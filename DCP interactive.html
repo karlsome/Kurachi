@@ -4749,14 +4749,33 @@
             html += row(_t('submit_lbl_shots'), values.shotCount, `<button type="button" class="row-edit-btn" onclick="if(window.openShotEditModal) window.openShotEditModal();">${_t('submit_edit_btn')}</button>`);
             html += row(_t('submit_lbl_material_lot'), (values.materialLot || '---'), edit(3, '材料ロット'));
             html += row(_t('submit_lbl_qty'), values.processQty, missingPc ? edit(3, 'ProcessQuantity') : '');
+            // Defects: label + NG total + Edit on top, then one line per counted defect (name ... count)
+            const escDef = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            const defectsBlock = (items, editBtn) => {
+                const list = items.filter(d => (Number(d.count) || 0) > 0);
+                let h = '  <div class="summary-row summary-defects">';
+                h += '<div class="summary-defects__head"><span class="lbl">' + _t('submit_lbl_defects') + '</span>';
+                h += '<span class="val"><span class="summary-defects__ng' + ((parseInt(values.totalNG, 10) || 0) > 0 ? ' has-ng' : '') + '">NG ' + escDef(values.totalNG) + '</span>' + (editBtn || '') + '</span></div>';
+                if (list.length) {
+                    h += '<ul class="summary-defects__list">';
+                    list.forEach(d => { h += '<li><span class="summary-defects__name">' + escDef(d.name) + '</span><span class="summary-defects__count">' + escDef(d.count) + '</span></li>'; });
+                    h += '</ul>';
+                } else {
+                    h += '<div class="summary-defects__none">' + _t('submit_no_defects') + '</div>';
+                }
+                return h + '</div>';
+            };
             if (window.DCPDefects && window.DCPDefects.active) {
                 // Dynamic press defects: list only the defects that were counted
                 const isEn = (localStorage.getItem('appLanguage') || 'ja') === 'en';
-                const counted = window.DCPDefects.payload().filter(d => d.count > 0)
-                    .map(d => ((isEn && d.en) ? d.en : d.jp) + ': ' + d.count).join(' | ');
-                html += row(_t('submit_lbl_defects'), (counted || '0') + ' (NG: ' + values.totalNG + ')', edit(3, window.DCPDefects.editTargetId));
+                const items = window.DCPDefects.payload().map(d => ({ name: (isEn && d.en) ? d.en : d.jp, count: d.count }));
+                html += defectsBlock(items, edit(3, window.DCPDefects.editTargetId));
             } else {
-                html += row(_t('submit_lbl_defects'), _t('submit_lbl_defect_pull') + ': ' + values.defectsPull + ' | ' + _t('submit_lbl_defect_process') + ': ' + values.defectsProcess + ' | ' + _t('submit_lbl_defect_other') + ': ' + values.defectsOther + ' (NG: ' + values.totalNG + ')', edit(3, 'counter-box-18'));
+                html += defectsBlock([
+                    { name: _t('submit_lbl_defect_pull'), count: values.defectsPull },
+                    { name: _t('submit_lbl_defect_process'), count: values.defectsProcess },
+                    { name: _t('submit_lbl_defect_other'), count: values.defectsOther },
+                ], edit(3, 'counter-box-18'));
             }
             // Qty -> NG -> Good Total -> spare -> boxed stay next to each other so the math reads top to bottom
             const qtyN = parseInt(values.processQty, 10) || 0, ngN = parseInt(values.totalNG, 10) || 0;
@@ -6081,6 +6100,66 @@
 
         .summary-calc-grid .summary-row .val {
             font-variant-numeric: tabular-nums;
+        }
+
+        /* Submit summary: defects as a small list instead of one long line */
+        .summary-row.summary-defects {
+            display: block;
+        }
+        .summary-defects__head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+        }
+        .summary-defects__head .val {
+            display: inline-flex;
+            align-items: center;
+        }
+        .summary-defects__ng {
+            display: inline-block;
+            padding: 2px 10px;
+            border-radius: 999px;
+            background: var(--bg-muted, #F2F4F7);
+            color: var(--text-muted, #667085);
+            font-weight: 800;
+            font-variant-numeric: tabular-nums;
+        }
+        .summary-defects__ng.has-ng {
+            background: #FEE4E2;
+            color: #B42318;
+        }
+        .summary-defects__list {
+            list-style: none;
+            margin: 8px 0 0;
+            padding: 8px 12px;
+            border-radius: 10px;
+            background: var(--bg-muted, #F8F9FB);
+            display: grid;
+            gap: 6px;
+        }
+        .summary-defects__list li {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 12px;
+        }
+        .summary-defects__name {
+            color: var(--text-main, #101828);
+            font-weight: 600;
+            min-width: 0;
+            overflow-wrap: anywhere;
+        }
+        .summary-defects__count {
+            font-weight: 800;
+            font-variant-numeric: tabular-nums;
+            color: #B42318;
+            flex-shrink: 0;
+        }
+        .summary-defects__none {
+            margin-top: 6px;
+            color: var(--text-muted, #667085);
+            font-weight: 600;
         }
     </style>
 
