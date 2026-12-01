@@ -1023,6 +1023,7 @@ async function fetchProductDetails() {
     // Stash the full master record so the per-lot tracker can resolve
     // 送りピッチ / pcPerCycle per machine (machineConfig or the encoded string).
     window.currentMasterRecord = data;
+    try { localStorage.setItem(`${uniquePrefix}labelTemplate`, String(data.labelTemplate || '')); } catch (e) { }
     if (typeof window.prefetchSetupCheck === 'function') window.prefetchSetupCheck(data);
     if (typeof window.showParamsPage === 'function') window.showParamsPage(1);
     try {
@@ -5651,6 +5652,15 @@ async function request047JAutoPrint(machineName, sebanggo, copies) {
 }
 
 // Print label using "Smooth Print" app for mobile devices
+// Label template assigned to the item in freyaAdmin2 (masterDB labelTemplate). OZE pages only; none = the old choice.
+function ozeAssignedTemplate() {
+  if (!isOzeBoxPage()) return '';
+  let t = window.currentMasterRecord && window.currentMasterRecord.labelTemplate;
+  if (t == null) { try { t = localStorage.getItem(`${uniquePrefix}labelTemplate`); } catch (e) { } }
+  t = String(t || '').trim();
+  return /\.lbx$/i.test(t) ? t : '';
+}
+
 async function printLabel() {
   const alertSound = document.getElementById('alert-sound');
   const scanAlertModal = document.getElementById('scanAlertModal');
@@ -5828,6 +5838,7 @@ async function printLabel() {
       } else {
         filename = "sample6.lbx";
       }
+      filename = ozeAssignedTemplate() || filename;
       const size = "RollW62";
       const copies = 1;
       const query =
@@ -5881,6 +5892,7 @@ async function printLabel() {
   } else {
     filename = "sample6.lbx";
   }
+  filename = ozeAssignedTemplate() || filename;
 
   const size = "RollW62";
   const copies = 1;
@@ -5929,7 +5941,8 @@ function setPrintBtnState(state, errorMsg) {
   const label = btn.querySelector('.print-btn-label');
   if (!label) return;
 
-  // Clear previous state classes
+  // Clear previous state classes (and the reset timer of an earlier print, so it cannot wipe this state)
+  clearTimeout(window.__printBtnIdleTimer);
   btn.classList.remove('printing', 'print-success', 'print-error');
 
   const ja = _isJapanese();
@@ -5945,7 +5958,7 @@ function setPrintBtnState(state, errorMsg) {
         ? '✓ 印刷成功!<small>Print Success!</small>'
         : '✓ Print Success!<small>印刷成功!</small>';
       // Reset back to default after 3s
-      setTimeout(() => setPrintBtnState('idle'), 3000);
+      window.__printBtnIdleTimer = setTimeout(() => setPrintBtnState('idle'), 3000);
       break;
     case 'error':
       btn.classList.add('print-error');
@@ -5953,7 +5966,7 @@ function setPrintBtnState(state, errorMsg) {
         ? '✕ 印刷エラー<small>' + (errorMsg || 'Print Error') + '</small>'
         : '✕ Print Error<small>' + (errorMsg || '印刷エラー') + '</small>';
       // Reset back to default after 4s
-      setTimeout(() => setPrintBtnState('idle'), 4000);
+      window.__printBtnIdleTimer = setTimeout(() => setPrintBtnState('idle'), 4000);
       break;
     case 'idle':
     default:
@@ -6452,7 +6465,70 @@ window.ozeCheckBoxesBeforeSubmit = async function () {
   return true;
 };
 
+// ── OZE label print route (小瀬 / non-SCNA) ──────────────────────────────────────────────────────
+// 1. the machine's miniPC (ioT/brotherPrinterSend.py, port 5002) draws the .lbx and sends it raw to the Brother;
+// 2. Smooth Print (below) when that PC / script / printer is not reachable or the template is not supported there.
+// A printer that answers with an error (cover open, no labels) is NOT retried through Smooth Print (same printer,
+// risk of a double label): the worker sees the error on the Print button.
+// Brother printer IP: tablet Settings (⚙ in the i sidebar) > setsubiDB labelPrinterIP of the machine.
+// Print PC IP: the machine's IP loaded with the page (same lookup as the 047J laptop print); never shown to the user.
+const OZE_PRINT_PORT = 5002;
+function ozePrintSettingsKey() { return `ozeLabelPrint_${selectedMachine}`; }    // plain key: survives Reset
+function ozePrintSettings() {
+  let v = {};
+  try { v = JSON.parse(localStorage.getItem(ozePrintSettingsKey()) || '{}') || {}; } catch (e) { }
+  return { method: v.method === 'smooth' ? 'smooth' : 'auto', printerIP: v.printerIP || '', printerModel: v.printerModel || '' };
+}
+function saveOzePrintSettings(v) {
+  try { localStorage.setItem(ozePrintSettingsKey(), JSON.stringify(v)); } catch (e) { }
+}
+function ozeSetsubiPrinterIP() { try { return localStorage.getItem(`DCP_labelPrinterIP_${selectedMachine}`) || ''; } catch (e) { return ''; } }
+function ozePrinterIP() { return ozePrintSettings().printerIP || ozeSetsubiPrinterIP(); }
+async function ozePrintServerIP() {
+  try { return await resolveEquipmentPrinterIP(document.getElementById('process')?.value || selectedMachine); } catch (e) { return ''; }
+}
+// IPv4 with every part 0-255 (an object with .test() so the callers stay the same)
+const OZE_IP_RE = { test: v => /^\d{1,3}(\.\d{1,3}){3}$/.test(String(v || '')) && String(v).split('.').every(n => +n <= 255) };
+
 function sendBrotherPrint(query) {
+  if (isOzeBoxPage()) { ozeRoutePrint(query); return; }
+  sendSmoothPrint(query);
+}
+
+async function ozeRoutePrint(query) {
+  const set = ozePrintSettings();
+  const printer = ozePrinterIP();
+  if (set.method !== 'smooth' && OZE_IP_RE.test(printer)) {
+    setPrintBtnState('printing');
+    let reason = '';
+    try {
+      const host = await ozePrintServerIP();
+      if (!OZE_IP_RE.test(host)) throw new Error('no print PC IP');
+      const res = await fetch(`http://${host}:${OZE_PRINT_PORT}/print?${query}&printer=${encodeURIComponent(printer)}`,
+        { cache: 'no-store', signal: AbortSignal.timeout(20000) });
+      const j = await res.json().catch(() => ({}));
+      if (res.ok && j.ok) {
+        setPrintBtnState('success');
+        logTabletAction('Label printed (print PC)', 'Completed', { host, printer, template: j.template, ms: j.ms }).catch(() => { });
+        return;
+      }
+      if (j.printerError) {     // the printer itself reports a problem: fix it and press Print again
+        setPrintBtnState('error', j.error || 'Printer error');
+        logTabletAction('Label print: printer error', 'in-progress', { host, printer, error: j.error }).catch(() => { });
+        if (typeof window.showAppToast === 'function') window.showAppToast(`🖨 ${j.error}`, 6000);
+        return;
+      }
+      reason = j.error || ('HTTP ' + res.status);
+    } catch (e) {
+      reason = e && e.name === 'TimeoutError' ? 'print PC timeout' : (e && e.message) || String(e);
+    }
+    console.warn('Print PC not used, falling back to Smooth Print:', reason);
+    logTabletAction('Label print fell back to Smooth Print', 'in-progress', { printer, reason }).catch(() => { });
+  }
+  sendSmoothPrint(query);
+}
+
+function sendSmoothPrint(query) {
   const isIOS = /iphone|ipad|ipod/.test(navigator.userAgent.toLowerCase());
   setPrintBtnState('printing');
   if (isIOS) {
@@ -6480,6 +6556,183 @@ function sendBrotherPrint(query) {
       setPrintBtnState('error', 'ラベル印刷に失敗しました / Print failed');
     });
 }
+
+// ── OZE tablet Settings (⚙ at the bottom of the i sidebar, like SCNA): label printer ────────────────────
+// Opens on a scan: the print PC (brotherPrinterSend.py /discover) lists the Brother printers on its network, the
+// worker taps one and it is saved. Manual IP entry and the print method are behind "Enter IP manually".
+// The print PC's own IP is never shown: it comes from the machine IP loaded with the page.
+const OZE_SET_TEXT = {
+  settings: { ja: '設定', en: 'Settings', pt: 'Configurações', vi: 'Cài đặt' },
+  title: { ja: 'ラベルプリンター', en: 'Label printer', pt: 'Impressora de etiquetas', vi: 'Máy in nhãn' },
+  current: { ja: '使用中のプリンター', en: 'Printer in use', pt: 'Impressora em uso', vi: 'Máy in đang dùng' },
+  none: { ja: '未設定 (Smooth Printで印刷)', en: 'Not set (prints with Smooth Print)', pt: 'Não definida (imprime com Smooth Print)', vi: 'Chưa đặt (in bằng Smooth Print)' },
+  fromMaster: { ja: '設備マスターの設定', en: 'from the equipment master', pt: 'do cadastro do equipamento', vi: 'từ danh mục thiết bị' },
+  found: { ja: '見つかったプリンター (タップして選択)', en: 'Printers found (tap to choose)', pt: 'Impressoras encontradas (toque para escolher)', vi: 'Máy in tìm thấy (chạm để chọn)' },
+  scanning: { ja: 'ネットワークのプリンターを探しています...', en: 'Looking for printers on the network...', pt: 'Procurando impressoras na rede...', vi: 'Đang tìm máy in trong mạng...' },
+  noneFound: { ja: 'ブラザープリンターが見つかりません。電源とネットワークを確認してください。', en: 'No Brother printer found. Check its power and network.', pt: 'Nenhuma impressora Brother encontrada. Verifique energia e rede.', vi: 'Không tìm thấy máy in Brother. Kiểm tra nguồn và mạng.' },
+  pcNo: { ja: '印刷PCに接続できないため、探せません。手動で入力するか、印刷PCを確認してください。', en: 'Cannot search: the print PC is not reachable. Enter the IP manually or check the print PC.', pt: 'Não é possível procurar: PC de impressão inacessível. Digite o IP ou verifique o PC.', vi: 'Không thể tìm: không kết nối được máy tính in. Nhập IP thủ công hoặc kiểm tra máy tính in.' },
+  rescan: { ja: 'もう一度探す', en: 'Search again', pt: 'Procurar novamente', vi: 'Tìm lại' },
+  manual: { ja: 'IPを手動で入力', en: 'Enter IP manually', pt: 'Digitar IP manualmente', vi: 'Nhập IP thủ công' },
+  printerIP: { ja: 'プリンターのIPアドレス', en: 'Printer IP address', pt: 'Endereço IP da impressora', vi: 'Địa chỉ IP máy in' },
+  method: { ja: '印刷方法', en: 'Print method', pt: 'Método de impressão', vi: 'Phương thức in' },
+  auto: { ja: '自動: 印刷PC → だめならSmooth Print', en: 'Auto: print PC, then Smooth Print if it fails', pt: 'Automático: PC de impressão, depois Smooth Print', vi: 'Tự động: máy tính in, lỗi thì Smooth Print' },
+  smooth: { ja: 'Smooth Printのみ', en: 'Smooth Print only', pt: 'Somente Smooth Print', vi: 'Chỉ Smooth Print' },
+  save: { ja: '保存', en: 'Save', pt: 'Salvar', vi: 'Lưu' },
+  clear: { ja: '設定を消す', en: 'Clear', pt: 'Limpar', vi: 'Xóa' },
+  close: { ja: '閉じる', en: 'Close', pt: 'Fechar', vi: 'Đóng' },
+  saved: { ja: 'プリンターを設定しました', en: 'Printer saved', pt: 'Impressora salva', vi: 'Đã lưu máy in' },
+  badIP: { ja: 'IPアドレスの形式が正しくありません', en: 'The IP address is not valid', pt: 'Endereço IP inválido', vi: 'Địa chỉ IP không hợp lệ' },
+  selected: { ja: '選択中', en: 'Selected', pt: 'Selecionada', vi: 'Đang chọn' },
+  ready: { ja: '準備OK', en: 'Ready', pt: 'Pronta', vi: 'Sẵn sàng' },
+};
+function ozeSt(key) {
+  let lang = 'ja';
+  try { lang = (typeof getCurrentLanguage === 'function' ? getCurrentLanguage() : localStorage.getItem('appLanguage')) || 'ja'; } catch (e) { }
+  const e = OZE_SET_TEXT[key];
+  return e[lang] || e.en;
+}
+
+async function ozePrintPCFetch(path, ms) {
+  const host = await ozePrintServerIP();
+  if (!OZE_IP_RE.test(host)) throw new Error('no print PC');
+  const res = await fetch(`http://${host}:${OZE_PRINT_PORT}${path}`, { cache: 'no-store', signal: AbortSignal.timeout(ms) });
+  return res.json();
+}
+
+function openOzePrinterSettings() {
+  if (document.getElementById('ozeSettingsModal')) return;
+  const ov = document.createElement('div');
+  ov.id = 'ozeSettingsModal';
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(16,24,40,.45);display:flex;align-items:center;justify-content:center;z-index:10020;padding:20px;';
+  const card = 'border:1px solid var(--border);border-radius:12px;padding:14px 16px;';
+  ov.innerHTML =
+    '<div style="background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--card-radius, 14px);box-shadow:var(--shadow-pop);color:var(--text-main);width:min(560px,100%);max-height:92vh;overflow:auto;padding:22px;display:flex;flex-direction:column;gap:14px;">' +
+    `<div><div style="font-size:20px;font-weight:800;">🖨 ${ozeSt('title')}</div>` +
+    `<div style="font-size:13px;color:var(--text-muted, #667085);margin-top:2px;">${ozeEsc(selectedMachine)}</div></div>` +
+    `<div id="ozeSetCurrent" style="${card}"></div>` +
+    `<div><div style="font-weight:700;margin-bottom:8px;">${ozeSt('found')}</div><div id="ozeSetList" style="display:flex;flex-direction:column;gap:10px;"></div></div>` +
+    `<button type="button" id="ozeSetRescan" class="btn btn-secondary btn-full">${ozeSt('rescan')}</button>` +
+    `<button type="button" id="ozeSetManualBtn" style="background:none;border:none;color:var(--brand, #2563EB);font-weight:700;font-size:15px;cursor:pointer;padding:4px;">${ozeSt('manual')} ›</button>` +
+    `<div id="ozeSetManual" style="display:none;${card}">` +
+    `<label style="display:block;font-weight:700;">${ozeSt('printerIP')}</label>` +
+    '<input id="ozeSetPrinterIP" type="text" inputmode="decimal" autocomplete="off" placeholder="192.168.0.153" ' +
+    'style="width:100%;box-sizing:border-box;font-size:20px;padding:10px 12px;margin-top:6px;border:1px solid var(--border);border-radius:10px;background:var(--bg-surface);color:var(--text-main);">' +
+    `<label style="display:block;font-weight:700;margin-top:14px;">${ozeSt('method')}</label>` +
+    '<div style="display:flex;flex-direction:column;gap:8px;margin-top:6px;">' +
+    ['auto', 'smooth'].map(m => `<label style="display:flex;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--border);border-radius:10px;cursor:pointer;">` +
+      `<input type="radio" name="ozeSetMethod" value="${m}" style="width:20px;height:20px;"> ${ozeSt(m)}</label>`).join('') +
+    '</div>' +
+    '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px;">' +
+    `<button type="button" id="ozeSetClear" class="btn btn-secondary btn-full">${ozeSt('clear')}</button>` +
+    `<button type="button" id="ozeSetSave" class="btn btn-primary btn-full">${ozeSt('save')}</button></div>` +
+    '<div id="ozeSetMsg" style="margin-top:8px;font-size:14px;min-height:18px;"></div></div>' +
+    `<button type="button" id="ozeSetClose" class="btn btn-secondary btn-full">${ozeSt('close')}</button>` +
+    '</div>';
+  document.body.appendChild(ov);
+  const el = id => document.getElementById(id);
+  const close = () => ov.remove();
+  el('ozeSetClose').onclick = close;
+  ov.addEventListener('click', e => { if (e.target === ov) close(); });
+  let found = [];
+
+  function renderCurrent() {
+    const set = ozePrintSettings();
+    const ip = ozePrinterIP();
+    const fromMaster = !set.printerIP && ip;
+    const info = found.find(p => p.ip === ip);
+    el('ozeSetCurrent').innerHTML = `<div style="font-size:13px;color:var(--text-muted, #667085);">${ozeSt('current')}</div>` +
+      (ip ? `<div style="font-size:20px;font-weight:800;margin-top:2px;">${ozeEsc(info ? info.model : (set.printerModel || 'Brother'))} · ${ozeEsc(ip)}</div>` +
+        (fromMaster ? `<div style="font-size:13px;color:var(--text-muted, #667085);">${ozeSt('fromMaster')}</div>` : '')
+        : `<div style="font-size:17px;font-weight:700;color:#B45309;margin-top:2px;">${ozeSt('none')}</div>`) +
+      (set.method === 'smooth' ? `<div style="font-size:13px;color:#B45309;margin-top:4px;">${ozeSt('smooth')}</div>` : '');
+    el('ozeSetPrinterIP').value = set.printerIP || '';
+    ov.querySelectorAll('input[name="ozeSetMethod"]').forEach(r => { r.checked = r.value === set.method; });
+  }
+  function choose(p) {
+    const set = ozePrintSettings();
+    saveOzePrintSettings(Object.assign(set, { printerIP: p.ip, printerModel: p.model || '', method: 'auto' }));
+    logTabletAction('Label printer chosen', 'Completed', { printer: p.ip, model: p.model }).catch(() => { });
+    ozeToast(ozeSt('saved'), 2000);
+    renderCurrent(); renderList();
+  }
+  function renderList() {
+    const ip = ozePrinterIP();
+    const list = el('ozeSetList');
+    list.innerHTML = '';
+    found.forEach(p => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'oze-printer-card';
+      b.dataset.ip = p.ip;
+      const sel = p.ip === ip;
+      b.style.cssText = `${card}text-align:left;background:${sel ? 'rgba(37,99,235,.08)' : 'var(--bg-surface)'};color:var(--text-main);cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:10px;` +
+        (sel ? 'border:2px solid var(--brand, #2563EB);' : '');
+      const sub = [p.ip, p.serial ? `S/N ${p.serial}` : '', p.location || p.node].filter(Boolean).map(ozeEsc).join(' · ');
+      b.innerHTML = `<span><span style="display:block;font-size:18px;font-weight:800;">${ozeEsc(p.model || 'Brother')}</span>` +
+        `<span style="display:block;font-size:13px;color:var(--text-muted, #667085);">${sub}</span></span>` +
+        `<span style="font-size:13px;font-weight:700;white-space:nowrap;color:${sel ? 'var(--brand, #2563EB)' : (/ready|待機|印刷可/i.test(p.status || '') ? '#16A34A' : 'var(--text-muted, #667085)')};">` +
+        `${sel ? '✓ ' + ozeSt('selected') : ozeEsc(/ready/i.test(p.status || '') ? ozeSt('ready') : (p.status || ''))}</span>`;
+      b.onclick = () => choose(p);
+      list.appendChild(b);
+    });
+  }
+  async function scan() {
+    const list = el('ozeSetList');
+    el('ozeSetRescan').disabled = true;
+    list.innerHTML = `<div style="${card}color:var(--text-muted, #667085);">⏳ ${ozeSt('scanning')}</div>`;
+    try {
+      const r = await ozePrintPCFetch('/discover', 30000);
+      found = Array.isArray(r.printers) ? r.printers : [];
+      if (!found.length) list.innerHTML = `<div style="${card}color:#B45309;">${ozeSt('noneFound')}</div>`;
+      else renderList();
+    } catch (e) {
+      found = [];
+      list.innerHTML = `<div style="${card}color:#DC2626;">${ozeSt('pcNo')}</div>`;
+    }
+    el('ozeSetRescan').disabled = false;
+    renderCurrent();
+  }
+  el('ozeSetRescan').onclick = scan;
+  el('ozeSetManualBtn').onclick = () => {
+    const m = el('ozeSetManual');
+    m.style.display = m.style.display === 'none' ? 'block' : 'none';
+  };
+  el('ozeSetSave').onclick = () => {
+    const ip = String(el('ozeSetPrinterIP').value || '').trim();
+    if (ip && !OZE_IP_RE.test(ip)) { el('ozeSetMsg').innerHTML = `<span style="color:#DC2626;">✕ ${ozeSt('badIP')}</span>`; return; }
+    const method = (ov.querySelector('input[name="ozeSetMethod"]:checked') || {}).value === 'smooth' ? 'smooth' : 'auto';
+    const info = found.find(p => p.ip === ip);
+    saveOzePrintSettings({ method, printerIP: ip, printerModel: info ? info.model : '' });
+    logTabletAction('Label printer settings saved', 'Completed', { printer: ip, method }).catch(() => { });
+    el('ozeSetMsg').innerHTML = `<span style="color:#16A34A;">✓ ${ozeSt('saved')}</span>`;
+    renderCurrent(); renderList();
+  };
+  el('ozeSetClear').onclick = () => {
+    saveOzePrintSettings({ method: 'auto', printerIP: '', printerModel: '' });
+    el('ozeSetMsg').textContent = '';
+    renderCurrent(); renderList();
+  };
+  renderCurrent();
+  scan();
+}
+window.openOzePrinterSettings = openOzePrinterSettings;
+
+function injectOzeSettingsButton() {
+  if (!isOzeBoxPage()) return;
+  const side = document.querySelector('.info-sidebar');
+  if (!side || document.getElementById('ozeSettingsBtn')) return;
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.id = 'ozeSettingsBtn';
+  b.className = 'btn btn-secondary btn-full';
+  b.style.cssText = 'margin-top:auto;flex-shrink:0;';
+  b.textContent = '⚙ ' + ozeSt('settings');
+  document.addEventListener('languageChanged', () => { b.textContent = '⚙ ' + ozeSt('settings'); });
+  b.onclick = openOzePrinterSettings;
+  side.appendChild(b);
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', injectOzeSettingsButton);
+else setTimeout(injectOzeSettingsButton, 0);
 
 // Helper function to convert File to base64 string
 function fileToBase64(file) {
@@ -12315,6 +12568,8 @@ async function refreshMachineTypeFromMaster() {
     if (!Array.isArray(list)) throw new Error('bad response');
     const isCnc = name => list.some(r => r && r.name === name && !r._archived && String(r.machineType || '').toUpperCase() === 'CNC');
     const type = names.every(isCnc) ? 'CNC' : 'press';
+    const withPrinter = names.map(n => list.find(r => r && r.name === n && !r._archived && r.labelPrinterIP)).find(Boolean);
+    try { localStorage.setItem(`DCP_labelPrinterIP_${selectedMachine}`, withPrinter ? String(withPrinter.labelPrinterIP).trim() : ''); } catch (e) { }
     const before = isPressMachine();
     try { localStorage.setItem(MACHINE_TYPE_CACHE_KEY, type); } catch (e) { }
     if (isPressMachine() !== before) {
