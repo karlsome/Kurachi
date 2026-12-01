@@ -6730,6 +6730,7 @@ const OZE_SET_TEXT = {
   scanning: { ja: 'ネットワークのプリンターを探しています...', en: 'Looking for printers on the network...', pt: 'Procurando impressoras na rede...', vi: 'Đang tìm máy in trong mạng...' },
   noneFound: { ja: 'ブラザープリンターが見つかりません。電源とネットワークを確認してください。', en: 'No Brother printer found. Check its power and network.', pt: 'Nenhuma impressora Brother encontrada. Verifique energia e rede.', vi: 'Không tìm thấy máy in Brother. Kiểm tra nguồn và mạng.' },
   pcNo: { ja: '印刷PCに接続できないため、探せません。手動で入力するか、印刷PCを確認してください。', en: 'Cannot search: the print PC is not reachable. Enter the IP manually or check the print PC.', pt: 'Não é possível procurar: PC de impressão inacessível. Digite o IP ou verifique o PC.', vi: 'Không thể tìm: không kết nối được máy tính in. Nhập IP thủ công hoặc kiểm tra máy tính in.' },
+  searching: { ja: '検索中', en: 'Searching', pt: 'Procurando', vi: 'Đang tìm' },
   rescan: { ja: 'もう一度探す', en: 'Search again', pt: 'Procurar novamente', vi: 'Tìm lại' },
   manual: { ja: 'IPを手動で入力', en: 'Enter IP manually', pt: 'Digitar IP manualmente', vi: 'Nhập IP thủ công' },
   printerIP: { ja: 'プリンターのIPアドレス', en: 'Printer IP address', pt: 'Endereço IP da impressora', vi: 'Địa chỉ IP máy in' },
@@ -6756,6 +6757,30 @@ async function ozePrintPCFetch(path, ms) {
   if (!OZE_IP_RE.test(host)) throw new Error('no print PC');
   const res = await fetch(`http://${host}:${OZE_PRINT_PORT}${path}`, { cache: 'no-store', signal: AbortSignal.timeout(ms) });
   return res.json();
+}
+
+// Searching animation for the printer scan (radar pulse, moving bar, dots, placeholder cards)
+function ozeScanStyles() {
+  if (document.getElementById('ozeScanStyles')) return;
+  const st = document.createElement('style');
+  st.id = 'ozeScanStyles';
+  st.textContent =
+    '.oze-radar{position:relative;width:30px;height:30px;flex-shrink:0;}' +
+    '.oze-radar span{position:absolute;inset:0;border-radius:50%;border:2px solid var(--brand,#16A34A);opacity:0;animation:ozeRadar 1.8s ease-out infinite;}' +
+    '.oze-radar span:nth-child(2){animation-delay:.6s;}.oze-radar span:nth-child(3){animation-delay:1.2s;}' +
+    '.oze-radar::after{content:"";position:absolute;left:50%;top:50%;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;background:var(--brand,#16A34A);}' +
+    '@keyframes ozeRadar{0%{transform:scale(.3);opacity:.9;}100%{transform:scale(1.25);opacity:0;}}' +
+    '.oze-dots i{font-style:normal;animation:ozeDot 1.2s infinite;opacity:.2;}.oze-dots i:nth-child(2){animation-delay:.2s;}.oze-dots i:nth-child(3){animation-delay:.4s;}' +
+    '@keyframes ozeDot{0%,60%,100%{opacity:.2;}30%{opacity:1;}}' +
+    '.oze-scan-bar{height:4px;border-radius:2px;background:var(--bg-subtle,#F2F4F7);overflow:hidden;margin-top:12px;}' +
+    '.oze-scan-bar div{width:35%;height:100%;border-radius:2px;background:var(--brand,#16A34A);animation:ozeBar 1.4s ease-in-out infinite;}' +
+    '@keyframes ozeBar{0%{transform:translateX(-100%);}100%{transform:translateX(290%);}}' +
+    '.oze-skel div{height:14px;border-radius:6px;background:linear-gradient(90deg,var(--bg-subtle,#F2F4F7) 25%,var(--border,#E4E7EC) 50%,var(--bg-subtle,#F2F4F7) 75%);background-size:200% 100%;animation:ozeShimmer 1.3s linear infinite;}' +
+    '.oze-skel div:first-child{width:45%;height:18px;margin-bottom:8px;}.oze-skel div:last-child{width:70%;}' +
+    '@keyframes ozeShimmer{0%{background-position:200% 0;}100%{background-position:-200% 0;}}' +
+    '.oze-spin{display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;vertical-align:-2px;margin-right:6px;animation:ozeSpin .8s linear infinite;}' +
+    '@keyframes ozeSpin{to{transform:rotate(360deg);}}';
+  document.head.appendChild(st);
 }
 
 function openOzePrinterSettings() {
@@ -6800,8 +6825,13 @@ function openOzePrinterSettings() {
     const ip = ozePrinterIP();
     const fromMaster = !set.printerIP && ip;
     const info = found.find(p => p.ip === ip);
-    el('ozeSetCurrent').innerHTML = `<div style="font-size:13px;color:var(--text-muted, #667085);">${ozeSt('current')}</div>` +
-      (ip ? `<div style="font-size:20px;font-weight:800;margin-top:2px;">${ozeEsc(info ? info.model : (set.printerModel || 'Brother'))} · ${ozeEsc(ip)}</div>` +
+    const cur = el('ozeSetCurrent');
+    // Assigned printer: green card (not set: plain card with the amber "not set" text)
+    cur.style.background = ip ? 'rgba(22,163,74,.08)' : '';
+    cur.style.borderColor = ip ? '#16A34A' : '';
+    cur.style.borderWidth = ip ? '2px' : '';
+    cur.innerHTML = `<div style="font-size:13px;color:${ip ? '#15803D' : 'var(--text-muted, #667085)'};">${ip ? '✓ ' : ''}${ozeSt('current')}</div>` +
+      (ip ? `<div style="font-size:20px;font-weight:800;margin-top:2px;color:#15803D;">${ozeEsc(info ? info.model : (set.printerModel || 'Brother'))} · ${ozeEsc(ip)}</div>` +
         (fromMaster ? `<div style="font-size:13px;color:var(--text-muted, #667085);">${ozeSt('fromMaster')}</div>` : '')
         : `<div style="font-size:17px;font-weight:700;color:#B45309;margin-top:2px;">${ozeSt('none')}</div>`) +
       (set.method === 'smooth' ? `<div style="font-size:13px;color:#B45309;margin-top:4px;">${ozeSt('smooth')}</div>` : '');
@@ -6825,7 +6855,7 @@ function openOzePrinterSettings() {
       b.className = 'oze-printer-card';
       b.dataset.ip = p.ip;
       const sel = p.ip === ip;
-      b.style.cssText = `${card}text-align:left;background:${sel ? 'rgba(37,99,235,.08)' : 'var(--bg-surface)'};color:var(--text-main);cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:10px;` +
+      b.style.cssText = `${card}text-align:left;background:${sel ? 'rgba(22,163,74,.08)' : 'var(--bg-surface)'};color:var(--text-main);cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:10px;` +
         (sel ? 'border:2px solid var(--brand, #2563EB);' : '');
       const sub = [p.ip, p.serial ? `S/N ${p.serial}` : '', p.location || p.node].filter(Boolean).map(ozeEsc).join(' · ');
       b.innerHTML = `<span><span style="display:block;font-size:18px;font-weight:800;">${ozeEsc(p.model || 'Brother')}</span>` +
@@ -6839,8 +6869,15 @@ function openOzePrinterSettings() {
   async function scan() {
     const list = el('ozeSetList');
     el('ozeSetRescan').disabled = true;
-    list.innerHTML = `<div style="${card}color:var(--text-muted, #667085);">⏳ ${ozeSt('scanning')}</div>`;
+    ozeScanStyles();
+    list.innerHTML = `<div class="oze-scan-box" style="${card}">` +
+      '<div style="display:flex;align-items:center;gap:12px;">' +
+      '<span class="oze-radar"><span></span><span></span><span></span></span>' +
+      `<span style="font-weight:700;color:var(--text-main);">${ozeSt('scanning').replace(/\.+$/, '')}<span class="oze-dots"><i>.</i><i>.</i><i>.</i></span></span></div>` +
+      '<div class="oze-scan-bar"><div></div></div></div>' +
+      [0, 1].map(() => `<div class="oze-skel" style="${card}"><div></div><div></div></div>`).join('');
     el('ozeSetCount').textContent = '';
+    el('ozeSetRescan').innerHTML = `<span class="oze-spin"></span> ${ozeSt('searching')}`;
     try {
       const r = await ozePrintPCFetch('/discover', 45000);
       found = Array.isArray(r.printers) ? r.printers : [];
@@ -6852,6 +6889,7 @@ function openOzePrinterSettings() {
       list.innerHTML = `<div style="${card}color:#DC2626;">${ozeSt('pcNo')}</div>`;
     }
     el('ozeSetRescan').disabled = false;
+    el('ozeSetRescan').textContent = ozeSt('rescan');
     renderCurrent();
   }
   el('ozeSetRescan').onclick = scan;
