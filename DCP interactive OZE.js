@@ -172,15 +172,24 @@
     } catch (e) { }
   }
 
+  // Step 3 send that failed: lock the tabs again (back to Step 3) until a resend works or a legacy send is made
+  function failedSend(step3) {
+    if (step3 && typeof window.reopenStep3AfterFailedSend === 'function') window.reopenStep3AfterFailedSend();
+  }
+
   async function sendProgram(p, init, resolved) {
     var prog = resolved.program;
+    var step3 = typeof window.isRecentStep3Send === 'function' && window.isRecentStep3Send(60000);
     var label = esc(p.machine) + ' · ' + esc(prog.fileName || prog.displayName || '') +
       (resolved.source === 'machine' ? ' <small>(' + esc(tr('この機械専用', 'machine-specific')) + ')</small>' : '');
     var u = new URL(p.u.toString());
     ['filename', 'mode', 'machine'].forEach(function (k) { u.searchParams.delete(k); });
     u.searchParams.set('program_id', prog._id);
     var original = p.u.toString();
-    var legacy = function () { legacySend(original, init); };
+    var legacy = function () {
+      legacySend(original, init);
+      if (step3 && typeof window.completeStep3AfterLegacySend === 'function') window.completeStep3AfterLegacySend();
+    };
     try {
       var res = await origFetch(u.toString(), { method: 'GET', mode: 'cors', cache: 'no-store' });
       var body = null;
@@ -193,9 +202,11 @@
       var title = busy ? tr('機械が動作中です', 'Machine is busy')
         : (res.ok && body && body.ok) ? tr('機械の確認が取れませんでした', 'Not confirmed by the machine')
         : tr('送信失敗', 'Send failed');
+      failedSend(step3);
       resultCard(false, title, label + '<br>' + esc((body && (body.error || body.failed_step)) || ('HTTP ' + res.status)), busy ? null : legacy);
       return new Response('', { status: 200 });
     } catch (e) {
+      failedSend(step3);
       resultCard(false, tr('送信失敗', 'Send failed'), label + '<br>' + esc(tr('ミニPCに接続できません', 'Cannot reach the mini PC')), legacy);
       return new Response('', { status: 200 });
     }

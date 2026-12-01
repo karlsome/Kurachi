@@ -435,10 +435,13 @@
             width: 360px;
             max-width: 90vw;
             height: 100vh;
+            /* the visible height: 100vh on tablet Chrome includes the area under the address bar, which cut off the bottom */
+            height: 100dvh;
             background: var(--bg-surface);
             border-left: 1px solid var(--border);
             z-index: 10005;
             padding: 24px;
+            padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
             display: flex;
             flex-direction: column;
             gap: 20px;
@@ -449,6 +452,11 @@
 
         .info-sidebar.open {
             right: 0;
+        }
+
+        /* scroll instead of squeezing the items when they do not fit */
+        .info-sidebar > * {
+            flex-shrink: 0;
         }
 
         .sidebar-header {
@@ -2922,6 +2930,10 @@
                         <!-- Send to Machine panel (dynamically built by JS) -->
                         <div id="completedSendPanel" style="margin-top: 12px;"></div>
                         <p id="completedResendHint" style="color: var(--text-soft); font-size: 0.75rem; margin-top: 8px;" data-i18n="resend_step3_hint">ステップ3が失敗した場合に再送信できます</p>
+                        <!-- Reset (red): start over at any time. Same confirm and reset as the old floating New Scan button. -->
+                        <button type="button" id="completedResetBtn" class="btn btn-full"
+                            style="margin-top: 18px; min-height: 48px; background: var(--red, #DC2626); color: #fff; border: none; font-weight: 800;"
+                            onclick="if (confirmReset(_t('reset_confirm_msg'))) resetAllSteps()" data-i18n="reset_scan_btn">リセット</button>
                     </div>
                 </div>
 
@@ -4554,7 +4566,8 @@
             const completed = (typeof completedMaybe === 'boolean')
                 ? completedMaybe
                 : getComputedStyle(document.getElementById('scanCompletedCard')).display !== 'none';
-            btn.classList.toggle('show', currentTabIndex === 0 && completed);
+            // Replaced by the red Reset button inside the Scan Completed card
+            btn.classList.remove('show');
         }
 
         // Set up observers for step overlays visibility styles

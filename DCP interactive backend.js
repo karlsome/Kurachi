@@ -6891,7 +6891,10 @@ function injectOzeSettingsButton() {
   b.textContent = '⚙ ' + ozeSt('settings');
   document.addEventListener('languageChanged', () => { b.textContent = '⚙ ' + ozeSt('settings'); });
   b.onclick = openOzePrinterSettings;
-  side.appendChild(b);
+  // ⚙ Settings and More info stay together at the bottom (only the first one gets margin-top:auto)
+  const more = document.getElementById('dcpMoreInfoBtn');
+  if (more) { side.insertBefore(b, more); more.style.marginTop = '0'; }
+  else side.appendChild(b);
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', injectOzeSettingsButton);
 else setTimeout(injectOzeSettingsButton, 0);
@@ -14092,6 +14095,9 @@ document.getElementById('startStep3Send').addEventListener('click', async functi
     // awaiting them would hang this handler on an unreachable mini-PC and leave the
     // button disabled and the tabs locked. The only outcome worth branching on is the
     // cooldown skip, and that is already handled above, before anything is sent.
+    // Marked as a Step 3 send: an add-on that learns the real result (OZE JSON send) calls
+    // reopenStep3AfterFailedSend() when it failed, so the tabs lock again until a resend or a legacy send.
+    window.__step3Send = { at: Date.now(), sebanggo: currentSebanggo };
     sendtoNC(currentSebanggo);
 
     // Keep Step 3 button visible and show Resend button. sendtoNC starts the cooldown
@@ -14137,6 +14143,42 @@ document.getElementById('startStep3Send').addEventListener('click', async functi
     showAlert('エラー / Error');
   }
 });
+
+// A Step 3 send that the machine did not take (reported by the OZE add-on): back to Step 3, tabs locked.
+// Unlocks again with a resend that works, a legacy send (completeStep3AfterLegacySend) or the leader skip.
+window.isRecentStep3Send = function (ms) {
+  const s = window.__step3Send;
+  return !!(s && Date.now() - s.at < (ms || 120000) && s.sebanggo === (document.getElementById('sub-dropdown')?.value || ''));
+};
+window.reopenStep3AfterFailedSend = function () {
+  if (!window.isRecentStep3Send()) return false;
+  sendtoNCButtonisPressed = false;
+  try { localStorage.removeItem(`${uniquePrefix}sendtoNCButtonisPressed`); } catch (_) { }
+  clearScanWorkflowComplete();
+  saveCurrentStep(3);
+  if (typeof window.goToTab === 'function') window.goToTab(1);   // Scan tab (0 = Checklist)
+  showStep3Modal();
+  if (typeof updateTabLock === 'function') updateTabLock();
+  if (typeof window.updateTabLock === 'function') window.updateTabLock();
+  if (typeof window.syncScanTabState === 'function') window.syncScanTabState();
+  logTabletAction('Send to machine failed: back to Step 3 (tabs locked)', 'in-progress', { 背番号: window.__step3Send.sebanggo }).catch(() => { });
+  return true;
+};
+window.completeStep3AfterLegacySend = function () {
+  if (!window.isRecentStep3Send(30 * 60000) || window.isScanWorkflowComplete()) return false;
+  sendtoNCButtonisPressed = true;
+  try { localStorage.setItem(`${uniquePrefix}sendtoNCButtonisPressed`, 'true'); } catch (_) { }
+  markScanWorkflowComplete();
+  saveCurrentStep(0);
+  if (typeof assertMachineState === 'function') assertMachineState();
+  const s3Modal = document.getElementById('step3Modal');
+  if (s3Modal) s3Modal.style.display = 'none';
+  if (typeof updateTabLock === 'function') updateTabLock();
+  if (typeof window.updateTabLock === 'function') window.updateTabLock();
+  if (typeof window.syncScanTabState === 'function') window.syncScanTabState();
+  logTabletAction('Legacy send after failed send (Step 3 done)', 'Completed', { 背番号: window.__step3Send.sebanggo }).catch(() => { });
+  return true;
+};
 
 // Step 3: Skip Send with Leader Authorization
 const btnSkipStep3Send = document.getElementById('btnSkipStep3Send');
@@ -20950,6 +20992,7 @@ if (manualSendModal) {
     b.textContent = tr('more_info_btn', 'もっと見る');
     document.addEventListener('languageChanged', () => { b.textContent = tr('more_info_btn', 'もっと見る'); });
     b.onclick = openMoreInfo;
+    if (document.getElementById('ozeSettingsBtn')) b.style.marginTop = '0';   // under ⚙ Settings, not split from it
     side.appendChild(b);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', injectButton);
