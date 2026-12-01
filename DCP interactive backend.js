@@ -20762,7 +20762,7 @@ if (manualSendModal) {
       const img = card.querySelector('.setup-check-img');
       if (zoom && img) zoom.addEventListener('click', e => {
         e.stopPropagation(); // zoom only, does not tick the card
-        if (img.src && typeof window.openPreview === 'function') window.openPreview(img.src, img.alt);
+        if (img.src && typeof window.openPreview === 'function') window.openPreview(img.src, img.dataset.previewTitle || img.alt);
       });
     });
   }
@@ -20898,10 +20898,15 @@ if (manualSendModal) {
       paperValue.classList.add(paper);
       paperValue.textContent = paper === 'up' ? tr('setup_paper_up', '上 (UP)') : tr('setup_paper_down', '下 (DOWN)');
       paperImg.alt = paperValue.textContent;
+      // Full-screen title: the paper side and, under it, the material side (always the opposite)
+      paperImg.dataset.previewTitle = paper === 'up'
+        ? tr('setup_paper_preview_up', '離型紙 上\n材料 下')
+        : tr('setup_paper_preview_down', '離型紙 下\n材料 上');
       setImage(paperImg, PAPER_IMAGES[paper]);
     } else {
       paperValue.classList.add(paper ? 'other' : 'missing');
       paperValue.textContent = paper || tr('setup_not_set', '未設定');
+      delete paperImg.dataset.previewTitle;
       setImage(paperImg, '');
     }
 
