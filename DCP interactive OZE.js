@@ -491,7 +491,8 @@
     if (cycleTimer) clearTimeout(cycleTimer);
     var many = NC.machines.length > 1;
     var el = overlay('dcpNcCycleDone',
-      '<div style="text-align:center;">' +
+      '<div style="position:relative;text-align:center;">' +
+      '<button type="button" data-close="1" aria-label="Close" style="position:absolute;top:-10px;right:-10px;width:40px;height:40px;border:none;border-radius:50%;background:#F3F4F6;color:#4B5563;font-size:1.4rem;line-height:1;cursor:pointer;">✕</button>' +
       '<div style="width:64px;height:64px;margin:0 auto;border-radius:50%;background:#DCFCE7;color:#16A34A;display:flex;align-items:center;justify-content:center;font-size:2.2rem;font-weight:800;">✓</div>' +
       '<h3 style="margin:12px 0 2px;font-size:1.3rem;color:#065F46;">' + esc(tr('サイクルを記録しました', 'Cycle recorded')) + '</h3>' +
       (many ? '<div style="color:#6B7280;font-size:.9rem;">' + esc(m) + '</div>' : '') +
