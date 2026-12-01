@@ -6769,7 +6769,8 @@ function openOzePrinterSettings() {
     `<div><div style="font-size:20px;font-weight:800;">🖨 ${ozeSt('title')}</div>` +
     `<div style="font-size:13px;color:var(--text-muted, #667085);margin-top:2px;">${ozeEsc(selectedMachine)}</div></div>` +
     `<div id="ozeSetCurrent" style="${card}"></div>` +
-    `<div><div style="font-weight:700;margin-bottom:8px;">${ozeSt('found')}</div><div id="ozeSetList" style="display:flex;flex-direction:column;gap:10px;"></div></div>` +
+    `<div><div style="font-weight:700;margin-bottom:8px;">${ozeSt('found')} <span id="ozeSetCount" style="font-weight:500;color:var(--text-muted, #667085);"></span></div>` +
+    '<div id="ozeSetList" style="display:flex;flex-direction:column;gap:10px;max-height:45vh;overflow-y:auto;padding-right:4px;"></div></div>' +
     `<button type="button" id="ozeSetRescan" class="btn btn-secondary btn-full">${ozeSt('rescan')}</button>` +
     `<button type="button" id="ozeSetManualBtn" style="background:none;border:none;color:var(--brand, #2563EB);font-weight:700;font-size:15px;cursor:pointer;padding:4px;">${ozeSt('manual')} ›</button>` +
     `<div id="ozeSetManual" style="display:none;${card}">` +
@@ -6839,9 +6840,11 @@ function openOzePrinterSettings() {
     const list = el('ozeSetList');
     el('ozeSetRescan').disabled = true;
     list.innerHTML = `<div style="${card}color:var(--text-muted, #667085);">⏳ ${ozeSt('scanning')}</div>`;
+    el('ozeSetCount').textContent = '';
     try {
-      const r = await ozePrintPCFetch('/discover', 30000);
+      const r = await ozePrintPCFetch('/discover', 45000);
       found = Array.isArray(r.printers) ? r.printers : [];
+      el('ozeSetCount').textContent = `(${found.length})`;
       if (!found.length) list.innerHTML = `<div style="${card}color:#B45309;">${ozeSt('noneFound')}</div>`;
       else renderList();
     } catch (e) {
