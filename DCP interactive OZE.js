@@ -477,9 +477,45 @@
     try { pq.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) { }
   }
 
+  // "Cycle recorded" pop-up: closes itself after 5 s (tap closes it sooner). One at a time, newest wins.
+  var sessionCycles = {};   // machine -> cycles seen by this page (used when no lot reading exists)
+  var cycleTimer = null;
+  function lotCycles(m, total) {
+    var ms = marks()[m] || [], cur = ms[ms.length - 1];
+    if (cur && cur.end == null && cur.start != null && total >= cur.start) return total - cur.start;
+    return null;
+  }
+  function showCycleRecorded(m, count) {
+    var old = document.getElementById('dcpNcCycleDone');
+    if (old) old.remove();
+    if (cycleTimer) clearTimeout(cycleTimer);
+    var many = NC.machines.length > 1;
+    var el = overlay('dcpNcCycleDone',
+      '<div style="text-align:center;">' +
+      '<div style="width:64px;height:64px;margin:0 auto;border-radius:50%;background:#DCFCE7;color:#16A34A;display:flex;align-items:center;justify-content:center;font-size:2.2rem;font-weight:800;">✓</div>' +
+      '<h3 style="margin:12px 0 2px;font-size:1.3rem;color:#065F46;">' + esc(tr('サイクルを記録しました', 'Cycle recorded')) + '</h3>' +
+      (many ? '<div style="color:#6B7280;font-size:.9rem;">' + esc(m) + '</div>' : '') +
+      '<div style="margin-top:10px;color:#374151;font-size:1.05rem;">' + esc(tr('現在のカウント', 'Current count')) + ': ' +
+      '<b style="font-size:1.6rem;color:#111827;">' + esc(count) + '</b></div>' +
+      '<div style="margin-top:16px;height:4px;border-radius:2px;background:#E5E7EB;overflow:hidden;">' +
+      '<div id="dcpNcCycleBar" style="height:100%;width:100%;background:#16A34A;transition:width 5s linear;"></div></div></div>');
+    el.addEventListener('click', function () { el.remove(); });
+    requestAnimationFrame(function () { requestAnimationFrame(function () { var b = document.getElementById('dcpNcCycleBar'); if (b) b.style.width = '0%'; }); });
+    cycleTimer = setTimeout(function () { if (el.parentNode) el.remove(); }, 5000);
+  }
+  function noticeCycles(m, st) {
+    var prev = NC.cycleStatus[m];
+    if (!st.auto || !prev || !prev.auto || prev.total == null || !(st.total > prev.total)) return;
+    sessionCycles[m] = (sessionCycles[m] || 0) + (st.total - prev.total);
+    var c = lotCycles(m, st.total);
+    showCycleRecorded(m, c != null ? c : sessionCycles[m]);
+  }
+  window.__dcpShowCycleRecorded = showCycleRecorded;   // test hook
+
   function poll() {
     Promise.all(NC.machines.map(function (m) {
       return fetchListenerState(m).then(function (st) {
+        try { noticeCycles(m, st); } catch (e) { }
         NC.cycleStatus[m] = { auto: st.auto, total: st.total, at: Date.now() };
         return healStartReadings(m, st);
       });
@@ -526,7 +562,7 @@
       wrapSentToast();
       new MutationObserver(function () { try { enhanceShotsPrompt(); } catch (e) { } }).observe(document.body, { childList: true });
       poll();
-      setInterval(poll, 5000);
+      setInterval(poll, 3000);
       console.log('[DCP NC] add-on active for', NC.machines.join(', '));
     } catch (e) { console.error('[DCP NC] init failed:', e); }
   }
