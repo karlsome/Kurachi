@@ -7826,7 +7826,10 @@
                 const btn = document.getElementById('materialPhotoGateCapture');
                 if (btn) {
                     btn.disabled = false;
-                    btn.innerHTML = '📷 写真を撮影 / Take Photo';
+                    // Desktop (no tablet camera): the button opens the Webcam / Choose File chooser
+                    btn.innerHTML = (typeof isMobileDevice === 'function' && !isMobileDevice())
+                        ? '<span style="display:block;">📷 撮影 / 📁 ファイルを選択</span><span style="display:block;font-size:0.8rem;font-weight:600;">Take Photo / Upload File</span>'
+                        : '📷 写真を撮影 / Take Photo';
                 }
                 matWaiters.push(() => {
                     console.log('🟠 [materialPhotoGate] Waiter fired — closing gate modal and calling proceed');

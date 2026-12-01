@@ -6925,7 +6925,7 @@ buttonMappings.forEach(mapping => {
 
 // Create webcam modal for desktop use
 const webcamModalHTML = `
-<div id="webcamModal" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.9); z-index: 10000; justify-content: center; align-items: center;">
+<div id="webcamModal" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.9); z-index: 100210; justify-content: center; align-items: center;">
   <div style="background: white; padding: 20px; border-radius: 10px; max-width: 800px; width: 90%; text-align: center;">
     <h2 id="webcamModalTitle" data-i18n="take_photo_webcam" style="margin-top: 0;">写真撮影</h2>
     <video id="webcamVideo" autoplay playsinline style="width: 100%; max-width: 640px; border: 2px solid #333; border-radius: 8px; background: #000;"></video>
@@ -7124,7 +7124,7 @@ function showPhotoOptionModal(mapping, buttonId, fileInput) {
 
   // On desktop, show option modal
   const optionModal = document.createElement('div');
-  optionModal.style.cssText = 'display: flex; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 9999; justify-content: center; align-items: center;';
+  optionModal.style.cssText = 'display: flex; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 100200; justify-content: center; align-items: center;';
   optionModal.innerHTML = `
     <div style="background: white; padding: 30px; border-radius: 10px; max-width: 500px; width: 90%; text-align: center;">
       <h2 style="margin-top: 0;">${mapping.labelText}</h2>
@@ -7378,7 +7378,7 @@ function showPhotoOptionModalForMaterial(mapping, fileInput) {
 
   // On desktop, show option modal
   const optionModal = document.createElement('div');
-  optionModal.style.cssText = 'display: flex; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 9999; justify-content: center; align-items: center;';
+  optionModal.style.cssText = 'display: flex; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 100200; justify-content: center; align-items: center;';
   optionModal.innerHTML = `
     <div style="background: white; padding: 30px; border-radius: 10px; max-width: 500px; width: 90%; text-align: center;">
       <h2 style="margin-top: 0;">${mapping.labelText}</h2>
