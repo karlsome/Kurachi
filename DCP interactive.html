@@ -4746,9 +4746,9 @@
             const machines = (typeof groupedMachines !== 'undefined' && groupedMachines.length > 0) ? groupedMachines : [document.getElementById('machine-selector')?.value || 'UNKNOWN'];
             const missingPc = typeof resolveFeed === 'function' ? machines.some(m => resolveFeed(m).pcPerCycle == null) : false;
             
-            html += row(_t('submit_lbl_qty'), values.processQty, missingPc ? edit(3, 'ProcessQuantity') : '');
             html += row(_t('submit_lbl_shots'), values.shotCount, `<button type="button" class="row-edit-btn" onclick="if(window.openShotEditModal) window.openShotEditModal();">${_t('submit_edit_btn')}</button>`);
             html += row(_t('submit_lbl_material_lot'), (values.materialLot || '---'), edit(3, '材料ロット'));
+            html += row(_t('submit_lbl_qty'), values.processQty, missingPc ? edit(3, 'ProcessQuantity') : '');
             if (window.DCPDefects && window.DCPDefects.active) {
                 // Dynamic press defects: list only the defects that were counted
                 const isEn = (localStorage.getItem('appLanguage') || 'ja') === 'en';
@@ -4758,10 +4758,16 @@
             } else {
                 html += row(_t('submit_lbl_defects'), _t('submit_lbl_defect_pull') + ': ' + values.defectsPull + ' | ' + _t('submit_lbl_defect_process') + ': ' + values.defectsProcess + ' | ' + _t('submit_lbl_defect_other') + ': ' + values.defectsOther + ' (NG: ' + values.totalNG + ')', edit(3, 'counter-box-18'));
             }
+            // Qty -> NG -> Good Total -> spare -> boxed stay next to each other so the math reads top to bottom
+            const qtyN = parseInt(values.processQty, 10) || 0, ngN = parseInt(values.totalNG, 10) || 0;
+            // 小瀬: say it is the machine's own good pieces (spare is shown apart below)
+            const goodLbl = (typeof isOzeBoxPage === 'function' && isOzeBoxPage() && typeof ozeL === 'function')
+                ? ozeL('良品合計 (機械のみ):', 'Good Total (machine only):') : _t('submit_lbl_good_total');
+            html += row(goodLbl, '<span style="font-weight: bold; color: var(--accent-green);">' + values.totalGood + '</span>' +
+                (qtyN - ngN === (parseInt(values.totalGood, 10) || 0) ? ' <span style="color: var(--text-muted, #6B7280); font-size: .85em;">(' + qtyN + ' − ' + ngN + ')</span>' : ''));
+            if (typeof window.ozeSpareSummaryRows === 'function') html += window.ozeSpareSummaryRows(row, values.totalGood);
             if (window.SCNA && SCNA.defectSummaryHtml) { const dh = SCNA.defectSummaryHtml(); if (dh) html += row('', '<div style="font-size:.85rem;">' + dh + '</div>'); }
             else if (window.DCPDefects && window.DCPDefects.summaryHtml) { const dh = window.DCPDefects.summaryHtml(); if (dh) html += row('', '<div style="font-size:.85rem;">' + dh + '</div>'); }
-            html += row(_t('submit_lbl_good_total'), '<span style="font-weight: bold; color: var(--accent-green);">' + values.totalGood + '</span>');
-            if (typeof window.ozeSpareSummaryRows === 'function') html += window.ozeSpareSummaryRows(row, values.totalGood);
             html += row(_t('submit_lbl_cycle_check'), _t('submit_lbl_first_check') + ': ' + values.photosHatsumono + ' | ' + _t('submit_lbl_last_check') + ': ' + values.photosAtomono);
             html += row(_t('submit_lbl_label_photos'), values.photosMaterial + _t('submit_lbl_photos_unit'));
             html += '</div>';
