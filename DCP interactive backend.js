@@ -6804,6 +6804,7 @@ function ozeScanStyles() {
     '.oze-scan-bar{height:4px;border-radius:2px;background:var(--bg-subtle,#F2F4F7);overflow:hidden;margin-top:12px;}' +
     '.oze-scan-bar div{width:35%;height:100%;border-radius:2px;background:var(--brand,#16A34A);animation:ozeBar 1.4s ease-in-out infinite;}' +
     '@keyframes ozeBar{0%{transform:translateX(-100%);}100%{transform:translateX(290%);}}' +
+    '.oze-scan-bar-fixed div{animation:none;transform:none;transition:width .6s ease;}' +
     '.oze-skel div{height:14px;border-radius:6px;background:linear-gradient(90deg,var(--bg-subtle,#F2F4F7) 25%,var(--border,#E4E7EC) 50%,var(--bg-subtle,#F2F4F7) 75%);background-size:200% 100%;animation:ozeShimmer 1.3s linear infinite;}' +
     '.oze-skel div:first-child{width:45%;height:18px;margin-bottom:8px;}.oze-skel div:last-child{width:70%;}' +
     '@keyframes ozeShimmer{0%{background-position:200% 0;}100%{background-position:-200% 0;}}' +
@@ -6940,12 +6941,48 @@ function openOzePrinterSettings() {
       [0, 1].map(() => `<div class="oze-skel" style="${card}"><div></div><div></div></div>`).join('');
     el('ozeSetCount').textContent = '';
     el('ozeSetRescan').innerHTML = `<span class="oze-spin"></span> ${ozeSt('searching')}`;
+    // Printers appear one by one while the print PC is still scanning (/discover/progress, v1.4.0+);
+    // an older print PC only has /discover, which answers once at the end.
+    const scanBox = list.querySelector('.oze-scan-box');
+    const bar = list.querySelector('.oze-scan-bar');
+    const showFound = (printers, running) => {
+      found = Array.isArray(printers) ? printers : [];
+      el('ozeSetCount').textContent = found.length || !running ? `(${found.length})` : '';
+      if (!found.length) {
+        if (!running) list.innerHTML = `<div style="${card}color:#B45309;">${ozeSt('noneFound')}</div>`;
+        return;
+      }
+      renderList();
+      if (running && scanBox) list.appendChild(scanBox);     // keep "Looking for printers..." under the cards
+    };
+    const setBar = (p) => {
+      if (!bar || typeof p !== 'number') return;
+      bar.classList.add('oze-scan-bar-fixed');
+      bar.firstElementChild.style.width = `${Math.round(Math.max(0.04, Math.min(1, p)) * 100)}%`;
+    };
     try {
-      const r = await ozePrintPCFetch('/discover', 45000);
-      found = Array.isArray(r.printers) ? r.printers : [];
-      el('ozeSetCount').textContent = `(${found.length})`;
-      if (!found.length) list.innerHTML = `<div style="${card}color:#B45309;">${ozeSt('noneFound')}</div>`;
-      else renderList();
+      let r = null;
+      try {
+        r = await ozePrintPCFetch('/discover/progress?start=1', 8000);
+      } catch (e) { r = null; }
+      if (r && r.ok && r.id != null) {
+        const id = r.id;
+        const t0 = Date.now();
+        while (r.running && Date.now() - t0 < 90000 && document.body.contains(list)) {
+          showFound(r.printers, true);
+          setBar(r.progress);
+          await new Promise(res => setTimeout(res, 800));
+          try {
+            r = await ozePrintPCFetch(`/discover/progress?id=${encodeURIComponent(id)}`, 8000);
+          } catch (e) { continue; }     // one lost poll on lossy Wi-Fi: try again
+          if (!r || !r.ok) break;      // replaced by a newer scan (another tablet pressed Search)
+        }
+        if (!document.body.contains(list)) return;
+        showFound(r && r.ok ? r.printers : found, false);
+      } else {
+        r = await ozePrintPCFetch('/discover', 45000);
+        showFound(r.printers, false);
+      }
     } catch (e) {
       found = [];
       list.innerHTML = `<div style="${card}color:#DC2626;">${ozeSt('pcNo')}</div>`;
