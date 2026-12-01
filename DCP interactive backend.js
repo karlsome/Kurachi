@@ -4627,16 +4627,15 @@ if (scanLotButton) {
           // ✅ IMMEDIATELY stop the scanner to prevent multiple scans
           await html5QrCode.stop();
 
-          // Parse QR code: "97B,251020-1,12000"
-          const parts = qrCodeMessage.split(',');
+          // Parse QR code: "97B,251020-1,12000" or with the roll ID "97B,251020-1,12000,aB3xYz"
+          const lotQR = parseMaterialLotQR(qrCodeMessage);
 
-          if (parts.length < 2) {
+          if (!lotQR) {
             throw new Error('Invalid QR code format');
           }
 
-          const scannedMaterialCode = parts[0].trim();
-          const lotNumber = parts[1].trim();
-          // parts[2] is ignored for now
+          const scannedMaterialCode = lotQR.materialCode;
+          const lotNumber = lotQR.lotNumber;
 
           // Get Material Code from the form (may contain comma-separated values)
           const materialCodeString = materialCodeInput ? materialCodeInput.value.trim() : '';
@@ -4672,6 +4671,7 @@ if (scanLotButton) {
           console.log(`Lot scanner: Material code validated successfully. Matched: ${validation.matchedCode}`);
 
           // Material code matches - add lot number using the new system
+          rememberScannedLotQR(lotQR);
           const success = addScannedLot(lotNumber);
 
           if (!success) {
@@ -4984,6 +4984,32 @@ function renderMaterialLotTags() {
 }
 
 // Add scanned lot
+// Material roll label QR (first factory, firstKojoNippo / firstKojoNippo2):
+//   "<材料背番号>,<lot>,<meters>"            e.g. "A3B,261118-1,100"
+//   "<材料背番号>,<lot>,<meters>,<rollID>"   rollID = the roll's 6-character uniqueID (firstFactoryProduction)
+// Anything after the lot is optional; old 2-part labels ("code,lot") still work.
+function parseMaterialLotQR(text) {
+  const parts = String(text || '').split(',').map(x => x.trim());
+  if (parts.length < 2 || !parts[0] || !parts[1]) return null;
+  const quantity = parts[2] !== undefined && parts[2] !== '' && !isNaN(Number(parts[2])) ? Number(parts[2]) : null;
+  const uniqueID = /^[A-Za-z0-9]{4,16}$/.test(parts[3] || '') ? parts[3] : '';
+  return { materialCode: parts[0], lotNumber: parts[1], quantity, uniqueID, raw: String(text || '') };
+}
+window.parseMaterialLotQR = parseMaterialLotQR;
+
+// Remember what the label said for a scanned lot (read again by the lot timeline and the submit payload)
+function rememberScannedLotQR(q) {
+  if (!q) return;
+  window.__scannedLotQRMap = window.__scannedLotQRMap || {};
+  const prev = window.__scannedLotQRMap[q.lotNumber] || {};
+  window.__scannedLotQRMap[q.lotNumber] = Object.assign({}, prev, {
+    materialSeiban: q.materialCode,
+    scannedQR: q.raw,
+    ...(q.quantity != null ? { labelQuantity: q.quantity } : {}),
+    ...(q.uniqueID ? { materialUniqueID: q.uniqueID } : {})
+  });
+}
+
 function addScannedLot(lotNumber) {
   // Check for maximum limit (25 lots)
   if (materialLots.length >= 25) {
@@ -13625,10 +13651,10 @@ document.getElementById('startStep2Scan').addEventListener('click', async functi
       console.log('🟡 [step2Scan] __lotScanMachine:', window.__lotScanMachine);
 
       try {
-        // Parse QR code: "Z1Z9,250805-5,500"
-        const parts = qrCodeMessage.split(',');
+        // Parse QR code: "Z1Z9,250805-5,500" or with the roll ID "Z1Z9,250805-5,500,aB3xYz"
+        const lotQR = parseMaterialLotQR(qrCodeMessage);
 
-        if (parts.length < 2) {
+        if (!lotQR) {
           // Stop scanner
           await step2Scanner.stop();
           step2Scanner = null;
@@ -13649,8 +13675,8 @@ document.getElementById('startStep2Scan').addEventListener('click', async functi
           return;
         }
 
-        const scannedMaterialCode = parts[0].trim();
-        const lotNumber = parts[1].trim();
+        const scannedMaterialCode = lotQR.materialCode;
+        const lotNumber = lotQR.lotNumber;
 
         // Validate Material Code using cached product details with new multi-value support
         const expectedMaterialCodeString = currentProductDetails.materialCode || '';
@@ -13695,11 +13721,7 @@ document.getElementById('startStep2Scan').addEventListener('click', async functi
         // This could be used later if needed for tracking which specific code was used
         const actualScannedCode = validation.matchedCode;
 
-        window.__scannedLotQRMap = window.__scannedLotQRMap || {};
-        window.__scannedLotQRMap[lotNumber] = {
-          materialSeiban: scannedMaterialCode,
-          scannedQR: qrCodeMessage
-        };
+        rememberScannedLotQR(lotQR);
 
         // Which machine is this lot for (chosen in the grouped chooser, else the
         // single machine).
@@ -13716,7 +13738,8 @@ document.getElementById('startStep2Scan').addEventListener('click', async functi
           if (typeof window.recordLotScan === 'function') {
             window.__pendingPrevLot = window.recordLotScan(lotNumber, _scanMachine, 'scanned', {
               materialSeiban: scannedMaterialCode,
-              scannedQR: qrCodeMessage
+              scannedQR: qrCodeMessage,
+              materialUniqueID: lotQR.uniqueID || ''
             });
             console.log('🟢 [_recordAndAdvance] recordLotScan done, __pendingPrevLot:', !!window.__pendingPrevLot);
             if (typeof window.assertMachineState === 'function') window.assertMachineState();
@@ -14917,6 +14940,11 @@ if (manualSendModal) {
     if (fullQR) {
       rec.scannedQR = fullQR;
     }
+    const rollID = (extra && extra.materialUniqueID)
+      || (window.__scannedLotQRMap && window.__scannedLotQRMap[lotNumber]?.materialUniqueID)
+      || (fullQR && window.parseMaterialLotQR ? (window.parseMaterialLotQR(fullQR) || {}).uniqueID : '')
+      || '';
+    if (rollID) rec.materialUniqueID = rollID;
     list.push(rec);
     save();
 
@@ -15059,6 +15087,13 @@ if (manualSendModal) {
       if (fullQR != null) {
         o.scannedQR = fullQR;
       }
+      // Roll ID from the material label QR (4th part), when the label has one: links this lot to the
+      // first factory roll (firstFactoryProduction.uniqueID)
+      const rollID = r.materialUniqueID
+        || (window.__scannedLotQRMap && window.__scannedLotQRMap[r.lotNumber]?.materialUniqueID)
+        || (fullQR && window.parseMaterialLotQR ? (window.parseMaterialLotQR(fullQR) || {}).uniqueID : '')
+        || '';
+      if (rollID) o.materialUniqueID = rollID;
       if (r.image != null) o.image = r.image;
       return o;
     });
