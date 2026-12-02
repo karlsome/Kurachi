@@ -12986,6 +12986,8 @@ app.post("/login", async (req, res) => {
       工場: assignedFactories,
       department: user.department || user.部署 || "",
       部署: user.部署 || user.department || "",
+      // freyaAdmin2 session token (Chatwork panel); null until JWT_SECRET is set
+      token: require("./chatwork").issueAdminToken(user),
     });
   } catch (err) {
     console.error("Login error:", err);
@@ -46746,6 +46748,7 @@ app.post("/api/analytics/stop-calls", async (req, res) => {
 
 // Daily Reports (freyaAdmin2 › Factories › Reports): per-day findings vs 30-day normal
 require("./dailyReports").registerDailyReportRoutes(app, client);
+require("./chatwork").registerChatworkRoutes(app, client);
 
 // ---------------------------------------------------------------------------
 // First Factory Daily Schedule API (for firstKojoNippo Tablet & Nippo)
