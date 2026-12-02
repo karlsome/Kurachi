@@ -130,7 +130,7 @@ Every route refuses factory `SCNA` (400). Errors are `{error, ...}`.
 ## 6. Phases
 - [x] **P0 Plan** — this doc (2026-12-02).
 - [x] **P1 Server** — routes in section 5, `stages[]` on `ozeBoxDB`, `ozeKensaSessionDB`, own `oze_inline` SSE; 71 checks on a temporary mongod incl. a restart (2026-12-02).
-- [ ] **P2 Worker flag** — `workerDB.needsSaiKensa`, `/updateWorker` accepts it, freyaAdmin2 user management checkbox.
+- [x] **P2 Worker flag** — `workerDB.needsSaiKensa`; `/createWorker` + `/updateWorker` accept it (boolean only, omitted = unchanged); freyaAdmin2 user management column 新人（再検査）, edit + create checkbox (freyaAdmin2 branch `feature/oze-kensa`, 2026-12-02).
 - [ ] **P3 Inline kensa page** — new `Kensa interactive OZE.html` + `Kensa interactive OZE.js` (+ OZE i18n file); session, live numbers, dynamic defects, optional 初物, submit.
 - [ ] **P4 Live link from DCP** — cutter sends `live` on every change; DCP hides 検査 checkbox and print while an inline session is live (OZE add-on).
 - [ ] **P5 Printing** — kensa print dialog, box ID via `/api/oze-boxes`, final / 再検査待ち layouts, same-ID reprint, DCP print rules D7/D11.
@@ -152,3 +152,4 @@ Every route refuses factory `SCNA` (400). Errors are `{error, ...}`.
 |---|---|---|
 | 2026-12-02 | 0 | Plan written from Q&A rounds 1–3 |
 | 2026-12-02 | 1 | Server built (section 5). Real server.js on a temporary mongod 7.0, 71 checks pass: SCNA refused on every route; unit normalisation; live save/broadcast/no-dup; session start/conflict/reload/heartbeat/end/takeOver; restart reload of an open session; handover button + dead tablet (record from snapshot, atomic claim, second press refused); inline box create (final / saiPending by flag), legacy press box, stage reprint (idempotent, wrong status 409, parallel sai one wins, short → spare, spare source marked), legacy box without stages; submit (Total_NG from Defects, idempotent, inline closes session, sai Parent/Missed_By, box links). Not tested: the 15 s stale-sweep broadcast timing, 初物 photo upload (real Firebase). Design change: no machine-assert / machine_state, own `oze_inline` SSE (3.4). |
+| 2026-12-02 | 2 | `needsSaiKensa` on `/createWorker` / `/updateWorker` (only a real boolean is stored; requests without it behave as before). freyaAdmin2 `UserManagementPage.jsx`: 新人（再検査） column (badge), checkbox in row edit and in the create form; lint + build OK. 12 server checks on a temporary mongod (create/update on/off, old-style update keeps the flag, non-boolean ignored, `/api/oze-kensa/workers` sees it, `/getWorkerNames` unchanged). Page not opened in a browser (needs login). |

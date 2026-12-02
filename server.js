@@ -16731,6 +16731,8 @@ app.post("/createWorker", async (req, res) => {
       Picture: Picture || "",
       createdAt: new Date()
     };
+    // OZE kensa: new staff -> every inspection needs a 再検査 (sai kensa). Optional, boolean only.
+    if (typeof req.body.needsSaiKensa === "boolean") workerData.needsSaiKensa = req.body.needsSaiKensa;
 
     // Insert worker
     await workerDB.insertOne(workerData);
@@ -16763,6 +16765,8 @@ app.post("/updateWorker", async (req, res) => {
       ...(idNumber !== undefined && { "ID number": idNumber }),
       ...(部署 !== undefined && { 部署 }),
       ...(Picture !== undefined && { Picture }),
+      // OZE kensa new-staff flag (optional, boolean only)
+      ...(typeof req.body.needsSaiKensa === "boolean" && { needsSaiKensa: req.body.needsSaiKensa }),
       updatedAt: new Date()
     };
 
