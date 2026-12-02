@@ -207,10 +207,23 @@ function registerChatworkRoutes(app, client) {
     next();
   }
 
+  /**
+   * fetch with a time limit. Without one, a connection that dies mid-request (Wi-Fi drop, sleep) can leave a
+   * request open forever, and the panel's poll waits on it. Network failures become a 503 "unreachable".
+   */
+  async function timedFetch(url, opts = {}, ms = 15_000) {
+    try {
+      return await fetch(url, { ...opts, signal: AbortSignal.timeout(ms) });
+    } catch (e) {
+      const timedOut = e?.name === "TimeoutError" || e?.name === "AbortError";
+      throw new ChatworkError(503, timedOut ? "Chatwork did not answer in time" : "Chatwork can't be reached right now", { code: "unreachable" });
+    }
+  }
+
   // ── OAuth token endpoint ──
   async function tokenRequest(params) {
     const c = cfg();
-    const res = await fetch(c.tokenUrl, {
+    const res = await timedFetch(c.tokenUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
@@ -273,14 +286,14 @@ function registerChatworkRoutes(app, client) {
     const c = cfg();
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const token = await accessToken(username, { force: attempt > 0 });
-      const res = await fetch(`${c.apiBase}${path}`, {
+      const res = await timedFetch(`${c.apiBase}${path}`, {
         method,
         headers: {
           Authorization: `Bearer ${token}`,
           ...(form && !(form instanceof FormData) ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
         },
         body: !form ? undefined : form instanceof FormData ? form : new URLSearchParams(form).toString(),
-      });
+      }, form instanceof FormData ? 120_000 : 15_000);
       if (res.status === 401 && attempt === 0) continue;
       if (res.status === 204) return null;
       const text = await res.text();
@@ -371,7 +384,7 @@ function registerChatworkRoutes(app, client) {
       const code = String(req.query.code || "");
       if (!code) return res.status(400).send(callbackPage(false, "No code"));
       const tok = await tokenRequest({ grant_type: "authorization_code", code, redirect_uri: cfg().redirectUri, code_verifier: st.verifier });
-      const meRes = await fetch(`${cfg().apiBase}/me`, { headers: { Authorization: `Bearer ${tok.access_token}` } });
+      const meRes = await timedFetch(`${cfg().apiBase}/me`, { headers: { Authorization: `Bearer ${tok.access_token}` } });
       const me = meRes.ok ? await meRes.json() : {};
       await saveTokens(st.username, tok, {
         account: {
@@ -513,7 +526,7 @@ function registerChatworkRoutes(app, client) {
       if (Number(f?.filesize) > maxBytesFor(type)) return res.status(413).json({ error: "File too large to preview", code: "too_large" });
       const url = String(f?.download_url || "");
       if (!downloadUrlOk(url)) return res.status(502).json({ error: "Chatwork did not return a download link" });
-      const r = await fetch(url, { redirect: "follow" });
+      const r = await timedFetch(url, { redirect: "follow" }, 120_000);
       if (!r.ok) return res.status(502).json({ error: `Chatwork download failed (${r.status})` });
       const buf = Buffer.from(await r.arrayBuffer());
       if (buf.length > maxBytesFor(type)) return res.status(413).json({ error: "File too large to preview", code: "too_large" });
