@@ -4855,6 +4855,7 @@ app.post('/submitToDCP', async (req, res) => {
         delete pressDBData.images;
         delete pressDBData.maintenanceImages;
         delete pressDBData.Counters; // Counters are only for kensaDB, not pressDB
+        delete pressDBData.Oze_Kensa; // OZE kensa add-on data, kensaDB only
         delete pressDBData.isToggleChecked; // This is just a UI state flag, not data to store
         
         // Remove inspection-specific fields from pressDB (these belong only in kensaDB)
@@ -4932,6 +4933,13 @@ app.post('/submitToDCP', async (req, res) => {
                 Total_Work_Hours: formData.Total_Work_Hours,
                 createdAt: new Date().toISOString() // Add server timestamp
             };
+
+            // OZE kensa (DCP interactive OZE kensa.js, non-SCNA only): dynamic kensa defects instead of counter-1..12,
+            // and only the part of the run that inline kensa did not record (teleport / 検査 checkbox after inline).
+            if (formData.Oze_Kensa && typeof formData.Oze_Kensa === "object" && formData.工場 !== "SCNA") {
+                try { await _ozeDcpKensaFields(kensaDBData, formData, database); }
+                catch (e) { console.error("OZE kensa fields on /submitToDCP (record saved without them):", e); }
+            }
 
             // Check for correction_needed doc before inserting (prevents duplicate on re-submit)
             const _dcpExistingCorrection = await kensaDB.findOne({
@@ -29640,7 +29648,7 @@ app.get("/api/oze-boxes", async (req, res) => {
 //   live  = the cutter's live count, posted by DCP interactive (pieces, cutter NG, good, lots)
 //   kensa = the inline kensa session of that unit (memory + ozeKensaSessionDB, so a dead tablet's work survives a restart)
 // ---------------------------------------------------------------------------
-const OZE_KENSA_STALE_MS = 90 * 1000;          // no kensa heartbeat for this long -> DCP may "continue where kensa left off"
+const OZE_KENSA_STALE_MS = Number(process.env.OZE_KENSA_STALE_MS) || 90 * 1000;   // (env: tests only) no kensa heartbeat for this long -> DCP may "continue where kensa left off"
 const OZE_KENSA_PERSIST_MS = 60 * 1000;        // same snapshot: write lastSeenAt to Mongo at most this often
 const OZE_KENSA_KINDS = ["inline", "solo", "dcp", "sai"];
 const _ozeInline = new Map();                  // factory -> Map(unit -> { live, kensa, handover })
@@ -30107,7 +30115,13 @@ app.post("/api/oze-kensa/handover", async (req, res) => {
       return res.status(out.status).json(out.body);
     }
     handover.kensaRecordId = String(out.body.insertedId);
-    handover.runId = (cur.snapshot && cur.snapshot.runId) || null;
+    handover.runId = (cur.snapshot && cur.snapshot.runId) || record.Source_Run_ID || null;
+    // what the cutter tablet needs to continue: what kensa took, its NG, its boxes, who inspected
+    handover.qtyTaken = _ozeNum(record.Process_Quantity);
+    handover.ngTaken = _ozeNum(record.Total_NG);
+    handover.workers = _ozeWorkers(record.Worker_Name);
+    handover.boxes = (Array.isArray(record.Printed_Boxes) ? record.Printed_Boxes : (cur.snapshot && cur.snapshot.boxes) || [])
+      .slice(0, 200).filter(x => x && x.boxId).map(x => ({ boxId: _ozeStr(x.boxId, 80), qty: _ozeNum(x.qty) }));
     await col.updateOne({ sessionId: cur.sessionId }, { $set: { status: "handedOver", endedAt: now, handover, kensaRecordId: handover.kensaRecordId } });
     const e = _ozeUnitEntry(factory, unit);
     e.kensa = null;
@@ -30119,6 +30133,44 @@ app.post("/api/oze-kensa/handover", async (req, res) => {
     res.status(500).json({ error: "Failed to hand over", details: error.message });
   }
 });
+
+// ---- DCP kensa record (teleport / 検査 checkbox) -----------------------------------
+// formData.Oze_Kensa = { runId, defects:[{id,jp,en,count}], handover:{kensaRecordId,...}|null }. Mutates the kensaDB doc
+// /submitToDCP is about to insert. Process_Quantity = the run's good (formData.Total, counters 1-12 stay 0 on OZE pages)
+// minus what inline kensa records of the same run already took.
+async function _ozeDcpKensaFields(doc, formData, database) {
+  const k = formData.Oze_Kensa;
+  const kensaDB = database.collection("kensaDB");
+  const runId = _ozeStr(k.runId || formData.Run_ID, 80) || null;
+  const defects = _ozeDefects(k.defects);
+  const ng = defects.reduce((n, d) => n + d.count, 0);
+  let taken = 0, parents = [];
+  if (runId) {
+    const prev = await kensaDB.find({ Source_Run_ID: runId, 工場: formData.工場, Kensa_Type: "inline" }, { projection: { Process_Quantity: 1 } }).toArray();
+    taken = prev.reduce((n, r) => n + (Number(r.Process_Quantity) || 0), 0);
+    parents = prev.map(r => String(r._id));
+  }
+  const total = Number(formData.Total) || 0;
+  const pq = Math.max(0, total - taken);
+  const h = k.handover && typeof k.handover === "object" ? k.handover : null;
+  doc.Process_Quantity = pq;
+  doc.Total = Math.max(0, pq - ng);
+  doc.Remaining_Quantity = doc.Total;
+  doc.Total_NG = ng;
+  doc.Defects = defects;
+  delete doc.Counters;
+  if (formData.Inspection_Name) doc.Worker_Name = _ozeStr(formData.Inspection_Name, 120);   // DCP sends Inspection_Name
+  doc.Kensa_Type = h ? "teleport" : "dcp";
+  doc.Source_Run_ID = runId;
+  if (taken) { doc.Inline_Kensa_Taken = taken; doc.Inline_Kensa_IDs = parents; }
+  if (h) doc.Kensa_Handover_From = { kensaRecordId: _ozeStr(h.kensaRecordId, 40) || null, by: _ozeStr(h.by, 12), at: _ozeNum(h.at) || null };
+  doc.Needs_SaiKensa = await _ozeNeedsSai(_ozeWorkers(doc.Worker_Name));
+  if (runId) {
+    const boxes = await client.db(DB_NAME).collection("ozeBoxDB").find({ runId, factory: formData.工場, "stages.kind": "dcp" }, { projection: { boxId: 1 } }).toArray();
+    doc.Box_IDs = boxes.map(b => b.boxId);
+  }
+  doc.Oze_Kensa_Version = 1;
+}
 
 // ---- boxes: stages, sai pending ----------------------------------------------
 // POST /api/oze-boxes/:boxId/stage { stage:{stageUid, process:'kensa'|'saiKensa', kind, workers, sessionId, machine, qtyIn,

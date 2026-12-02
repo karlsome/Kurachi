@@ -154,7 +154,13 @@
     overTitle: ['ラベルが良品より多いです', 'More labelled than good'],
     overText: ['箱の合計 {0} 個 > 良品 {1} 個。不良数と箱を確認してください。', 'Boxes {0} pcs > good {1} pcs. Check the defects and boxes.'],
     submitAnyway: ['このまま提出', 'Submit anyway'],
-    sumBoxes: ['ラベル', 'Labels']
+    sumBoxes: ['ラベル', 'Labels'],
+    handover: ['🤝 切断者に引き継ぐ', '🤝 Hand over to the cutter'],
+    hoTitle: ['切断者に引き継ぎますか？', 'Hand over to the cutter?'],
+    hoText: ['ここまでの検査を記録し、残りは切断機のタブレット（検査タブ）で続けます。<br><br>受入 <b>{0}</b> · 不良 <b>{1}</b> · ラベル <b>{2}</b> 箱<br>未箱詰めの良品 <b>{3}</b> 個は切断者が箱詰めします。',
+      'What you inspected so far is recorded; the rest continues on the cutter tablet (Kensa tab).<br><br>Received <b>{0}</b> · NG <b>{1}</b> · labels <b>{2}</b> boxes<br>The <b>{3}</b> good pieces not boxed yet go to the cutter.'],
+    hoGo: ['引き継ぐ', 'Hand over'],
+    hoFail: ['引き継ぎに失敗しました: {0}', 'Hand-over failed: {0}']
   };
   function lang() { try { return localStorage.getItem('appLanguage') === 'en' ? 'en' : 'ja'; } catch (e) { return 'ja'; } }
   function t(key) {
@@ -621,6 +627,7 @@
     $('bSub').textContent = S.boxes.length ? t('labelsSub', S.boxes.length, boxedQty()) : '';
     if (!$('btnPrint').classList.contains('printing') && !$('btnPrint').classList.contains('ok') && !$('btnPrint').classList.contains('err')) $('btnPrintText').textContent = t('printLabel');
     $('btnPrint').disabled = !S.背番号;
+    $('btnHandover').textContent = t('handover');
     $('boxEmpty').textContent = S.boxes.length ? '' : t('noBoxes');
     $('boxList').innerHTML = S.boxes.map(function (b, i) {
       return '<div class="boxrow"><span class="lay ' + esc(b.layout) + '">' + esc(layoutText(b.layout)) + '</span><span class="bid">' +
@@ -829,6 +836,52 @@
   }
 
   /* ---------------- submit / reset ---------------- */
+  // the kensaDB record of what this tablet inspected (submit and hand-over send the same)
+  function recordBody(rc, end) {
+    var ng = ngTotal();
+    var start = S.timeStart || end;
+    var mins = (function () {
+      var a = start.split(':'), b = end.split(':'); var d = (+b[0] * 60 + +b[1]) - (+a[0] * 60 + +a[1]); return d < 0 ? d + 1440 : d;
+    })();
+    var good = goodQty();
+    var body = {
+      品番: S.品番 || S.背番号, 背番号: S.背番号, モデル: S.モデル, 工場: FACTORY, Worker_Name: S.workers.join(', '),
+      Date: S.date || jstDate(), Time_start: start, Time_end: end, 設備: UNIT, machines: UNIT,
+      Process_Quantity: rc.qty, Total: good, Remaining_Quantity: 0, Defects: defectsPayload(), Total_NG: ng,
+      Cycle_Time: good > 0 ? Math.round((mins * 60 / good) * 100) / 100 : 0,
+      製造ロット: lotNumbers().join(', '), Comment: S.comment || '', Spare: S.keptStock || 0,
+      Kensa_Type: 'inline', Session_ID: S.sessionId, Submit_UID: S.submitUid,
+      Box_IDs: S.boxes.map(function (b) { return b.boxId; }).filter(Boolean),
+      Printed_Boxes: S.boxes.map(function (b) { return { boxId: b.boxId || null, qty: b.qty, partial: !!b.partial, layout: b.layout, at: b.at, reprints: b.reprints || 0 }; }),
+      Source_Run_ID: S.runId || null, Source_Press_ID: (S.finalPress && S.finalPress.id) || null
+    };
+    if (S.photo) body.images = [{ base64: S.photo, label: '初物チェック', sebanggo: S.背番号, date: body.Date, worker: body.Worker_Name, factory: FACTORY, machine: UNIT }];
+    return body;
+  }
+  // 4.2 teleport: record what was inspected, close the session, the cutter tablet continues (DCP reveals 検査)
+  async function handover() {
+    if (!S.sessionId) return;
+    var rc = receivedInfo();
+    var ok = await modal(t('hoTitle'), t('hoText', rc.qty, ngTotal(), S.boxes.length, unboxed()),
+      [{ label: t('hoGo'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
+    if (!ok) return;
+    S.keptStock = 0;
+    if (!S.submitUid) { S.submitUid = uid('kso'); save(); }
+    var rec = recordBody(rc, jstHM());
+    busy(true, t('saving'));
+    try {
+      var r = await api('POST', '/api/oze-kensa/handover', { by: 'button', factory: FACTORY, machines: UNIT, sessionId: S.sessionId, record: rec }, 60000);
+      busy(false);
+      if (r.status === 201 || r.status === 200) {
+        if (rc.src === 'live' || rc.src === 'final') addRunOffset(S.runId, rc.qty);
+        clearRun(true); S.sessionId = ''; save();
+        showClosed({ status: 'handedOver', handover: r.body.handover });
+        return;
+      }
+      if (r.body && r.body.closed) { clearRun(true); S.sessionId = ''; save(); return startSession(false); }
+      toast(t('hoFail', (r.body && r.body.error) || r.status), 6000);
+    } catch (e) { busy(false); toast(t('hoFail', e.message || e), 6000); }
+  }
   async function submit() {
     if (!S.背番号) return toast(t('noProduct'));
     var rc = receivedInfo(), ng = ngTotal();
@@ -865,23 +918,7 @@
     if (!ok) return;
 
     if (!S.submitUid) { S.submitUid = uid('kso'); save(); }
-    var start = S.timeStart || end;
-    var mins = (function () {
-      var a = start.split(':'), b = end.split(':'); var d = (+b[0] * 60 + +b[1]) - (+a[0] * 60 + +a[1]); return d < 0 ? d + 1440 : d;
-    })();
-    var good = goodQty();
-    var body = {
-      品番: S.品番 || S.背番号, 背番号: S.背番号, モデル: S.モデル, 工場: FACTORY, Worker_Name: S.workers.join(', '),
-      Date: S.date || jstDate(), Time_start: start, Time_end: end, 設備: UNIT, machines: UNIT,
-      Process_Quantity: rc.qty, Total: good, Remaining_Quantity: 0, Defects: defectsPayload(), Total_NG: ng,
-      Cycle_Time: good > 0 ? Math.round((mins * 60 / good) * 100) / 100 : 0,
-      製造ロット: lotNumbers().join(', '), Comment: S.comment || '', Spare: S.keptStock || 0,
-      Kensa_Type: 'inline', Session_ID: S.sessionId, Submit_UID: S.submitUid,
-      Box_IDs: S.boxes.map(function (b) { return b.boxId; }).filter(Boolean),
-      Printed_Boxes: S.boxes.map(function (b) { return { boxId: b.boxId || null, qty: b.qty, partial: !!b.partial, layout: b.layout, at: b.at, reprints: b.reprints || 0 }; }),
-      Source_Run_ID: S.runId || null, Source_Press_ID: (S.finalPress && S.finalPress.id) || null
-    };
-    if (S.photo) body.images = [{ base64: S.photo, label: '初物チェック', sebanggo: S.背番号, date: body.Date, worker: body.Worker_Name, factory: FACTORY, machine: UNIT }];
+    var body = recordBody(rc, end);
     busy(true, t('saving'));
     try {
       var r = await api('POST', '/api/oze-kensa/submit', body, 60000);
@@ -913,6 +950,7 @@
     $('wStart').onclick = confirmWorkers;
     $('btnSubmit').onclick = submit;
     $('btnPrint').onclick = function () { printBox(); };
+    $('btnHandover').onclick = handover;
     $('btnReset').onclick = reset;
     $('btnWorker').onclick = function () { if (ngTotal() > 0 || S.boxes.length) return toast(t('changeBlocked'), 4500); showWorkerStep(); };
     $('manualInput').oninput = function () {

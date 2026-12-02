@@ -13,7 +13,16 @@
    3. Inline kensa in session for this machine (SSE 'oze_inline' on /sse/factory/<factory>, + the live reply, + a 30 s poll):
       the 検査 checkbox card and the print buttons are hidden, a note 「ラベルは検査が印刷します」 takes the print
       button's place, and printLabel() refuses (the kensa tablet prints, P5). Back to normal when no kensa session
-      exists any more. (A stopped kensa tablet keeps it hidden: "continue where kensa left off" is phase P6.)
+      exists any more.
+   4. P5: 検査 checkbox ON + 検査者 (no inline kensa) -> the box gets a kensa stage and the label 検査済 / 再検査待ち.
+   5. P6 teleport + DCP kensa (OZE only):
+      - kensa tablet 「切断者に引き継ぐ」, or 「検査の続きから再開」 here when it has stopped (stale) -> server writes kensa's
+        partial record; the 'handover' in the oze_inline view turns 検査 ON here (inspector = toWorker or the operator,
+        start time = now), adds kensa's boxes to this run (not re-boxed, not reprintable here) and its NG (not boxable).
+      - Kensa defects = the 不良管理 kensa list as tiles (counter-1..12 hidden and left at 0, so Total_NG stays the
+        press NG); sent as Oze_Kensa in the press payload -> /submitToDCP writes Defects, Kensa_Type teleport|dcp and
+        Process_Quantity = run good - what inline kensa already recorded for this run (server side).
+      - Pair pages: the 検査 card is shown too (the page hides it on grouped machines).
    ============================================================================ */
 (function () {
   'use strict';
@@ -84,6 +93,8 @@
     var run = readRun(), seb = sebanggo() || (run && run.背番号) || '';
     if (typeof origClear === 'function') origClear.apply(this, arguments);
     try { if (seb) localStorage.setItem(SUPPRESS_KEY(), seb); } catch (e) { }
+    try { localStorage.removeItem(DK_KEY()); } catch (e) { }
+    renderDefects();
     lastSent = ''; sendLive(null);
   };
   // Run_ID (+ the inline kensa seen in this run) in every press record
@@ -93,6 +104,10 @@
     var run = readRun();
     if (run && run.runId && !out.Run_ID) out.Run_ID = run.runId;
     if (run && run.runId && run.inlineKensa) out.Inline_Kensa = run.inlineKensa;
+    if (run && run.runId && kensaOn() && K.dyn) {
+      var st = dkState();
+      out.Oze_Kensa = { runId: run.runId, defects: dkPayload(), handover: st.handover || null };
+    }
     return out;
   };
 
@@ -193,7 +208,7 @@
     if (on !== K.active) {
       K.active = on;
       document.body.classList.toggle('oze-inline-kensa', on);
-      if (!on && K._wasActive) toast(tr('検査タブレットが終了しました。ラベル印刷はこのタブレットに戻りました。', 'The kensa tablet ended. Label printing is back on this tablet.'));
+      if (!on && K._wasActive && Date.now() - (K._handoverAt || 0) > 10000) toast(tr('検査タブレットが終了しました。ラベル印刷はこのタブレットに戻りました。', 'The kensa tablet ended. Label printing is back on this tablet.'));
       if (on) K._wasActive = true;
     }
     renderNote();
@@ -201,7 +216,9 @@
   function applyView(v) {
     if (!v || v.type !== 'oze_inline' || v.unit !== UNIT) return;
     K.view = v;
+    if (v.handover && !v.kensa) applyHandover(v.handover);
     setActive(!!v.kensa);                    // open session (fresh or stale) = kensa owns printing
+    renderResume();
   }
   // printLabel() is a global function of the backend: refuse while kensa owns printing
   function guardPrint() {
@@ -234,8 +251,12 @@
     var w = inspectors(); if (!w.length) return null;
     var run = body.runId || 'norun';
     var q = int(body.qtyLabel);
+    var st = dkState(), since = [], prev = st.ngAtLastBox || {};
+    dkPayload().forEach(function (d) { var c = d.count - int(prev[d.id]); if (c > 0) since.push({ id: d.id, jp: d.jp, en: d.en, count: c }); });
+    var ngBox = since.reduce(function (n, d) { return n + d.count; }, 0);
+    st.ngAtLastBox = {}; dkPayload().forEach(function (d) { st.ngAtLastBox[d.id] = d.count; }); dkSave(st);
     return { stageUid: 'kst-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), process: 'kensa', kind: 'dcp',
-      workers: w, sessionId: ('dcp-' + run).slice(0, 64), machine: UNIT, qtyIn: q, ngTotal: 0, defects: [], qtyOut: q };
+      workers: w, sessionId: ('dcp-' + run).slice(0, 64), machine: UNIT, qtyIn: q + ngBox, ngTotal: ngBox, defects: since, qtyOut: q };
   }
   function wrapPrintPath() {
     if (typeof window.postOzeBox === 'function' && !window.postOzeBox.__ozeKensa) {
@@ -280,6 +301,182 @@
       try { sendBrotherPrint = sp; } catch (e) { }
     }
   }
+  /* ====================================================================== */
+  /* 5. P6: DCP kensa defects, teleport, dead tablet, pair pages             */
+  /* ====================================================================== */
+  // state per run: { runId, counts:{id:n}, handover, appliedAt, ngAtLastBox }
+  var DK_KEY = function () { return prefix() + 'ozeKensaDcp'; };
+  function dkState() {
+    var run = readRun(), st = null;
+    try { st = JSON.parse(localStorage.getItem(DK_KEY()) || 'null'); } catch (e) { }
+    var rid = run && run.runId || '';
+    if (!st || st.runId !== rid) st = { runId: rid, counts: {}, handover: null, appliedAt: 0, ngAtLastBox: {} };
+    return st;
+  }
+  function dkSave(st) { try { localStorage.setItem(DK_KEY(), JSON.stringify(st)); } catch (e) { } }
+  var dkList = [], dkListFor = '', dkLoading = false;
+  function dkPayload() {
+    var c = dkState().counts || {};
+    return dkList.filter(function (d) { return int(c[d.id]) > 0; }).map(function (d) { return { id: d.id, jp: d.jp, en: d.en, count: int(c[d.id]) }; });
+  }
+  function dkTotal() { return dkPayload().reduce(function (n, d) { return n + d.count; }, 0); }
+  function loadDefects() {
+    var seb = sebanggo(), model = (($('model') || {}).value || '').trim();
+    var key = model ? 'model=' + encodeURIComponent(model) : (seb ? '背番号=' + encodeURIComponent(seb) : '');
+    if (!key || key === dkListFor || dkLoading || !fetchNative) return;
+    dkLoading = true;
+    fetchNative(server() + '/resolvedDefectList?process=kensaDB&' + key, { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) {
+        var items = j && Array.isArray(j.items) ? j.items.filter(function (d) { return d && d.id; }) : null;
+        if (items && items.length) { dkList = items; dkListFor = key; K.dyn = true; renderDefects(); }
+      })
+      .catch(function () { })
+      .then(function () { dkLoading = false; });
+  }
+  function counterBlock() { var g = document.querySelector('#kensaCard .kensa-counter-grid'); return g ? g.parentNode : null; }
+  function renderDefects() {
+    var old = counterBlock();
+    if (!old || !K.dyn) return;
+    old.style.display = 'none';
+    var box = $('ozeKensaDefects');
+    if (!box) {
+      box = document.createElement('div'); box.id = 'ozeKensaDefects';
+      old.parentNode.insertBefore(box, old);
+      box.addEventListener('click', function (ev) {
+        var tile = ev.target.closest('[data-dk]'); if (!tile) return;
+        if (!kensaOn()) return toast(tr('「検査」にチェックしてください', 'Tick 検査 first'));
+        var st = dkState(), id = tile.getAttribute('data-dk'), minus = !!ev.target.closest('.dk-minus');
+        st.counts[id] = Math.max(0, int(st.counts[id]) + (minus ? -1 : 1));
+        dkSave(st); renderDefects();
+      });
+    }
+    var c = dkState().counts || {}, h = dkState().handover;
+    box.innerHTML = '<div class="dk-head"><span>' + esc(tr('検査不良', 'Kensa defects')) + '</span><b>' + dkTotal() + '</b></div>' +
+      (h ? '<div class="dk-ho">🤝 ' + esc(tr('インライン検査から引き継ぎ', 'Taken over from inline kensa')) + ' · ' +
+        esc(tr('検査済み', 'already inspected')) + ' ' + int(h.qtyTaken) + ' · ' + esc(tr('不良', 'NG')) + ' ' + int(h.ngTaken) + '</div>' : '') +
+      '<div class="dk-grid">' + dkList.map(function (d) {
+        var n = int(c[d.id]);
+        return '<div class="dk-tile' + (n ? ' on' : '') + '" data-dk="' + esc(d.id) + '"><button type="button" class="dk-minus" aria-label="minus">−</button>' +
+          '<div class="dk-n">' + n + '</div><div class="dk-name">' + esc(isJa() ? d.jp : (d.en || d.jp)) + '</div></div>';
+      }).join('') + '</div>';
+  }
+  // good pieces still to box = cutter good - kensa NG (here + taken over); used by the box dialog and the submit check
+  function wrapGood() {
+    if (typeof window.ozeGoodNow !== 'function' || window.ozeGoodNow.__ozeKensa) return;
+    var orig = window.ozeGoodNow;
+    var g = function () {
+      var n = orig.apply(this, arguments), st = dkState();
+      var ng = (kensaOn() && K.dyn ? dkTotal() : 0) + (st.handover ? int(st.handover.ngTaken) : 0);
+      return Math.max(0, n - ng);
+    };
+    g.__ozeKensa = true;
+    window.ozeGoodNow = g;
+    try { ozeGoodNow = g; } catch (e) { }
+  }
+  function hhmm() { var d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
+  // the server's handover for this unit -> 検査 ON here, kensa's boxes join this run
+  function applyHandover(h) {
+    var run = ensureRun();
+    if (!h || !h.at || !run) return;
+    if (h.runId && h.runId !== run.runId) return;
+    var st = dkState();
+    if (st.appliedAt === h.at) return;
+    st.handover = h; st.appliedAt = h.at; dkSave(st);
+    try {
+      var r = readRun() || run;
+      r.prints = r.prints || []; r.boxIds = r.boxIds || [];
+      (h.boxes || []).forEach(function (b) {
+        if (!b.boxId || r.boxIds.indexOf(b.boxId) >= 0) return;
+        r.boxIds.push(b.boxId);
+        r.prints.push({ boxId: b.boxId, qty: int(b.qty), full: null, partial: false, sparePieces: 0, at: new Date(h.at).toISOString(), query: null, byKensa: true });
+      });
+      r.lastQuery = null;                                // the last print is kensa's: not reprintable from here
+      r.goodAtLastPrint = r.prints.reduce(function (n, p) { return n + Math.max(0, int(p.qty) - int(p.sparePieces)); }, 0);
+      localStorage.setItem(RUN_KEY(), JSON.stringify(r));
+    } catch (e) { console.warn('[DCP OZE kensa] handover boxes not added', e); }
+    var cb = $('enable-inputs'), name = $('Kensa Name'), ks = $('KStart Time');
+    if (name && h.toWorker) name.value = h.toWorker;
+    if (ks && (!ks.value || !cb || !cb.checked)) ks.value = hhmm();
+    [$('kensaCard'), $('kensaTabBtn')].forEach(function (el) { if (el) el.classList.remove('oze-k-hide'); });
+    if (cb && !cb.checked) {
+      cb.checked = true;
+      try { if (typeof window.toggleInputs === 'function') window.toggleInputs(); } catch (e) { console.warn(e); }
+    }
+    fixPair(); renderDefects(); loadDefects();
+    K._handoverAt = Date.now();
+    toast(tr('検査を引き継ぎました。残りはこのタブレットで検査してください。', 'Kensa handed over: inspect the rest on this tablet.'));
+  }
+  // 「検査の続きから再開」: the kensa tablet stopped (stale) -> the server closes it from its last snapshot
+  function ensureResume() {
+    var b = $('ozeKensaResume');
+    if (b) return b;
+    b = document.createElement('button');
+    b.id = 'ozeKensaResume'; b.type = 'button';
+    b.addEventListener('click', resumeDead);
+    document.body.appendChild(b);
+    return b;
+  }
+  function renderResume() {
+    var b = ensureResume(), k = K.view && K.view.kensa;
+    var on = !!(k && k.stale);
+    b.style.display = on ? '' : 'none';
+    if (on) b.innerHTML = '▶ ' + esc(tr('検査の続きから再開', 'Continue where kensa left off')) +
+      '<small>' + esc(tr('検査タブレットが止まっています', 'The kensa tablet has stopped')) + ((k.workers || []).length ? ' · ' + esc(k.workers.join(', ')) : '') + '</small>';
+  }
+  async function resumeDead() {
+    var k = K.view && K.view.kensa; if (!k) return;
+    var s = k.snapshot || {};
+    var html = esc(tr('検査タブレットの最後の記録で検査を締めて、残りをこのタブレットで検査します。', 'Kensa is closed with the kensa tablet\'s last saved state; inspect the rest on this tablet.')) +
+      '<br><br>' + esc(tr('検査者', 'Inspector')) + ': <b>' + esc((k.workers || []).join(', ')) + '</b><br>' +
+      esc(tr('受入', 'Received')) + ' <b>' + int(s.received) + '</b> · ' + esc(tr('不良', 'NG')) + ' <b>' + int(s.ngTotal) + '</b>';
+    var go = typeof window.ozeDialog === 'function'
+      ? await window.ozeDialog(tr('検査の続きから再開しますか？', 'Continue where kensa left off?'), html,
+        [{ label: tr('再開する', 'Continue'), value: 'go', kind: 'primary' }, { label: tr('キャンセル', 'Cancel'), value: 'no', kind: 'plain' }])
+      : 'go';
+    if (go !== 'go') return;
+    try {
+      var res = await fetchNative(server() + '/api/oze-kensa/handover', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ by: 'deadTablet', factory: FACTORY, machines: UNIT, toWorker: (($('Machine Operator') || {}).value || '').trim() }) });
+      var j = await res.json().catch(function () { return {}; });
+      if (res.ok && j.handover) { applyView(Object.assign({}, K.view, { kensa: null, handover: j.handover })); poll(); return; }
+      if (res.status === 409 && j.ageMs != null) return toast(tr('検査タブレットはまだ動いています', 'The kensa tablet is still running'));
+      toast(tr('再開できませんでした: ', 'Could not continue: ') + (j.error || res.status));
+      poll();
+    } catch (e) { toast(tr('再開できませんでした (通信エラー)', 'Could not continue (network error)')); }
+  }
+  // pair pages: the page hides the 検査 card on grouped machines; OZE shows it (same placement as a single machine)
+  function fixPair() {
+    var grouped = false;
+    try { grouped = typeof isGroupedMachinePage !== 'undefined' && !!isGroupedMachinePage; } catch (e) { }
+    if (!grouped) return;
+    var card = $('kensaCard'), tab = $('kensaTabBtn'), panel = $('panel-kensa'), prod = $('panel-2'), home = $('kensaCardHome'), cb = $('enable-inputs'), f = $('kensa-fields-container');
+    if (!card || !tab || !panel || !prod) return;
+    if (card.style.display === 'none') card.style.display = '';
+    var on = !!(cb && cb.checked);
+    if (f) f.style.display = on ? 'flex' : 'none';
+    if (on) { if (card.parentElement !== panel) panel.insertBefore(card, panel.firstChild); tab.style.display = ''; }
+    else { if (home && card.parentElement !== prod) prod.insertBefore(card, home); tab.style.display = 'none'; }
+  }
+  function p6Css() {
+    var st = document.createElement('style');
+    st.textContent =
+      '#ozeKensaResume { position:fixed; left:50%; bottom:18px; transform:translateX(-50%); z-index:9000; border:0; border-radius:16px;' +
+      ' background:#e0900e; color:#fff; font-weight:900; font-size:1.15rem; padding:14px 26px; box-shadow:0 8px 24px rgba(0,0,0,.25); text-align:center; }' +
+      '#ozeKensaResume small { display:block; font-weight:700; font-size:.78rem; opacity:.9; }' +
+      '#ozeKensaDefects { margin-top:10px; }' +
+      '#ozeKensaDefects .dk-head { display:flex; justify-content:space-between; font-weight:800; margin-bottom:8px; }' +
+      '#ozeKensaDefects .dk-head b { color:#d33; font-size:1.2rem; }' +
+      '#ozeKensaDefects .dk-ho { background:#E7F5EF; color:#136b49; border-radius:10px; padding:8px 10px; font-weight:800; font-size:.85rem; margin-bottom:8px; }' +
+      '#ozeKensaDefects .dk-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(120px,1fr)); gap:8px; }' +
+      '#ozeKensaDefects .dk-tile { position:relative; border:1.5px solid #e3d3b5; background:#fff; border-radius:12px; padding:12px 8px 10px; text-align:center; cursor:pointer; user-select:none; }' +
+      '#ozeKensaDefects .dk-tile.on { border-color:#d33; background:#fff3f3; }' +
+      '#ozeKensaDefects .dk-n { font-size:1.6rem; font-weight:900; }' +
+      '#ozeKensaDefects .dk-name { font-size:.85rem; font-weight:700; }' +
+      '#ozeKensaDefects .dk-minus { position:absolute; top:4px; left:4px; width:28px; height:28px; border-radius:8px; border:1px solid #ccc; background:#f6f6f6; font-weight:900; }';
+    document.head.appendChild(st);
+  }
+
   function startSse() {
     try {
       var src = new EventSource(server() + '/sse/factory/' + encodeURIComponent(FACTORY));
@@ -296,12 +493,16 @@
   }
 
   function init() {
-    injectCss(); guardPrint(); wrapPrintPath();
+    injectCss(); p6Css(); guardPrint(); wrapPrintPath(); wrapGood();
     poll(); startSse();
     setInterval(tick, 2000);
+    setInterval(function () { if (!K.active) fixPair(); loadDefects(); }, 2000);
+    var cb = $('enable-inputs');
+    if (cb) cb.addEventListener('change', function () { setTimeout(function () { fixPair(); renderDefects(); }, 0); });
+    setTimeout(function () { fixPair(); loadDefects(); }, 800);
     setInterval(poll, 30000);
     setTimeout(tick, 1500);
   }
-  K.tick = tick; K.applyView = applyView; K.ensureRun = ensureRun;
+  K.tick = tick; K.applyView = applyView; K.ensureRun = ensureRun; K.dkState = dkState; K.renderDefects = renderDefects; K.fixPair = fixPair;
   if (document.readyState === 'complete') init(); else window.addEventListener('load', init);
 })();
