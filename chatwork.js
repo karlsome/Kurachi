@@ -31,7 +31,7 @@
  *   POST   /rooms/:roomId/messages      { body }
  *   PUT    /rooms/:roomId/read          { messageId }
  *   GET    /rooms/:roomId/files/:fileId { filename, filesize, download_url } (URL valid 30 s)
- *   GET    /rooms/:roomId/files/:fileId/content  image/PDF bytes for in-panel preview (≤ 20 MB, cached 30 min)
+ *   GET    /rooms/:roomId/files/:fileId/content  image/PDF/video bytes for in-panel preview (≤ 20 MB, videos ≤ 100 MB; cached 30 min if ≤ 20 MB)
  *   POST   /rooms/:roomId/files         multipart: file (≤ 5 MB), filename, message (optional)
  */
 
@@ -509,16 +509,16 @@ function registerChatworkRoutes(app, client) {
       const f = await cw(req.chatworkUser, "GET", `/rooms/${roomId}/files/${fileId}?create_download_url=1`);
       const name = String(f?.filename || "");
       const type = inlineFileType(name);
-      if (!type) return res.status(415).json({ error: "Not an image or PDF", code: "not_previewable" });
-      if (Number(f?.filesize) > MAX_PREVIEW_BYTES) return res.status(413).json({ error: "File too large to preview", code: "too_large" });
+      if (!type) return res.status(415).json({ error: "Not an image, video or PDF", code: "not_previewable" });
+      if (Number(f?.filesize) > maxBytesFor(type)) return res.status(413).json({ error: "File too large to preview", code: "too_large" });
       const url = String(f?.download_url || "");
       if (!downloadUrlOk(url)) return res.status(502).json({ error: "Chatwork did not return a download link" });
       const r = await fetch(url, { redirect: "follow" });
       if (!r.ok) return res.status(502).json({ error: `Chatwork download failed (${r.status})` });
       const buf = Buffer.from(await r.arrayBuffer());
-      if (buf.length > MAX_PREVIEW_BYTES) return res.status(413).json({ error: "File too large to preview", code: "too_large" });
+      if (buf.length > maxBytesFor(type)) return res.status(413).json({ error: "File too large to preview", code: "too_large" });
       hit = { buf, type, name, at: Date.now() };
-      putFile(key, hit);
+      if (buf.length <= MAX_PREVIEW_BYTES) putFile(key, hit);
     }
     res.set({
       "Content-Type": hit.type,
@@ -532,12 +532,18 @@ function registerChatworkRoutes(app, client) {
 }
 
 // Only types a browser shows safely inline (no SVG/HTML: they could run script).
-const INLINE_TYPES = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", pdf: "application/pdf" };
+// iPhone .mov is an MP4-family container; labelling it video/mp4 lets Chrome play it (video/quicktime is refused).
+const INLINE_TYPES = {
+  jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", pdf: "application/pdf",
+  mp4: "video/mp4", m4v: "video/mp4", mov: "video/mp4", webm: "video/webm",
+};
 function inlineFileType(name) {
   const ext = /\.([a-z0-9]+)$/i.exec(String(name || ""))?.[1]?.toLowerCase();
   return (ext && INLINE_TYPES[ext]) || "";
 }
 const MAX_PREVIEW_BYTES = 20 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 100 * 1024 * 1024; // videos are streamed through but only cached when ≤ MAX_PREVIEW_BYTES
+const maxBytesFor = (type) => (type.startsWith("video/") ? MAX_VIDEO_BYTES : MAX_PREVIEW_BYTES);
 const FILE_CACHE_MAX_BYTES = 80 * 1024 * 1024;
 const FILE_CACHE_TTL_MS = 30 * 60 * 1000;
 function downloadUrlOk(url) {
