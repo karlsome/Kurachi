@@ -31,6 +31,7 @@
  *   POST   /rooms/:roomId/messages      { body }
  *   PUT    /rooms/:roomId/read          { messageId }
  *   GET    /rooms/:roomId/files/:fileId { filename, filesize, download_url } (URL valid 30 s)
+ *   GET    /rooms/:roomId/files/:fileId/content  image/PDF bytes for in-panel preview (≤ 20 MB, cached 30 min)
  *   POST   /rooms/:roomId/files         multipart: file (≤ 5 MB), filename, message (optional)
  */
 
@@ -483,6 +484,71 @@ function registerChatworkRoutes(app, client) {
     const f = await cw(req.chatworkUser, "GET", `/rooms/${roomId}/files/${fileId}?create_download_url=1`);
     res.json({ filename: f?.filename || "", filesize: f?.filesize || 0, download_url: f?.download_url || "" });
   }));
+
+  // File bytes for in-panel thumbnails/preview (images and PDFs only). The browser cannot fetch Chatwork's
+  // 30-second download URL itself with our auth, so Kurachi fetches it and keeps a small per-user memory cache.
+  const fileCache = new Map(); // `${username}|${roomId}|${fileId}` → { buf, type, name, at }
+  let fileCacheBytes = 0;
+  const putFile = (key, entry) => {
+    if (fileCache.has(key)) fileCacheBytes -= fileCache.get(key).buf.length;
+    fileCache.set(key, entry);
+    fileCacheBytes += entry.buf.length;
+    for (const [k, v] of fileCache) {
+      if (fileCacheBytes <= FILE_CACHE_MAX_BYTES && Date.now() - v.at < FILE_CACHE_TTL_MS) break;
+      fileCache.delete(k);
+      fileCacheBytes -= v.buf.length;
+    }
+  };
+  app.get("/api/chatwork/rooms/:roomId/files/:fileId/content", requireAdmin, route(async (req, res) => {
+    const { roomId, fileId } = req.params;
+    if (!roomIdOk(roomId) || !/^\d{1,20}$/.test(fileId)) return res.status(400).json({ error: "bad request" });
+    const key = `${req.chatworkUser}|${roomId}|${fileId}`;
+    let hit = fileCache.get(key);
+    if (hit && Date.now() - hit.at > FILE_CACHE_TTL_MS) hit = null;
+    if (!hit) {
+      const f = await cw(req.chatworkUser, "GET", `/rooms/${roomId}/files/${fileId}?create_download_url=1`);
+      const name = String(f?.filename || "");
+      const type = inlineFileType(name);
+      if (!type) return res.status(415).json({ error: "Not an image or PDF", code: "not_previewable" });
+      if (Number(f?.filesize) > MAX_PREVIEW_BYTES) return res.status(413).json({ error: "File too large to preview", code: "too_large" });
+      const url = String(f?.download_url || "");
+      if (!downloadUrlOk(url)) return res.status(502).json({ error: "Chatwork did not return a download link" });
+      const r = await fetch(url, { redirect: "follow" });
+      if (!r.ok) return res.status(502).json({ error: `Chatwork download failed (${r.status})` });
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (buf.length > MAX_PREVIEW_BYTES) return res.status(413).json({ error: "File too large to preview", code: "too_large" });
+      hit = { buf, type, name, at: Date.now() };
+      putFile(key, hit);
+    }
+    res.set({
+      "Content-Type": hit.type,
+      "Content-Length": String(hit.buf.length),
+      "Cache-Control": "private, max-age=1800",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(hit.name || "file")}`,
+    });
+    res.send(hit.buf);
+  }));
+}
+
+// Only types a browser shows safely inline (no SVG/HTML: they could run script).
+const INLINE_TYPES = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", pdf: "application/pdf" };
+function inlineFileType(name) {
+  const ext = /\.([a-z0-9]+)$/i.exec(String(name || ""))?.[1]?.toLowerCase();
+  return (ext && INLINE_TYPES[ext]) || "";
+}
+const MAX_PREVIEW_BYTES = 20 * 1024 * 1024;
+const FILE_CACHE_MAX_BYTES = 80 * 1024 * 1024;
+const FILE_CACHE_TTL_MS = 30 * 60 * 1000;
+function downloadUrlOk(url) {
+  try {
+    const u = new URL(url);
+    if (u.protocol === "https:") return true;
+    // Local tests point CHATWORK_API_BASE at a fake server on http://localhost.
+    return Boolean(process.env.CHATWORK_API_BASE) && ["localhost", "127.0.0.1"].includes(u.hostname);
+  } catch {
+    return false;
+  }
 }
 
 module.exports = { registerChatworkRoutes, issueAdminToken, _test: { encrypt, decrypt, missingConfig, SCOPES } };
