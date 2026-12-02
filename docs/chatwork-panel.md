@@ -31,7 +31,7 @@ Done by someone who can manage Chatwork for the company (Business plan admin, if
    `https://kurachi.onrender.com/api/chatwork/oauth/callback`. Must be https.
 5. Scopes (tick exactly these):
    `users.profile.me:read`, `users.status.me:read`, `rooms.info:read`, `rooms.members:read`,
-   `rooms.messages:read`, `rooms.messages:write`, `rooms.files:read`, `offline_access`.
+   `rooms.messages:read`, `rooms.messages:write`, `rooms.files:read`, `rooms.files:write`, `offline_access`.
 6. Copy the client ID and client secret.
 
 If the company's Chatwork admin has turned off API/OAuth use for members, they must allow it, or the consent
@@ -59,7 +59,9 @@ Kurachi first, then freyaAdmin2. Then each admin signs out and in once, opens th
 - No live push: the panel checks for new messages every 6 s in the open chat, the room list every 20 s, and the
   unread count every 20 s (panel open) or 60 s (closed). Kurachi caches briefly so several tabs share calls.
   Chatwork allows 300 calls / 5 min per user.
-- Not available through the API: calls, editing/deleting messages, reactions, sending files (only downloading).
+- Files: upload up to 5 MB each (Chatwork's limit), one request per file; download links last 30 s.
+- Not available through the API: calls, editing/deleting messages, reactions (adding or seeing them). The panel
+  offers one-click quick replies (sent as a reply) and an "Open in Chatwork" link on every message instead.
 
 ## Local testing
 

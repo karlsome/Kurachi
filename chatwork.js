@@ -31,10 +31,12 @@
  *   POST   /rooms/:roomId/messages      { body }
  *   PUT    /rooms/:roomId/read          { messageId }
  *   GET    /rooms/:roomId/files/:fileId { filename, filesize, download_url } (URL valid 30 s)
+ *   POST   /rooms/:roomId/files         multipart: file (≤ 5 MB), filename, message (optional)
  */
 
 const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
+const multer = require("multer");
 
 const DEFAULT_JWT_SECRET = "your-secret-key-change-in-production";
 const TOKEN_AUDIENCE = "freyaAdmin2";
@@ -49,11 +51,13 @@ const SCOPES = [
   "rooms.messages:read",
   "rooms.messages:write",
   "rooms.files:read",
+  "rooms.files:write",
   "offline_access",
 ];
 const STATE_TTL_MS = 10 * 60 * 1000;
 const CACHE_TTL = { status: 10_000, rooms: 15_000, messages: 4_000, members: 10 * 60_000 };
 const USER_CHECK_TTL_MS = 5 * 60 * 1000;
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // Chatwork's limit
 
 function cfg() {
   return {
@@ -272,9 +276,9 @@ function registerChatworkRoutes(app, client) {
         method,
         headers: {
           Authorization: `Bearer ${token}`,
-          ...(form ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
+          ...(form && !(form instanceof FormData) ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
         },
-        body: form ? new URLSearchParams(form).toString() : undefined,
+        body: !form ? undefined : form instanceof FormData ? form : new URLSearchParams(form).toString(),
       });
       if (res.status === 401 && attempt === 0) continue;
       if (res.status === 204) return null;
@@ -442,6 +446,36 @@ function registerChatworkRoutes(app, client) {
       throw e;
     }
   }));
+
+  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_UPLOAD_BYTES, files: 1 } }).single("file");
+  app.post("/api/chatwork/rooms/:roomId/files", requireAdmin, (req, res) => {
+    upload(req, res, async (err) => {
+      try {
+        if (err) {
+          const tooBig = err.code === "LIMIT_FILE_SIZE";
+          return res.status(tooBig ? 413 : 400).json({ error: tooBig ? "File is larger than 5 MB" : err.message, code: tooBig ? "too_large" : undefined });
+        }
+        const { roomId } = req.params;
+        if (!roomIdOk(roomId)) return res.status(400).json({ error: "bad room" });
+        if (!req.file) return res.status(400).json({ error: "No file" });
+        // multer reads the multipart filename as latin1; the client also sends it as a plain UTF-8 field.
+        const name = String(req.body?.filename || Buffer.from(req.file.originalname || "file", "latin1").toString("utf8"))
+          .replace(/[\\/\r\n]/g, "_")
+          .slice(0, 200) || "file";
+        const message = String(req.body?.message || "");
+        if (message.length > 65535) return res.status(400).json({ error: "Message is too long" });
+        const form = new FormData();
+        form.append("file", new Blob([req.file.buffer], { type: req.file.mimetype || "application/octet-stream" }), name);
+        if (message.trim()) form.append("message", message);
+        const r = await cw(req.chatworkUser, "POST", `/rooms/${roomId}/files`, form);
+        clearCache(req.chatworkUser, `messages:${roomId}`);
+        clearCache(req.chatworkUser, "rooms");
+        res.json({ fileId: r?.file_id || null });
+      } catch (e) {
+        sendError(res, e);
+      }
+    });
+  });
 
   app.get("/api/chatwork/rooms/:roomId/files/:fileId", requireAdmin, route(async (req, res) => {
     const { roomId, fileId } = req.params;
