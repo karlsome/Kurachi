@@ -14673,6 +14673,7 @@ function buildDigitalTwinTimelineSegments({
   dayEndMin = 1140,
   extraBreaks = [],
   extraStops = [],
+  currentModeStartMin = null, // when the current break / maintenance / stop call began (JST minutes)
 }) {
   const segments = [];
   const addSegment = (type, sMin, eMin, meta = {}) => {
@@ -14791,6 +14792,20 @@ function buildDigitalTwinTimelineSegments({
       : currentStatus === 'maintenance' ? 'maintenance'
       : currentStatus === 'idle' ? 'idle'
       : 'running';
+    // A break / maintenance / stop call covers only the time since it started, not the whole run:
+    // the run was producing before that (e.g. run 09:00〜, break 12:30〜 → running 09:00-12:30, break 12:30-now).
+    if (actType !== 'running' && actType !== 'idle') {
+      const modeStart = Number.isFinite(currentModeStartMin)
+        ? Math.min(Math.max(currentModeStartMin, cursor), activeRun.endMin)
+        : activeRun.endMin; // start unknown: keep the run as running; the break / stop overlays below still paint it
+      addSegment('running', cursor, modeStart, {
+        sebanggo: activeRun.sebanggo,
+        hinban: activeRun.hinban,
+        worker: activeRun.worker,
+        label: activeRun.sebanggo || '稼働中',
+      });
+      cursor = modeStart;
+    }
     addSegment(actType, cursor, activeRun.endMin, {
       sebanggo: activeRun.sebanggo,
       hinban: activeRun.hinban,
@@ -15338,6 +15353,15 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
         runs: completedRuns,
         activeRun,
         currentStatus: status,
+        currentModeStartMin: (() => {
+          const ms = status === 'break' ? m.breakAt
+            : status === 'maintenance' ? m.maintenanceAt
+            : status === 'stopCall' ? m.stopCallAt
+            : null;
+          if (!ms) return null;
+          const d = new Date(ms + DIGITAL_TWIN_JST_OFFSET_MS);
+          return d.getUTCHours() * 60 + d.getUTCMinutes();
+        })(),
         dayStartMin: 480,
         dayEndMin: 1140,
         extraBreaks: (m.breakIntervals || []).map((b) => {
