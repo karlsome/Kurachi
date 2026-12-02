@@ -31,7 +31,7 @@
  *   POST   /rooms/:roomId/messages      { body }
  *   PUT    /rooms/:roomId/read          { messageId }
  *   GET    /rooms/:roomId/files/:fileId { filename, filesize, download_url } (URL valid 30 s)
- *   GET    /rooms/:roomId/files/:fileId/content  image/PDF/video bytes for in-panel preview (≤ 20 MB, videos ≤ 100 MB; cached 30 min if ≤ 20 MB)
+ *   GET    /rooms/:roomId/files/:fileId/content  image/PDF/video/PCE/DXF bytes for in-panel preview (≤ 20 MB, videos ≤ 100 MB; cached 30 min if ≤ 20 MB)
  *   POST   /rooms/:roomId/files         multipart: file (≤ 5 MB), filename, message (optional)
  */
 
@@ -509,7 +509,7 @@ function registerChatworkRoutes(app, client) {
       const f = await cw(req.chatworkUser, "GET", `/rooms/${roomId}/files/${fileId}?create_download_url=1`);
       const name = String(f?.filename || "");
       const type = inlineFileType(name);
-      if (!type) return res.status(415).json({ error: "Not an image, video or PDF", code: "not_previewable" });
+      if (!type) return res.status(415).json({ error: "Not a previewable file", code: "not_previewable" });
       if (Number(f?.filesize) > maxBytesFor(type)) return res.status(413).json({ error: "File too large to preview", code: "too_large" });
       const url = String(f?.download_url || "");
       if (!downloadUrlOk(url)) return res.status(502).json({ error: "Chatwork did not return a download link" });
@@ -536,6 +536,8 @@ function registerChatworkRoutes(app, client) {
 const INLINE_TYPES = {
   jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", pdf: "application/pdf",
   mp4: "video/mp4", m4v: "video/mp4", mov: "video/mp4", webm: "video/webm",
+  // CAD files the panel draws itself (Xiao PCE, DXF): sent as plain bytes, never rendered by the browser.
+  pce: "application/octet-stream", dxf: "application/octet-stream",
 };
 function inlineFileType(name) {
   const ext = /\.([a-z0-9]+)$/i.exec(String(name || ""))?.[1]?.toLowerCase();
