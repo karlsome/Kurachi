@@ -68,12 +68,17 @@ labelVersion: n   (each reprint in a new layout bumps it; older label versions =
 Legacy fields as written today (品番, 背番号, 工場=小瀬, Total, Worker_Name, Process_Quantity, Remaining_Quantity, Date, Time_start/end, 設備, Total_NG, Cycle_Time, 製造ロット, Comment, Spare) **plus**:
 `Kensa_Type` (inline|solo|sai|teleport), `Defects[]`, `Box_IDs[]`, `Source_Run_ID`, `Source_Press_ID`, `Parent_Kensa_ID` (sai → first kensa), `Needs_SaiKensa`, `Kensa_Handover` ({by:'button'|'deadTablet', at, toWorker}), `Missed_By` (sai NG credited to the first inspector), `初物チェック画像` (optional), `Submit_UID` (retry-safe).
 
-### 3.4 Live inline link (memory, not Mongo)
-Machine state on the server gets two optional blocks, shown in `machineStateView` only when present (other factories are unaffected):
-- `live` from the cutter tablet: `{runId, 背番号, pieces, cutterNG, good, lots, source:'listener'|'manual', at}`
-- `inlineKensa` from the kensa tablet: `{sessionId, worker, needsSai, startedAt, lastSeen, good, ngTotal, boxes:[…]}`
-
-Both are pushed over the existing `/sse/factory/小瀬` stream. A kensa session counts as **in session** while `lastSeen` is less than ~90 s old. A copy of the kensa snapshot is also saved to Mongo (`ozeKensaSessionDB`) on each change so a dead-tablet teleport can still be rebuilt after a server restart.
+### 3.4 Live inline link (memory + `ozeKensaSessionDB`)
+Changed in P1: `/api/machine-assert` and `machine_state` are **not** used (SCNA kensa and every DCP tablet share them).
+The inline link has its own memory store per unit and its own SSE message on `/sse/factory/<factory>`:
+`{type:'oze_inline', factory, unit, live, kensa, inlineActive, handover, serverNow}` (TVs ignore unknown types).
+- `unit` = the page's machines, upper-cased, unique, sorted: `OZNC04,OZNC06` / `OZNC02`.
+- `live` (cutter): `{runId, 背番号, 品番, worker, pieces, cutterNG, good, source:'listener'|'manual'|'none', lots:[{machine, lotNumber, pieces}], at}`.
+- `kensa` (open inline session): `{sessionId, workers, needsSai, status, startedAt, lastSeen, ageMs, stale, snapshot}`; `stale` after 90 s without a heartbeat.
+- `inlineActive` = an open, non-stale session → the cutter hides 検査 and print.
+- `handover` = the last teleport of this run `{by, at, toWorker, kensaRecordId, runId}` → DCP reveals 検査; cleared when a new run (`live.runId`) starts or live ends.
+- `ozeKensaSessionDB`: `{sessionId, factory, unit, machines, workers, needsSai, status:'open'|'handingOver'|'handedOver'|'submitted'|'ended', startedAt, lastSeenAt, snapshot, handover, kensaRecordId, takeOvers[]}`. Snapshot written on change, `lastSeenAt` at most every 60 s. After a server restart the open session is reloaded from here.
+- A server sweep (15 s) broadcasts when a session turns stale, so DCP can show 「検査の続きから再開」.
 
 ## 4. Flows
 
@@ -101,20 +106,30 @@ Scan a box in `saiPending` (other boxes are refused with a reason) → shows fir
 - Kensa tab defects switch from `counter-1..12` to the dynamic kensa list (OZE only).
 - Printing: no inline session → as today (pre-kensa layout once that layout exists); 検査 checkbox ON → final or 再検査待ち by the inspector's flag (D7, D11); inline session live → no print from DCP.
 
-## 5. Server (additive, `server.js` new section `// ==== OZE KENSA START/END`)
-- `GET  /api/oze-kensa/workers?factory=` — names + `needsSaiKensa`.
-- `POST /api/oze-kensa/session` — start / heartbeat / end of an inline session (snapshot saved to `ozeKensaSessionDB`, state broadcast on SSE).
-- `POST /api/oze-kensa/handover` — button or dead-tablet teleport; writes the partial kensaDB record, closes the session, broadcasts.
-- `POST /api/oze-kensa/live` — or extend the DCP heartbeat body with `live` (decide in phase 1; the heartbeat is already sent every 30 s, plus on every count/NG change).
-- `GET  /api/oze-boxes/:id` — extend the existing route with `stages`, `kensaStatus` (read only).
-- `POST /api/oze-boxes` — accept `stage` (kensa / saiKensa) and `layout`; existing callers unchanged.
-- `POST /api/oze-boxes/:id/stage` — append a stage to an existing box (solo / sai reprint, same ID, labelVersion+1).
-- `POST /api/oze-kensa/submit` — writes `kensaDB` (legacy + new fields), links `kensaRecordId` into each box stage, `Submit_UID` idempotent. Photos (optional) through the same helper as `/submitToDCP`.
-- `GET  /api/oze-kensa/pending-sai?factory=` — boxes waiting for 再検査 (list on the sai page).
+## 5. Server — API contract (as built in P1, `server.js` `// ==== OZE KENSA START/END` + `POST /api/oze-boxes`)
+Every route refuses factory `SCNA` (400). Errors are `{error, ...}`.
+- `GET /api/oze-kensa/unit?factory=&machines=` → the `oze_inline` view (3.4). Both tablets on load / as a poll fallback.
+- `POST /api/oze-kensa/live` `{factory, machines, live:{…}|null}` (cutter; on every change + every 30 s; `null` = run ended) → unit view (so the cutter learns `inlineActive` from the reply). Broadcasts only when `live` really changed.
+- `POST /api/oze-kensa/session` (kensa tablet), `sessionId` 8-64 `[A-Za-z0-9_-]`:
+  - `start {workers, snapshot?}` → 201 view; same id again (reload) → 200; another fresh session on the unit → 409 `{conflict:'active'}`; a stale one → 409 `{conflict:'stale', session}`, resend with `takeOver:true` → 200 `{adoptedSessionId}` (the tablet continues THAT session id); a closed id → 409 `{closed:true, status}`. `needsSai` from the workers' flag.
+  - `heartbeat {snapshot?}` (~20 s and on change) → view; closed (e.g. taken over) → 409 `{closed:true, status:'handedOver', handover}`.
+  - `end {reason}` → reset without submit; status `ended`.
+  - snapshot: `{runId, 背番号, 品番, モデル, workers[], timeStart, date, received, good, ngTotal, defects[{id,jp,en,count}], boxes[{boxId,qty,partial,layout}], spare, lots[], comment}`.
+- `POST /api/oze-kensa/handover`:
+  - `{by:'button', sessionId, toWorker?, record:{submit fields}}` from the kensa tablet;
+  - `{by:'deadTablet', toWorker?}` from DCP, only when the session is stale (else 409 `{ageMs}`); the record is built from the snapshot.
+  - Writes kensaDB `Kensa_Type:'inline'`, `Kensa_Handover:{by, at, toWorker, lastSeenAt}`, `Submit_UID:'handover-<sessionId>'`; session claimed atomically (`handingOver` → `handedOver`), so button + dead-tablet can never both write. → 201 `{handover, kensaRecordId}`; broadcast with `handover`.
+- `POST /api/oze-kensa/submit` — required `品番 背番号 工場 Worker_Name Date Kensa_Type(inline|solo|sai|dcp) Submit_UID Session_ID`. Legacy fields kept (Total, Process_Quantity, Remaining_Quantity, Time_start/end, 設備, Total_NG, Cycle_Time, 製造ロット, Comment, Spare); no `Counters`. `Total_NG` = sum of `Defects` when given. New: `Defects, Box_IDs, Session_ID, Source_Run_ID, Source_Press_ID, Lot_Details, Kensa_Handover`, server-set `Needs_SaiKensa` (workerDB flag; false for sai). Sai: server adds `Parent_Kensa_IDs[]`, `Parent_Kensa_ID`, `Missed_By:[{worker, kensaRecordId, ng, boxes}]` from the boxes' stages. Optional `images:[{label:'初物チェック', base64}]` (failed upload = skipped). Links the record into the boxes' stages of this session (`stages[].kensaRecordId`, `kensaRecordIds`). Inline: closes the session (`submitted`). → 201 `{insertedId, Needs_SaiKensa}`; same `Submit_UID` → 200 `{existing:true}`.
+- `POST /api/oze-boxes` (existing route, additive): every new box gets `stages:[{process:'press', machines, worker, runId, qty, lots, at}]`, `kensaStatus:'none'`, `labelVersion:1`, `layout:'press'`. Optional `stage` (process `kensa` only) for a box the kensa prints: stage appended, `layout` / `kensaStatus` from the server (`final`/`done`, or `saiPending` when the inspector is flagged). **The tablet prints the `layout` the reply gives.**
+- `POST /api/oze-boxes/:boxId/stage {stage}` — solo / sai reprint, same box ID, `labelVersion+1` (old label superseded), `qtyLabel = qtyOut`. `kensa`: only `kensaStatus none` → `done|saiPending`. `saiKensa`: only `saiPending` → `done` (full, `final`) or `spare` (short, `spare`, `partial:true`); `full` from the tablet, else `qtyOut >= qtyFull`. `spareAdded:[{lotNumber|sourceBoxId, qty}]`; a source box gets `usedAsSpare`. 409 `{kensaStatus}` otherwise; guarded update, so two tablets at once → one 201, one 409. Same `stageUid` → 200 `{existing:true}`. A box from before stages existed gets its press stage first.
+  - stage: `{stageUid, process:'kensa'|'saiKensa', kind:'inline'|'solo'|'dcp' (sai for saiKensa), workers[], sessionId, machine, qtyIn, ngTotal, defects[], qtyOut, full?, spareAdded[]}`; server adds `needsSai`, `layout`, `at`, `qtyBefore`.
+- `GET /api/oze-kensa/pending-sai?factory=` → saiPending boxes, oldest first.
+- `GET /api/oze-kensa/workers?factory=` → `[{name, needsSaiKensa}]` (`/getWorkerNames` left alone).
+- Indexes: `ozeKensaSessionDB.sessionId` unique, `{factory, unit, status}`; `ozeBoxDB {factory, kensaStatus}`; kensaDB `Submit_UID` (same spec as the SCNA route = no-op), `Box_IDs`, `Source_Run_ID`.
 
 ## 6. Phases
-- [ ] **P0 Plan** — this doc (2026-12-02).
-- [ ] **P1 Server** — routes in section 5, `stages[]` on `ozeBoxDB`, `ozeKensaSessionDB`, machine state `live` / `inlineKensa` + SSE; tested on a temporary mongod.
+- [x] **P0 Plan** — this doc (2026-12-02).
+- [x] **P1 Server** — routes in section 5, `stages[]` on `ozeBoxDB`, `ozeKensaSessionDB`, own `oze_inline` SSE; 71 checks on a temporary mongod incl. a restart (2026-12-02).
 - [ ] **P2 Worker flag** — `workerDB.needsSaiKensa`, `/updateWorker` accepts it, freyaAdmin2 user management checkbox.
 - [ ] **P3 Inline kensa page** — new `Kensa interactive OZE.html` + `Kensa interactive OZE.js` (+ OZE i18n file); session, live numbers, dynamic defects, optional 初物, submit.
 - [ ] **P4 Live link from DCP** — cutter sends `live` on every change; DCP hides 検査 checkbox and print while an inline session is live (OZE add-on).
@@ -136,3 +151,4 @@ Scan a box in `saiPending` (other boxes are refused with a reason) → shows fir
 | Date | Phase | Change |
 |---|---|---|
 | 2026-12-02 | 0 | Plan written from Q&A rounds 1–3 |
+| 2026-12-02 | 1 | Server built (section 5). Real server.js on a temporary mongod 7.0, 71 checks pass: SCNA refused on every route; unit normalisation; live save/broadcast/no-dup; session start/conflict/reload/heartbeat/end/takeOver; restart reload of an open session; handover button + dead tablet (record from snapshot, atomic claim, second press refused); inline box create (final / saiPending by flag), legacy press box, stage reprint (idempotent, wrong status 409, parallel sai one wins, short → spare, spare source marked), legacy box without stages; submit (Total_NG from Defects, idempotent, inline closes session, sai Parent/Missed_By, box links). Not tested: the 15 s stale-sweep broadcast timing, 初物 photo upload (real Firebase). Design change: no machine-assert / machine_state, own `oze_inline` SSE (3.4). |

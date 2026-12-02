@@ -29528,6 +29528,14 @@ app.post("/api/oze-boxes", async (req, res) => {
     const sebanggo = String(body.背番号 || "").trim();
     if (!sebanggo) return res.status(400).json({ error: "背番号 is required" });
     if (body.lots !== undefined && !Array.isArray(body.lots)) return res.status(400).json({ error: "lots must be an array" });
+    // Optional kensa stage (OZE kensa interactive prints the box itself; see "OZE KENSA" section). Without it the
+    // box is a press print, exactly as before, plus stages:[press] and kensaStatus 'none'.
+    let kensaStage = null;
+    if (body.stage !== undefined && body.stage !== null) {
+      kensaStage = _ozeSanitizeStage(body.stage);
+      if (!kensaStage) return res.status(400).json({ error: "stage is invalid (needs stageUid, process, worker, sessionId)" });
+      if (kensaStage.process !== "kensa") return res.status(400).json({ error: "a new box can only carry a kensa stage" });
+    }
 
     await client.connect();
     await _ensureOzeBoxIndexes();
@@ -29536,6 +29544,7 @@ app.post("/api/oze-boxes", async (req, res) => {
 
     const existing = await col.findOne({ boxUid });
     if (existing) return res.json({ ...existing, existing: true });
+    if (kensaStage) await _ozeApplyStageRules(kensaStage, null);   // layout from the inspector's new-staff flag
 
     const ymd = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10).replace(/-/g, "");
     const key = `${sebanggo}-${ymd}`.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 60);
@@ -29548,6 +29557,23 @@ app.post("/api/oze-boxes", async (req, res) => {
     for (const f of _OZE_BOX_FIELDS) if (body[f] !== undefined) doc[f] = body[f];
     doc.lots = Array.isArray(doc.lots) ? doc.lots : [];
     doc.createdAt = new Date().toISOString();
+    // Traceability chain (additive): what happened to this box, process by process
+    doc.stages = [{
+      process: "press", machines: doc.machines || null, worker: doc.worker || null, runId: doc.runId || null,
+      qty: kensaStage ? null : (doc.qtyLabel !== undefined ? doc.qtyLabel : null), lots: doc.lots,
+      at: doc.printedAt || doc.createdAt
+    }];
+    doc.kensaStatus = "none";
+    doc.labelVersion = 1;
+    if (kensaStage) {
+      kensaStage.at = kensaStage.at || doc.printedAt || doc.createdAt;
+      doc.stages.push(kensaStage);
+      doc.kensaStatus = kensaStage.kensaStatusAfter;
+      doc.layout = kensaStage.layout;
+      delete kensaStage.kensaStatusAfter;
+    } else {
+      doc.layout = "press";
+    }
 
     try {
       await col.insertOne(doc);
@@ -29600,6 +29626,592 @@ app.get("/api/oze-boxes", async (req, res) => {
     res.status(500).json({ error: "Failed to list boxes", details: error.message });
   }
 });
+
+// ==== OZE KENSA START =======================================================
+// 小瀬 kensa interactive (inline / solo / sai). Plan: docs/kensa-interactive-oze-plan.md.
+// SCNA is refused on every route here; the SCNA kensa routes (/api/kensa-*, /submitToKensaDBInteractive) and the
+// shared /api/machine-assert + machine_state are NOT used or changed. The inline link (cutter <-> kensa tablet) has
+// its own memory store and its own SSE message type 'oze_inline' on /sse/factory/<factory>.
+//   unit  = the cutter page's machines, normalised: "OZNC04,OZNC06" (pair) or "OZNC02" (single)
+//   live  = the cutter's live count, posted by DCP interactive (pieces, cutter NG, good, lots)
+//   kensa = the inline kensa session of that unit (memory + ozeKensaSessionDB, so a dead tablet's work survives a restart)
+// ---------------------------------------------------------------------------
+const OZE_KENSA_STALE_MS = 90 * 1000;          // no kensa heartbeat for this long -> DCP may "continue where kensa left off"
+const OZE_KENSA_PERSIST_MS = 60 * 1000;        // same snapshot: write lastSeenAt to Mongo at most this often
+const OZE_KENSA_KINDS = ["inline", "solo", "dcp", "sai"];
+const _ozeInline = new Map();                  // factory -> Map(unit -> { live, kensa, handover })
+
+function _ozeUnit(machines) {
+  const list = (Array.isArray(machines) ? machines : String(machines || "").split(","))
+    .map(m => String(m || "").trim().toUpperCase()).filter(Boolean);
+  return Array.from(new Set(list)).sort().join(",");
+}
+function _ozeFactory(req) {
+  const f = String((req.body && (req.body.factory || req.body.工場)) || req.query.factory || req.query.filter || "").trim();
+  return f;
+}
+function _ozeUnitEntry(factory, unit) {
+  if (!_ozeInline.has(factory)) _ozeInline.set(factory, new Map());
+  const m = _ozeInline.get(factory);
+  if (!m.has(unit)) m.set(unit, { live: null, kensa: null, handover: null });
+  return m.get(unit);
+}
+const _ozeStr = (v, n = 60) => String(v == null ? "" : v).slice(0, n);
+const _ozeNum = (v) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0; };
+function _ozeDefects(arr) {
+  return (Array.isArray(arr) ? arr : []).slice(0, 60).map(d => ({
+    id: _ozeStr(d && d.id, 40), jp: _ozeStr(d && d.jp, 60), en: _ozeStr(d && d.en, 60), count: _ozeNum(d && d.count)
+  })).filter(d => d.id && d.count > 0);
+}
+function _ozeWorkers(v) {
+  return (Array.isArray(v) ? v : String(v || "").split(/[,、]/)).map(s => String(s || "").trim()).filter(Boolean).slice(0, 6);
+}
+
+// Cutter live count. Bounded and re-typed, so a bad payload can never bloat the SSE stream.
+function _ozeSanitizeLive(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  return {
+    runId: _ozeStr(raw.runId, 80), 背番号: _ozeStr(raw.背番号, 40), 品番: _ozeStr(raw.品番, 60), worker: _ozeStr(raw.worker, 60),
+    pieces: _ozeNum(raw.pieces), cutterNG: _ozeNum(raw.cutterNG), good: _ozeNum(raw.good),
+    source: ["listener", "manual", "none"].includes(raw.source) ? raw.source : "none",
+    lots: (Array.isArray(raw.lots) ? raw.lots : []).slice(0, 20).map(l => ({
+      machine: _ozeStr(l && l.machine, 20), lotNumber: _ozeStr(l && l.lotNumber, 60), pieces: _ozeNum(l && l.pieces)
+    })),
+    at: Date.now()
+  };
+}
+// Kensa tablet snapshot: enough to write its kensaDB record if the tablet dies (dead-tablet teleport).
+function _ozeSanitizeSnapshot(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  return {
+    runId: _ozeStr(raw.runId, 80), 背番号: _ozeStr(raw.背番号, 40), 品番: _ozeStr(raw.品番, 60), モデル: _ozeStr(raw.モデル, 40),
+    workers: _ozeWorkers(raw.workers), timeStart: _ozeStr(raw.timeStart, 8), date: _ozeStr(raw.date, 10),
+    received: _ozeNum(raw.received), good: _ozeNum(raw.good), ngTotal: _ozeNum(raw.ngTotal), defects: _ozeDefects(raw.defects),
+    boxes: (Array.isArray(raw.boxes) ? raw.boxes : []).slice(0, 100).map(b => ({
+      boxId: _ozeStr(b && b.boxId, 80), qty: _ozeNum(b && b.qty), partial: !!(b && b.partial), layout: _ozeStr(b && b.layout, 12)
+    })).filter(b => b.boxId),
+    spare: _ozeNum(raw.spare), lots: (Array.isArray(raw.lots) ? raw.lots : []).slice(0, 20).map(l => _ozeStr(l, 60)).filter(Boolean),
+    comment: _ozeStr(raw.comment, 300)
+  };
+}
+function _ozeKensaView(k) {
+  if (!k) return null;
+  const ageMs = Date.now() - (k.lastSeen || 0);
+  return {
+    sessionId: k.sessionId, workers: k.workers || [], needsSai: !!k.needsSai, status: k.status, startedAt: k.startedAt,
+    lastSeen: k.lastSeen, ageMs, stale: k.status === "open" && ageMs >= OZE_KENSA_STALE_MS, snapshot: k.snapshot || null
+  };
+}
+function _ozeUnitView(factory, unit) {
+  const e = (_ozeInline.get(factory) || new Map()).get(unit) || { live: null, kensa: null, handover: null };
+  const kensa = e.kensa && e.kensa.status === "open" ? _ozeKensaView(e.kensa) : null;
+  return { type: "oze_inline", factory, unit, live: e.live, kensa, inlineActive: !!(kensa && !kensa.stale), handover: e.handover, serverNow: Date.now() };
+}
+function _ozeBroadcast(factory, unit) {
+  try { broadcastToFactory(factory, _ozeUnitView(factory, unit)); } catch (e) { console.warn("oze_inline broadcast failed:", e.message); }
+}
+
+let _ozeKensaIndexesReady = false;
+async function _ensureOzeKensaIndexes() {
+  if (_ozeKensaIndexesReady) return;
+  const master = client.db(DB_NAME);
+  await master.collection("ozeKensaSessionDB").createIndex({ sessionId: 1 }, { unique: true });
+  await master.collection("ozeKensaSessionDB").createIndex({ factory: 1, unit: 1, status: 1 });
+  await master.collection("ozeBoxDB").createIndex({ factory: 1, kensaStatus: 1 });
+  // kensaDB: the same specs the SCNA kensa route uses (identical spec = no-op), plus OZE lookups
+  const kensaDB = client.db("submittedDB").collection("kensaDB");
+  await kensaDB.createIndex({ Submit_UID: 1 }, { unique: true, partialFilterExpression: { Submit_UID: { $type: "string" } } });
+  await kensaDB.createIndex({ Box_IDs: 1 });
+  await kensaDB.createIndex({ Source_Run_ID: 1 });
+  _ozeKensaIndexesReady = true;
+}
+
+// A unit's open kensa session: memory first, else Mongo (after a server restart).
+async function _ozeLoadKensa(factory, unit) {
+  const e = _ozeUnitEntry(factory, unit);
+  if (e.kensa && e.kensa.status === "open") return e.kensa;
+  if (e._loadedFromDb) return null;
+  const doc = await client.db(DB_NAME).collection("ozeKensaSessionDB").findOne({ factory, unit, status: "open" }, { sort: { startedAt: -1 } });
+  e._loadedFromDb = true;
+  if (!doc) return null;
+  e.kensa = {
+    sessionId: doc.sessionId, workers: doc.workers || [], needsSai: !!doc.needsSai, status: "open",
+    startedAt: doc.startedAt, lastSeen: doc.lastSeenAt || doc.startedAt, snapshot: doc.snapshot || null, _persistedAt: Date.now()
+  };
+  return e.kensa;
+}
+
+// New-staff flag (workerDB.needsSaiKensa; set in freyaAdmin2 user management, phase P2)
+async function _ozeNeedsSai(workers) {
+  const names = _ozeWorkers(workers);
+  if (!names.length) return false;
+  const hit = await client.db(DB_NAME).collection("workerDB").findOne({ Name: { $in: names }, needsSaiKensa: true }, { projection: { _id: 1 } });
+  return !!hit;
+}
+
+// A kensa / sai kensa stage on a box (ozeBoxDB.stages[])
+function _ozeSanitizeStage(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const stageUid = String(raw.stageUid || "").trim();
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(stageUid)) return null;
+  const process = raw.process === "saiKensa" ? "saiKensa" : raw.process === "kensa" ? "kensa" : "";
+  if (!process) return null;
+  const workers = _ozeWorkers(raw.workers || raw.worker);
+  const sessionId = _ozeStr(raw.sessionId, 64);
+  if (!workers.length || !sessionId) return null;
+  const kind = process === "saiKensa" ? "sai" : (OZE_KENSA_KINDS.includes(raw.kind) && raw.kind !== "sai" ? raw.kind : "solo");
+  return {
+    stageUid, process, kind, sessionId, workers, machine: _ozeStr(raw.machine, 40),
+    qtyIn: _ozeNum(raw.qtyIn), ngTotal: _ozeNum(raw.ngTotal), defects: _ozeDefects(raw.defects), qtyOut: _ozeNum(raw.qtyOut),
+    full: raw.full === undefined ? null : !!raw.full,
+    spareAdded: (Array.isArray(raw.spareAdded) ? raw.spareAdded : []).slice(0, 20).map(s => ({
+      lotNumber: _ozeStr(s && s.lotNumber, 60), sourceBoxId: _ozeStr(s && s.sourceBoxId, 80) || null, qty: _ozeNum(s && s.qty)
+    })).filter(s => s.qty > 0 && (s.lotNumber || s.sourceBoxId)),
+    at: raw.at ? _ozeStr(raw.at, 40) : null
+  };
+}
+// Server decides the layout: kensa by new staff -> saiPending; sai kensa short with no spare left -> spare.
+async function _ozeApplyStageRules(stage, box) {
+  if (stage.process === "kensa") {
+    stage.needsSai = await _ozeNeedsSai(stage.workers);
+    stage.layout = stage.needsSai ? "saiPending" : "final";
+    stage.kensaStatusAfter = stage.needsSai ? "saiPending" : "done";
+  } else {
+    const fullQty = box && (Number(box.qtyFull) || 0);
+    const full = stage.full !== null ? stage.full : (fullQty > 0 ? stage.qtyOut >= fullQty : true);
+    stage.full = full;
+    stage.layout = full ? "final" : "spare";
+    stage.kensaStatusAfter = full ? "done" : "spare";
+  }
+  return stage;
+}
+
+// ---- inline link -----------------------------------------------------------
+// GET /api/oze-kensa/unit?factory=小瀬&machines=OZNC04,OZNC06 -> current live + kensa session (both tablets on load / poll)
+app.get("/api/oze-kensa/unit", async (req, res) => {
+  try {
+    const factory = _ozeFactory(req), unit = _ozeUnit(req.query.machines || req.query.machine);
+    if (!factory || !unit) return res.status(400).json({ error: "factory and machines are required" });
+    if (factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
+    await client.connect();
+    await _ozeLoadKensa(factory, unit);
+    res.json(_ozeUnitView(factory, unit));
+  } catch (error) {
+    res.status(500).json({ error: "Failed to load unit", details: error.message });
+  }
+});
+
+// POST /api/oze-kensa/live  (DCP interactive cutter) { factory, machines, live:{runId,背番号,品番,worker,pieces,cutterNG,good,lots,source} | null }
+// live:null = run ended (submit / reset). Reply carries the kensa session so the cutter knows whether to hide 検査 + print.
+app.post("/api/oze-kensa/live", async (req, res) => {
+  try {
+    const factory = _ozeFactory(req), unit = _ozeUnit(req.body && req.body.machines);
+    if (!factory || !unit) return res.status(400).json({ error: "factory and machines are required" });
+    if (factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
+    const live = req.body.live === null ? null : _ozeSanitizeLive(req.body.live);
+    if (req.body.live !== null && !live) return res.status(400).json({ error: "live is required (object or null)" });
+    await client.connect();
+    await _ozeLoadKensa(factory, unit);
+    const e = _ozeUnitEntry(factory, unit);
+    const same = JSON.stringify(e.live && { ...e.live, at: 0 }) === JSON.stringify(live && { ...live, at: 0 });
+    e.live = live;
+    if (live && e.handover && e.handover.runId && e.handover.runId !== live.runId) e.handover = null;   // a new run forgets the old handover
+    if (!live) e.handover = null;
+    if (!same) _ozeBroadcast(factory, unit);
+    res.json(_ozeUnitView(factory, unit));
+  } catch (error) {
+    res.status(500).json({ error: "Failed to save live count", details: error.message });
+  }
+});
+
+// POST /api/oze-kensa/session  (inline kensa tablet)
+//   { action:'start', sessionId, factory, machines, workers, snapshot?, takeOver? }
+//   { action:'heartbeat', sessionId, factory, machines, snapshot? }   every ~20 s and on every change
+//   { action:'end', sessionId, factory, machines, reason? }           reset without submit
+// start: 409 {conflict:'active'} while another fresh session runs on the unit; 409 {conflict:'stale', session} when the other
+// one is stale (the new tablet may resend with takeOver:true to continue that session's work under its own id).
+// heartbeat/end on a closed session: 409 {closed:true, status, handover} (e.g. taken over by DCP).
+app.post("/api/oze-kensa/session", async (req, res) => {
+  try {
+    const b = req.body || {};
+    const factory = _ozeFactory(req), unit = _ozeUnit(b.machines);
+    const action = String(b.action || "");
+    const sessionId = String(b.sessionId || "").trim();
+    if (!factory || !unit) return res.status(400).json({ error: "factory and machines are required" });
+    if (factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(sessionId)) return res.status(400).json({ error: "sessionId is required (8-64 letters, numbers, _ or -)" });
+    if (!["start", "heartbeat", "end"].includes(action)) return res.status(400).json({ error: "action must be start, heartbeat or end" });
+    const snapshot = b.snapshot !== undefined ? _ozeSanitizeSnapshot(b.snapshot) : undefined;
+
+    await client.connect();
+    await _ensureOzeKensaIndexes();
+    const col = client.db(DB_NAME).collection("ozeKensaSessionDB");
+    const e = _ozeUnitEntry(factory, unit);
+    const cur = await _ozeLoadKensa(factory, unit);
+    const now = Date.now();
+
+    if (action === "start") {
+      if (cur && cur.sessionId !== sessionId) {
+        const stale = now - (cur.lastSeen || 0) >= OZE_KENSA_STALE_MS;
+        if (!stale) return res.status(409).json({ error: "another kensa tablet is in session on this machine", conflict: "active", session: _ozeKensaView(cur) });
+        if (!b.takeOver) return res.status(409).json({ error: "a stopped kensa session is open on this machine", conflict: "stale", session: _ozeKensaView(cur) });
+        // continue the stale session's work on this tablet: the session keeps its id, the tablet adopts it
+        cur.lastSeen = now;
+        cur._persistedAt = now;
+        await col.updateOne({ sessionId: cur.sessionId }, { $set: { lastSeenAt: now }, $push: { takeOvers: { at: now, byTablet: sessionId } } });
+        _ozeBroadcast(factory, unit);
+        return res.json({ ..._ozeUnitView(factory, unit), adoptedSessionId: cur.sessionId });
+      }
+      if (cur && cur.sessionId === sessionId) {          // the same tablet started again (reload): just refresh
+        cur.lastSeen = now;
+        if (snapshot) cur.snapshot = snapshot;
+        _ozeBroadcast(factory, unit);
+        return res.json(_ozeUnitView(factory, unit));
+      }
+      const old = await col.findOne({ sessionId });
+      if (old) return res.status(409).json({ error: "this session is already closed", closed: true, status: old.status, handover: old.handover || null });
+      const workers = _ozeWorkers(b.workers);
+      if (!workers.length) return res.status(400).json({ error: "workers is required to start" });
+      const needsSai = await _ozeNeedsSai(workers);
+      const doc = {
+        sessionId, factory, unit, machines: unit.split(","), workers, needsSai, status: "open",
+        startedAt: now, lastSeenAt: now, snapshot: snapshot || null, createdAt: new Date(now).toISOString()
+      };
+      await col.insertOne(doc);
+      e.kensa = { sessionId, workers, needsSai, status: "open", startedAt: now, lastSeen: now, snapshot: doc.snapshot, _persistedAt: now };
+      e.handover = null;
+      _ozeBroadcast(factory, unit);
+      return res.status(201).json(_ozeUnitView(factory, unit));
+    }
+
+    // heartbeat / end: the session must be the unit's open one
+    if (!cur || cur.sessionId !== sessionId) {
+      const doc = await col.findOne({ sessionId });
+      if (!doc) return res.status(404).json({ error: "session not found" });
+      return res.status(409).json({ error: "session is closed", closed: true, status: doc.status, handover: doc.handover || null });
+    }
+    if (action === "heartbeat") {
+      const wasStale = now - (cur.lastSeen || 0) >= OZE_KENSA_STALE_MS;
+      const changed = snapshot !== undefined && JSON.stringify(snapshot) !== JSON.stringify(cur.snapshot);
+      cur.lastSeen = now;
+      if (changed) cur.snapshot = snapshot;
+      if (changed || now - (cur._persistedAt || 0) >= OZE_KENSA_PERSIST_MS) {
+        cur._persistedAt = now;
+        await col.updateOne({ sessionId, status: "open" }, { $set: changed ? { lastSeenAt: now, snapshot } : { lastSeenAt: now } });
+      }
+      if (changed || wasStale) _ozeBroadcast(factory, unit);
+      return res.json(_ozeUnitView(factory, unit));
+    }
+    // end (reset without submit)
+    const r = await col.updateOne({ sessionId, status: "open" }, { $set: { status: "ended", endedAt: now, endReason: _ozeStr(b.reason, 120) } });
+    if (!r.matchedCount) return res.status(409).json({ error: "session is closed", closed: true });
+    cur.status = "ended";
+    e.kensa = null;
+    _ozeBroadcast(factory, unit);
+    res.json(_ozeUnitView(factory, unit));
+  } catch (error) {
+    console.error("❌ OZE kensa session:", error);
+    res.status(500).json({ error: "Failed to update kensa session", details: error.message });
+  }
+});
+
+// ---- kensaDB record ----------------------------------------------------------
+// Builds + inserts one kensaDB record (legacy fields kept for the dashboards + new OZE fields). Shared by submit and handover.
+// Returns { status, body } for the route to send.
+async function _ozeInsertKensaRecord(body, extra) {
+  const f = { ...(body || {}), ...(extra || {}) };
+  const factory = _ozeStr(f.工場, 40);
+  const type = String(f.Kensa_Type || "");
+  const submitUid = String(f.Submit_UID || "").trim();
+  const sessionId = _ozeStr(f.Session_ID, 64);
+  const missing = ["品番", "背番号", "工場", "Worker_Name", "Date"].filter(k => !String(f[k] || "").trim());
+  if (missing.length) return { status: 400, body: { error: `missing: ${missing.join(", ")}` } };
+  if (factory === "SCNA") return { status: 400, body: { error: "not for SCNA" } };
+  if (!["inline", "solo", "sai", "dcp"].includes(type)) return { status: 400, body: { error: "Kensa_Type must be inline, solo, sai or dcp" } };
+  if (!/^[A-Za-z0-9_-]{8,80}$/.test(submitUid)) return { status: 400, body: { error: "Submit_UID is required" } };
+  if (!sessionId) return { status: 400, body: { error: "Session_ID is required" } };
+
+  await _ensureOzeKensaIndexes();
+  const kensaDB = client.db("submittedDB").collection("kensaDB");
+  const done = await kensaDB.findOne({ Submit_UID: submitUid }, { projection: { _id: 1 } });
+  if (done) return { status: 200, body: { message: "Already saved", insertedId: done._id, existing: true } };
+
+  const boxCol = client.db(DB_NAME).collection("ozeBoxDB");
+  const boxIds = Array.from(new Set((Array.isArray(f.Box_IDs) ? f.Box_IDs : []).map(x => _ozeStr(x, 80)).filter(Boolean))).slice(0, 200);
+  const defects = _ozeDefects(f.Defects);
+  const totalNG = defects.length ? defects.reduce((s, d) => s + d.count, 0) : _ozeNum(f.Total_NG);
+  const workers = _ozeWorkers(f.Worker_Name);
+
+  const rec = {
+    // legacy kensaDB fields (dashboards / analytics)
+    品番: _ozeStr(f.品番, 60), 背番号: _ozeStr(f.背番号, 40), 工場: factory,
+    Total: _ozeNum(f.Total), Worker_Name: workers.join(", "), Process_Quantity: _ozeNum(f.Process_Quantity),
+    Remaining_Quantity: _ozeNum(f.Remaining_Quantity), Date: _ozeStr(f.Date, 10),
+    Time_start: _ozeStr(f.Time_start, 8), Time_end: _ozeStr(f.Time_end, 8), 設備: _ozeStr(f.設備, 60),
+    Total_NG: totalNG, Cycle_Time: Number(f.Cycle_Time) || 0, 製造ロット: _ozeStr(f.製造ロット, 300),
+    Comment: _ozeStr(f.Comment, 1000), Spare: _ozeNum(f.Spare),
+    // OZE kensa interactive
+    Kensa_Type: type, Defects: defects, Box_IDs: boxIds, Session_ID: sessionId, Submit_UID: submitUid,
+    Source_Run_ID: _ozeStr(f.Source_Run_ID, 80) || null, Source_Press_ID: _ozeStr(f.Source_Press_ID, 40) || null,
+    Needs_SaiKensa: type === "sai" ? false : await _ozeNeedsSai(workers),
+    Kensa_Handover: f.Kensa_Handover || null,
+    Lot_Details: Array.isArray(f.Lot_Details) ? f.Lot_Details.slice(0, 50) : undefined,
+    createdAt: new Date().toISOString()
+  };
+  if (rec.Lot_Details === undefined) delete rec.Lot_Details;
+  if (f.モデル) rec.モデル = _ozeStr(f.モデル, 40);
+
+  // sai kensa: the parent kensa records + who missed what (sai NG per box credited to that box's first inspector)
+  if (type === "sai" && boxIds.length) {
+    const boxes = await boxCol.find({ boxId: { $in: boxIds } }).toArray();
+    const parents = new Set(), missed = new Map();
+    for (const box of boxes) {
+      const st = box.stages || [];
+      const sai = st.filter(s => s.process === "saiKensa" && s.sessionId === sessionId).pop();
+      const first = st.filter(s => s.process === "kensa").pop();
+      if (!first) continue;
+      if (first.kensaRecordId) parents.add(String(first.kensaRecordId));
+      const key = (first.workers || []).join(", ");
+      const m = missed.get(key) || { worker: key, kensaRecordId: first.kensaRecordId || null, ng: 0, boxes: [] };
+      m.ng += sai ? (sai.ngTotal || 0) : 0;
+      m.boxes.push(box.boxId);
+      missed.set(key, m);
+    }
+    rec.Parent_Kensa_IDs = Array.from(parents);
+    rec.Parent_Kensa_ID = rec.Parent_Kensa_IDs[0] || null;
+    rec.Missed_By = Array.from(missed.values());
+  }
+
+  // optional 初物 photo (never required; a failed upload is logged and skipped)
+  const images = Array.isArray(f.images) ? f.images : [];
+  const first = images.find(i => i && i.label === "初物チェック" && i.base64);
+  if (first) {
+    try {
+      const safe = (v) => String(v === undefined || v === null || v === "" ? "x" : v).replace(/[\\/]+/g, "_");
+      const bucket = admin.storage().bucket();
+      const fileName = `${safe(rec.背番号)}_${safe(rec.Date)}_${safe(rec.Worker_Name)}_${safe(factory)}_${safe(rec.設備)}_初物チェック.jpg`;
+      const file = bucket.file(`CycleCheck/${safe(factory)}/${fileName}`);
+      const downloadToken = "masterDBToken69";
+      await uploadToFirebaseWithRetry(file, Buffer.from(first.base64, "base64"), {
+        metadata: { contentType: "image/jpeg", metadata: { firebaseStorageDownloadTokens: downloadToken } }
+      });
+      rec.初物チェック画像 = `https://firebasestorage.googleapis.com/v0/b/${file.bucket.name}/o/${encodeURIComponent(file.name)}?alt=media&token=${downloadToken}`;
+    } catch (uploadError) {
+      console.error("❌ OZE kensa: 初物 photo upload failed (skipped):", uploadError.message);
+    }
+  }
+
+  let result;
+  try {
+    result = await kensaDB.insertOne(rec);
+  } catch (e) {
+    if (e && e.code === 11000) {
+      const again = await kensaDB.findOne({ Submit_UID: submitUid }, { projection: { _id: 1 } });
+      if (again) return { status: 200, body: { message: "Already saved", insertedId: again._id, existing: true } };
+    }
+    throw e;
+  }
+  // link the record into the boxes' stages made in this session (best effort: the record is already saved)
+  if (boxIds.length) {
+    try {
+      await boxCol.updateMany({ boxId: { $in: boxIds } },
+        { $set: { "stages.$[s].kensaRecordId": String(result.insertedId) }, $addToSet: { kensaRecordIds: String(result.insertedId) } },
+        { arrayFilters: [{ "s.sessionId": sessionId, "s.process": { $in: ["kensa", "saiKensa"] } }] });
+    } catch (e) { console.warn("OZE kensa: box link failed", e.message); }
+  }
+  return { status: 201, body: { message: "Saved to kensaDB", insertedId: result.insertedId, Needs_SaiKensa: rec.Needs_SaiKensa } };
+}
+
+// POST /api/oze-kensa/submit  (inline / solo / sai kensa tablet; also DCP's Kensa tab later)
+// Legacy kensaDB fields + Kensa_Type, Defects[], Box_IDs[], Session_ID, Submit_UID (retry-safe), Source_Run_ID, Source_Press_ID,
+// optional images:[{base64, label:'初物チェック'}]. An inline session is closed ('submitted') by its submit.
+app.post("/api/oze-kensa/submit", async (req, res) => {
+  try {
+    await client.connect();
+    const b = req.body || {};
+    const out = await _ozeInsertKensaRecord(b, { 工場: b.工場 || b.factory });
+    if (out.status === 201 && b.Kensa_Type === "inline") {
+      const factory = _ozeStr(b.工場 || b.factory, 40), unit = _ozeUnit(b.machines || b.設備);
+      await client.db(DB_NAME).collection("ozeKensaSessionDB").updateOne({ sessionId: b.Session_ID, status: "open" },
+        { $set: { status: "submitted", endedAt: Date.now(), kensaRecordId: String(out.body.insertedId) } });
+      const e = unit && (_ozeInline.get(factory) || new Map()).get(unit);
+      if (e && e.kensa && e.kensa.sessionId === b.Session_ID) { e.kensa = null; _ozeBroadcast(factory, unit); }
+    }
+    res.status(out.status).json(out.body);
+  } catch (error) {
+    console.error("❌ OZE kensa submit:", error);
+    res.status(500).json({ error: "Failed to save kensa record", details: error.message });
+  }
+});
+
+// POST /api/oze-kensa/handover  — teleport the inline kensa to the cutter's DCP Kensa tab.
+//   by:'button'     (kensa tablet) { factory, machines, sessionId, toWorker?, record:{…same as submit, without Kensa_Type} }
+//   by:'deadTablet' (DCP tablet)   { factory, machines, toWorker? }  — only when the session is stale; the record is built from
+//                                   the last saved snapshot.
+// Either way: the kensa's work so far becomes its own kensaDB record (Kensa_Type 'inline', Kensa_Handover), the session is
+// closed as 'handedOver', and DCP gets oze_inline { handover } to reveal its 検査 checkbox. Submit_UID = handover-<sessionId>,
+// and the session is claimed atomically, so a button press and a dead-tablet press can never both write.
+app.post("/api/oze-kensa/handover", async (req, res) => {
+  try {
+    const b = req.body || {};
+    const factory = _ozeFactory(req), unit = _ozeUnit(b.machines);
+    const by = b.by === "deadTablet" ? "deadTablet" : b.by === "button" ? "button" : "";
+    if (!factory || !unit) return res.status(400).json({ error: "factory and machines are required" });
+    if (factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
+    if (!by) return res.status(400).json({ error: "by must be button or deadTablet" });
+
+    await client.connect();
+    await _ensureOzeKensaIndexes();
+    const col = client.db(DB_NAME).collection("ozeKensaSessionDB");
+    const cur = await _ozeLoadKensa(factory, unit);
+    if (!cur) return res.status(404).json({ error: "no open kensa session on this machine" });
+    if (by === "button" && String(b.sessionId || "") !== cur.sessionId) return res.status(409).json({ error: "session is not the open one", closed: true });
+    const now = Date.now();
+    if (by === "deadTablet" && now - (cur.lastSeen || 0) < OZE_KENSA_STALE_MS) {
+      return res.status(409).json({ error: "the kensa tablet is still active", ageMs: now - (cur.lastSeen || 0), staleAfterMs: OZE_KENSA_STALE_MS });
+    }
+    const claim = await col.findOneAndUpdate({ sessionId: cur.sessionId, status: "open" }, { $set: { status: "handingOver", handoverStartedAt: now } }, { returnDocument: "after" });
+    const claimed = claim && (claim.value !== undefined ? claim.value : claim);
+    if (!claimed) return res.status(409).json({ error: "session is already closed", closed: true });
+
+    const handover = { by, at: now, toWorker: _ozeStr(b.toWorker, 60) || null, lastSeenAt: cur.lastSeen || null };
+    let record;
+    if (by === "button") {
+      record = { ...(b.record || {}) };
+    } else {
+      const s = cur.snapshot || {};
+      const jst = (ms) => new Date(ms + 9 * 3600 * 1000).toISOString();
+      record = {
+        品番: s.品番, 背番号: s.背番号, モデル: s.モデル, Worker_Name: (s.workers && s.workers.length ? s.workers : cur.workers || []).join(", "),
+        Date: s.date || jst(cur.lastSeen || now).slice(0, 10), Time_start: s.timeStart || "", Time_end: jst(cur.lastSeen || now).slice(11, 16),
+        Process_Quantity: s.received || 0, Total: s.good || 0, Defects: s.defects || [], Total_NG: s.ngTotal || 0,
+        Box_IDs: (s.boxes || []).map(x => x.boxId), 製造ロット: (s.lots || []).join(", "), Spare: s.spare || 0,
+        Comment: s.comment || "", Source_Run_ID: s.runId || null
+      };
+    }
+    const out = await _ozeInsertKensaRecord(record, {
+      工場: factory, 設備: unit, Kensa_Type: "inline", Session_ID: cur.sessionId,
+      Submit_UID: `handover-${cur.sessionId}`, Kensa_Handover: handover
+    });
+    if (out.status !== 201 && out.status !== 200) {
+      await col.updateOne({ sessionId: cur.sessionId, status: "handingOver" }, { $set: { status: "open" }, $unset: { handoverStartedAt: "" } });
+      return res.status(out.status).json(out.body);
+    }
+    handover.kensaRecordId = String(out.body.insertedId);
+    handover.runId = (cur.snapshot && cur.snapshot.runId) || null;
+    await col.updateOne({ sessionId: cur.sessionId }, { $set: { status: "handedOver", endedAt: now, handover, kensaRecordId: handover.kensaRecordId } });
+    const e = _ozeUnitEntry(factory, unit);
+    e.kensa = null;
+    e.handover = handover;
+    _ozeBroadcast(factory, unit);
+    res.status(201).json({ ok: true, handover, kensaRecordId: handover.kensaRecordId, existing: !!out.body.existing });
+  } catch (error) {
+    console.error("❌ OZE kensa handover:", error);
+    res.status(500).json({ error: "Failed to hand over", details: error.message });
+  }
+});
+
+// ---- boxes: stages, sai pending ----------------------------------------------
+// POST /api/oze-boxes/:boxId/stage { stage:{stageUid, process:'kensa'|'saiKensa', kind, workers, sessionId, machine, qtyIn,
+//   ngTotal, defects, qtyOut, full?, spareAdded[]} }
+// Solo kensa / sai kensa reprint of an existing box (same box ID, labelVersion+1 = the old label is superseded).
+// kensa:    only a box not inspected yet (kensaStatus none) -> done | saiPending (inspector's new-staff flag)
+// saiKensa: only a saiPending box -> done (full, final label) | spare (short with no spare left)
+// Reply = the updated box; its `layout` is what the tablet prints. Same stageUid again = same reply (existing:true).
+app.post("/api/oze-boxes/:boxId/stage", async (req, res) => {
+  try {
+    const boxId = String(req.params.boxId || "").trim();
+    const stage = _ozeSanitizeStage(req.body && req.body.stage);
+    if (!stage) return res.status(400).json({ error: "stage is invalid (needs stageUid, process, workers, sessionId)" });
+    await client.connect();
+    await _ensureOzeBoxIndexes();
+    await _ensureOzeKensaIndexes();
+    const col = client.db(DB_NAME).collection("ozeBoxDB");
+    const again = await col.findOne({ boxId, "stages.stageUid": stage.stageUid });
+    if (again) return res.json({ ...again, existing: true });
+    const box = await col.findOne({ boxId });
+    if (!box) return res.status(404).json({ error: "Box not found" });
+    if (box.factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
+
+    const status = box.kensaStatus || "none";
+    const allowed = stage.process === "kensa" ? ["none"] : ["saiPending"];
+    if (!allowed.includes(status)) return res.status(409).json({ error: `box is ${status}`, kensaStatus: status });
+    await _ozeApplyStageRules(stage, box);
+    const next = stage.kensaStatusAfter;
+    delete stage.kensaStatusAfter;
+    stage.at = stage.at || new Date().toISOString();
+    stage.qtyBefore = box.qtyLabel !== undefined ? box.qtyLabel : null;
+    const set = { kensaStatus: next, layout: stage.layout, labelVersion: (Number(box.labelVersion) || 1) + 1, qtyLabel: stage.qtyOut };
+    if (stage.process === "saiKensa") set.partial = !stage.full;
+    const statusFilter = status === "none" ? { $in: [null, "none"] } : status;
+    // no stages yet (box printed before stages existed): start the chain with its press print
+    const push = Array.isArray(box.stages) ? [stage] : [{
+      process: "press", machines: box.machines || null, worker: box.worker || null, runId: box.runId || null,
+      qty: box.qtyLabel !== undefined ? box.qtyLabel : null, lots: box.lots || [], at: box.printedAt || box.createdAt || null
+    }, stage];
+    const r = await col.updateOne({ boxId, kensaStatus: statusFilter }, { $push: { stages: { $each: push } }, $set: set });
+    if (!r.matchedCount) {
+      const now = await col.findOne({ boxId });
+      return res.status(409).json({ error: "box changed meanwhile", kensaStatus: now && now.kensaStatus });
+    }
+    for (const s of stage.spareAdded.filter(x => x.sourceBoxId && x.sourceBoxId !== boxId)) {
+      try {
+        await col.updateOne({ boxId: s.sourceBoxId }, { $push: { usedAsSpare: { intoBoxId: boxId, pieces: s.qty, at: stage.at, by: "saiKensa" } } });
+      } catch (e) { console.warn("OZE stage: could not mark spare source", s.sourceBoxId, e.message); }
+    }
+    res.status(201).json(await col.findOne({ boxId }));
+  } catch (error) {
+    console.error("❌ OZE box stage:", error);
+    res.status(500).json({ error: "Failed to save box stage", details: error.message });
+  }
+});
+
+// GET /api/oze-kensa/pending-sai?factory=小瀬 — boxes waiting for 再検査 (oldest first)
+app.get("/api/oze-kensa/pending-sai", async (req, res) => {
+  try {
+    const factory = _ozeFactory(req);
+    if (factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
+    await client.connect();
+    const filter = { kensaStatus: "saiPending" };
+    if (factory) filter.factory = factory;
+    const list = await client.db(DB_NAME).collection("ozeBoxDB").find(filter)
+      .project({ boxId: 1, 背番号: 1, 品番: 1, qtyLabel: 1, qtyFull: 1, lots: 1, stages: 1, printedAt: 1, factory: 1 })
+      .sort({ printedAt: 1 }).limit(500).toArray();
+    res.json(list);
+  } catch (error) {
+    res.status(500).json({ error: "Failed to list pending boxes", details: error.message });
+  }
+});
+
+// GET /api/oze-kensa/workers?factory=小瀬 — [{name, needsSaiKensa}] (/getWorkerNames is used by many pages: left alone)
+app.get("/api/oze-kensa/workers", async (req, res) => {
+  try {
+    const factory = _ozeFactory(req);
+    if (!factory) return res.status(400).json({ error: "factory is required" });
+    if (factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
+    await client.connect();
+    const esc = factory.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const rows = await client.db(DB_NAME).collection("workerDB")
+      .find({ 部署: { $regex: new RegExp(`(^|,)${esc}(,|$)`) } }, { projection: { Name: 1, needsSaiKensa: 1, _id: 0 } }).toArray();
+    res.json(rows.filter(r => r.Name).map(r => ({ name: r.Name, needsSaiKensa: !!r.needsSaiKensa })));
+  } catch (error) {
+    res.status(500).json({ error: "Failed to load workers", details: error.message });
+  }
+});
+
+// Stale sweep: tell the cutter tablets when an inline kensa tablet stops (shows "continue where kensa left off")
+setInterval(() => {
+  const now = Date.now();
+  for (const [factory, units] of _ozeInline.entries()) {
+    for (const [unit, e] of units.entries()) {
+      const k = e.kensa;
+      if (!k || k.status !== "open") continue;
+      const stale = now - (k.lastSeen || 0) >= OZE_KENSA_STALE_MS;
+      if (stale !== !!k._sentStale) { k._sentStale = stale; _ozeBroadcast(factory, unit); }
+    }
+  }
+}, 15000).unref?.();
+// ==== OZE KENSA END =========================================================
 
 // ---------------------------------------------------------------------------
 // Label templates (Brother P-touch .lbx) for the 小瀬 / OZE DCP interactive print. Uploaded in freyaAdmin2
