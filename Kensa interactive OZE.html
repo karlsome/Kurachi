@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <link rel="icon" type="image/png" href="src/favicon2.png">
+    <title>検査 インタラクティブ（小瀬）</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;800;900&family=Nunito+Sans:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+    <!--
+      小瀬 kensa interactive (inline / solo / sai). Plan: docs/kensa-interactive-oze-plan.md
+      Links:  ?filter=小瀬&machine=OZNC02            inline (one cutter)
+              ?filter=小瀬&machine=OZNC04,OZNC06     inline (pair)
+      (solo / sai come in phase P7). NOT for SCNA: SCNA uses "Kensa interactive.html".
+    -->
+    <style>
+        :root {
+            --bg-app: #F4F6FA; --bg-surface: #FFFFFF; --bg-subtle: #F7F8FB; --bg-inset: #EEF1F6;
+            --border: #E6E8EF; --border-strong: #D6DAE3;
+            --text-main: #0F172A; --text-muted: #475569; --text-soft: #64748B;
+            --brand: #1F9D6B; --brand-hover: #178A5C; --brand-soft: #E7F5EF;
+            --blue: #2E6FF2; --blue-soft: #E8F0FE;
+            --red: #E5484D; --red-hover: #CE3B40; --red-soft: #FCEBEC;
+            --amber: #E0900E; --amber-soft: #FBF0DC;
+            --radius: 14px; --btn-radius: 10px;
+            --shadow-card: 0 1px 3px rgba(16, 24, 40, 0.06);
+            --shadow-pop: 0 16px 40px rgba(16, 24, 40, 0.18);
+            --header-height: 64px;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+        body {
+            font-family: 'Nunito Sans', 'Noto Sans JP', -apple-system, "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif;
+            background: var(--bg-app); color: var(--text-main);
+            height: 100vh; height: 100dvh; width: 100vw; overflow: hidden;
+            display: flex; flex-direction: column; user-select: none; -webkit-user-select: none;
+            -webkit-font-smoothing: antialiased;
+        }
+        input, textarea, button { font-family: inherit; }
+        input, textarea { user-select: text; -webkit-user-select: text; }
+        button { cursor: pointer; }
+
+        /* ---------- header ---------- */
+        header {
+            height: var(--header-height); background: var(--bg-surface); border-bottom: 1px solid var(--border);
+            display: flex; align-items: center; gap: 12px; padding: 0 18px; flex-shrink: 0;
+        }
+        header h1 { font-size: 1.1rem; font-weight: 900; white-space: nowrap; }
+        .tag { font-size: 0.8rem; font-weight: 800; padding: 5px 11px; border-radius: 7px; background: var(--blue-soft); color: var(--blue); white-space: nowrap; }
+        .tag.mode { background: var(--brand-soft); color: var(--brand); }
+        .spacer { flex: 1; }
+        .link-dot { display: inline-flex; align-items: center; gap: 6px; font-size: 0.78rem; font-weight: 700; color: var(--text-soft); white-space: nowrap; }
+        .link-dot i { width: 10px; height: 10px; border-radius: 50%; background: var(--border-strong); display: inline-block; }
+        .link-dot.ok i { background: var(--brand); }
+        .link-dot.bad i { background: var(--red); }
+        .clock { font-size: 0.95rem; font-weight: 800; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+        .worker-chip {
+            display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--border); background: var(--bg-subtle);
+            border-radius: 999px; padding: 6px 12px; font-size: 0.85rem; font-weight: 800; color: var(--text-main);
+        }
+        .worker-chip .newbie { font-size: 0.7rem; padding: 2px 7px; border-radius: 999px; background: var(--amber-soft); color: var(--amber); }
+        .lang { border: 1px solid var(--border); background: var(--bg-surface); border-radius: 8px; padding: 6px 10px; font-weight: 800; font-size: 0.8rem; color: var(--text-muted); }
+
+        /* ---------- banners ---------- */
+        .banner { display: none; padding: 10px 18px; font-weight: 800; font-size: 0.92rem; border-bottom: 1px solid var(--border); }
+        .banner.show { display: flex; align-items: center; gap: 10px; }
+        .banner.warn { background: var(--amber-soft); color: #8a5a06; }
+        .banner.info { background: var(--blue-soft); color: #1d4fc0; }
+        .banner.ok { background: var(--brand-soft); color: #136b49; }
+
+        /* ---------- main layout ---------- */
+        main { flex: 1; min-height: 0; overflow-y: auto; padding: 18px; display: none; }
+        main.show { display: block; }
+        .grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr); gap: 16px; align-items: start; }
+        @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+        .card { background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; box-shadow: var(--shadow-card); margin-bottom: 16px; }
+        .card h3 { font-size: 0.95rem; font-weight: 900; margin-bottom: 14px; display: flex; align-items: center; gap: 8px; }
+        .card h3 .sub { font-weight: 700; color: var(--text-soft); font-size: 0.8rem; }
+
+        .product { display: flex; align-items: center; gap: 16px; }
+        .product .seban { font-size: 2rem; font-weight: 900; letter-spacing: -0.02em; }
+        .product .meta { color: var(--text-muted); font-weight: 700; font-size: 0.9rem; line-height: 1.5; }
+        .product .empty { color: var(--text-soft); font-weight: 800; }
+
+        .nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+        .num { border-radius: 12px; padding: 14px 12px; background: var(--bg-subtle); border: 1px solid var(--border); text-align: center; }
+        .num .lbl { font-size: 0.8rem; font-weight: 800; color: var(--text-muted); }
+        .num .val { font-size: 2.6rem; font-weight: 900; font-variant-numeric: tabular-nums; line-height: 1.15; }
+        .num.good { background: var(--brand-soft); border-color: #bfe6d4; } .num.good .val { color: var(--brand); }
+        .num.ng { background: var(--red-soft); border-color: #f4c7c9; } .num.ng .val { color: var(--red); }
+        .num .src { font-size: 0.72rem; font-weight: 700; color: var(--text-soft); margin-top: 2px; }
+        .cutter-line { margin-top: 10px; font-size: 0.82rem; font-weight: 700; color: var(--text-soft); display: flex; gap: 16px; flex-wrap: wrap; }
+        .manual { margin-top: 12px; display: none; align-items: center; gap: 10px; }
+        .manual.show { display: flex; }
+        .manual input { width: 140px; font-size: 1.2rem; font-weight: 800; padding: 8px 10px; border: 1.5px solid var(--border-strong); border-radius: 8px; text-align: right; }
+        .manual span { font-weight: 800; color: var(--text-muted); font-size: 0.85rem; }
+
+        .defects { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+        .dtile {
+            position: relative; min-height: 96px; border-radius: 12px; border: 1.5px solid var(--border-strong); background: var(--bg-surface);
+            display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 10px 8px; text-align: center;
+            transition: transform .08s ease, background .15s ease;
+        }
+        .dtile:active { transform: scale(0.97); }
+        .dtile .dname { font-size: 0.92rem; font-weight: 800; line-height: 1.25; }
+        .dtile .dcount { font-size: 1.7rem; font-weight: 900; color: var(--text-soft); font-variant-numeric: tabular-nums; }
+        .dtile.has { border-color: #f1a7aa; background: var(--red-soft); }
+        .dtile.has .dcount { color: var(--red); }
+        .dtile .dminus {
+            position: absolute; top: 6px; right: 6px; width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--border);
+            background: var(--bg-surface); font-size: 1.1rem; font-weight: 900; color: var(--text-muted); display: none;
+        }
+        .dtile.has .dminus { display: block; }
+        .muted-note { color: var(--text-soft); font-weight: 700; font-size: 0.85rem; }
+
+        .field { margin-bottom: 12px; }
+        .field label { display: block; font-size: 0.8rem; font-weight: 800; color: var(--text-muted); margin-bottom: 6px; }
+        .field input, .field textarea { width: 100%; font-size: 1rem; padding: 10px 12px; border: 1.5px solid var(--border-strong); border-radius: 8px; background: var(--bg-surface); }
+        .field textarea { min-height: 70px; resize: vertical; }
+        .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+        .photo { display: flex; gap: 12px; align-items: center; }
+        .photo img { width: 96px; height: 72px; object-fit: cover; border-radius: 8px; border: 1px solid var(--border); display: none; }
+        .photo img.show { display: block; }
+        .opt { font-size: 0.72rem; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: var(--bg-inset); color: var(--text-soft); }
+
+        .btn { border: 0; border-radius: var(--btn-radius); padding: 14px 18px; font-size: 1rem; font-weight: 900; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+        .btn.primary { background: var(--brand); color: #fff; } .btn.primary:active { background: var(--brand-hover); }
+        .btn.ghost { background: var(--bg-surface); color: var(--text-main); border: 1.5px solid var(--border-strong); }
+        .btn.danger { background: var(--bg-surface); color: var(--red); border: 1.5px solid #f1a7aa; }
+        .btn.block { width: 100%; }
+        .btn:disabled { opacity: .45; }
+        .actions { display: grid; gap: 10px; }
+
+        /* ---------- full-screen panels (worker step, lock, blocked) ---------- */
+        .screen { flex: 1; min-height: 0; overflow-y: auto; display: none; padding: 28px 18px; }
+        .screen.show { display: block; }
+        .screen .box { max-width: 860px; margin: 0 auto; background: var(--bg-surface); border: 1px solid var(--border); border-radius: 18px; padding: 26px; box-shadow: var(--shadow-card); }
+        .screen h2 { font-size: 1.35rem; font-weight: 900; margin-bottom: 6px; }
+        .screen p.lead { color: var(--text-muted); font-weight: 700; margin-bottom: 18px; }
+        .search { width: 100%; font-size: 1rem; padding: 12px 14px; border: 1.5px solid var(--border-strong); border-radius: 10px; margin-bottom: 14px; }
+        .names { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; max-height: 52vh; overflow-y: auto; padding: 2px; }
+        .name {
+            border: 1.5px solid var(--border-strong); background: var(--bg-surface); border-radius: 12px; padding: 14px 10px;
+            font-weight: 800; font-size: 1rem; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 6px;
+        }
+        .name.sel { border-color: var(--brand); background: var(--brand-soft); color: #136b49; }
+        .name .nb { font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; background: var(--amber-soft); color: var(--amber); }
+        .name.recent { border-style: dashed; }
+        .screen .foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 18px; }
+        .big-icon { font-size: 2.6rem; margin-bottom: 8px; }
+
+        /* ---------- modal ---------- */
+        .modal { position: fixed; inset: 0; background: rgba(15, 23, 42, .55); display: none; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
+        .modal.show { display: flex; }
+        .modal .dlg { background: var(--bg-surface); border-radius: 16px; max-width: 520px; width: 100%; padding: 22px; box-shadow: var(--shadow-pop); max-height: 90vh; overflow-y: auto; }
+        .modal h4 { font-size: 1.1rem; font-weight: 900; margin-bottom: 10px; }
+        .modal .body { color: var(--text-muted); font-weight: 700; line-height: 1.6; margin-bottom: 16px; white-space: pre-line; }
+        .modal .btns { display: grid; gap: 10px; }
+        .sumtable { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-weight: 700; }
+        .sumtable td { padding: 6px 4px; border-bottom: 1px solid var(--border); }
+        .sumtable td:last-child { text-align: right; font-variant-numeric: tabular-nums; font-weight: 900; }
+
+        .toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: #0F172A; color: #fff; padding: 12px 18px; border-radius: 10px; font-weight: 800; z-index: 60; display: none; max-width: 90vw; }
+        .toast.show { display: block; }
+        .busy { position: fixed; inset: 0; background: rgba(255,255,255,.6); display: none; align-items: center; justify-content: center; z-index: 70; font-weight: 900; font-size: 1.1rem; }
+        .busy.show { display: flex; }
+    </style>
+</head>
+
+<body>
+    <header>
+        <h1 id="hTitle">インライン検査</h1>
+        <span class="tag" id="hMachine">—</span>
+        <span class="tag mode" id="hMode">INLINE</span>
+        <span class="spacer"></span>
+        <span class="link-dot" id="hLink"><i></i><span id="hLinkText">—</span></span>
+        <span class="worker-chip" id="hWorker" style="display:none"></span>
+        <button class="lang" id="hLang" type="button">EN</button>
+        <span class="clock" id="hClock">--:--</span>
+    </header>
+
+    <div class="banner warn" id="bnRun"></div>
+    <div class="banner info" id="bnInfo"></div>
+
+    <!-- Step: choose inspector -->
+    <section class="screen" id="scrWorker">
+        <div class="box">
+            <h2 id="wTitle">検査者を選んでください</h2>
+            <p class="lead" id="wLead">名前をタップ（2人まで）</p>
+            <input class="search" id="wSearch" type="search" autocomplete="off">
+            <div class="names" id="wNames"></div>
+            <div class="foot">
+                <span class="muted-note" id="wSel"></span>
+                <button class="btn primary" id="wStart" type="button" disabled>開始</button>
+            </div>
+        </div>
+    </section>
+
+    <!-- Lock: session closed elsewhere (taken over by DCP) / another tablet / fatal -->
+    <section class="screen" id="scrLock">
+        <div class="box" style="text-align:center">
+            <div class="big-icon" id="lkIcon">🔒</div>
+            <h2 id="lkTitle"></h2>
+            <p class="lead" id="lkText"></p>
+            <div class="actions" style="max-width:420px;margin:0 auto" id="lkBtns"></div>
+        </div>
+    </section>
+
+    <!-- Main inline screen -->
+    <main id="scrMain">
+        <div class="grid">
+            <div>
+                <div class="card">
+                    <div class="product" id="pBox"><span class="empty" id="pEmpty"></span></div>
+                </div>
+                <div class="card">
+                    <h3><span id="nTitle">数量</span><span class="sub" id="nSub"></span></h3>
+                    <div class="nums">
+                        <div class="num"><div class="lbl" id="lReceived">受入数</div><div class="val" id="vReceived">0</div><div class="src" id="vSrc"></div></div>
+                        <div class="num ng"><div class="lbl" id="lNg">検査不良</div><div class="val" id="vNg">0</div></div>
+                        <div class="num good"><div class="lbl" id="lGood">良品</div><div class="val" id="vGood">0</div></div>
+                    </div>
+                    <div class="cutter-line" id="cutterLine"></div>
+                    <div class="manual" id="manualRow">
+                        <span id="lManual">受入数（手入力）</span>
+                        <input id="manualInput" type="number" inputmode="numeric" min="0">
+                    </div>
+                </div>
+                <div class="card">
+                    <h3><span id="dTitle">不良</span><span class="sub" id="dSub"></span></h3>
+                    <div class="defects" id="dGrid"></div>
+                </div>
+            </div>
+            <div>
+                <div class="card">
+                    <h3 id="iTitle">検査情報</h3>
+                    <div class="row2">
+                        <div class="field"><label id="lStart">開始時間</label><input id="fStart" type="time"></div>
+                        <div class="field"><label id="lDate">日付</label><input id="fDate" type="date"></div>
+                    </div>
+                    <div class="field">
+                        <label><span id="lPhoto">初物チェック写真</span> <span class="opt" id="lOpt">任意</span></label>
+                        <div class="photo">
+                            <img id="photoImg" alt="">
+                            <button class="btn ghost" id="photoBtn" type="button">📷 <span id="photoBtnText">撮影</span></button>
+                            <button class="btn ghost" id="photoDel" type="button" style="display:none">✕</button>
+                            <input id="photoInput" type="file" accept="image/*" capture="environment" style="display:none">
+                        </div>
+                    </div>
+                    <div class="field"><label id="lComment">コメント</label><textarea id="fComment"></textarea></div>
+                </div>
+                <div class="card actions">
+                    <button class="btn primary block" id="btnSubmit" type="button">提出</button>
+                    <button class="btn ghost block" id="btnWorker" type="button">検査者を変更</button>
+                    <button class="btn danger block" id="btnReset" type="button">リセット</button>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <div class="modal" id="mdl"><div class="dlg"><h4 id="mdlTitle"></h4><div id="mdlBody" class="body"></div><div class="btns" id="mdlBtns"></div></div></div>
+    <div class="toast" id="toast"></div>
+    <div class="busy" id="busy"><span id="busyText">…</span></div>
+
+    <script src="Kensa interactive OZE.js?v=1"></script>
+</body>
+
+</html>
