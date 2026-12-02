@@ -1066,7 +1066,8 @@ function registerDailyReportRoutes(app, client) {
         open.forEach((f) => {
           bySeverity[f.sev] = (bySeverity[f.sev] || 0) + 1;
         });
-        return res.json({ date: data.date, count: open.length, bySeverity });
+        // ids = every finding of the day (checked or not), so the bell can tell a NEW finding from an un-check.
+        return res.json({ date: data.date, count: open.length, bySeverity, ids: data.findings.map((f) => f.id) });
       }
       res.json(data);
     } catch (error) {
