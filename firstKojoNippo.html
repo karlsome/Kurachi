@@ -351,6 +351,11 @@
         /* Production tab: TR-W1000 temp / humidity */
         .trw-intro { font-size: 0.85rem; color: var(--text-muted); margin: -4px 0 12px; }
         .trw-status { display: inline-flex; align-items: center; gap: 8px; font-size: 0.85rem; font-weight: 700; padding: 6px 12px; border-radius: 999px; background: var(--bg-subtle); color: var(--text-soft); margin-bottom: 12px; }
+        .trw-status-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+        .trw-status-row .trw-status { margin-bottom: 0; }
+        .trw-refresh-btn { border: 1.5px solid var(--border); background: #FFFFFF; color: var(--text-main); font-weight: 800; font-size: 0.9rem; padding: 8px 16px; border-radius: 999px; cursor: pointer; min-height: 40px; }
+        .trw-refresh-btn:active:not(:disabled) { background: var(--bg-subtle); }
+        .trw-refresh-btn:disabled { color: var(--text-muted); cursor: default; }
         .trw-dot { width: 10px; height: 10px; border-radius: 50%; background: #9CA3AF; flex: none; }
         .trw-status-ok .trw-dot { background: var(--brand); }
         .trw-status-bad { background: #FEF2F2; color: #B91C1C; }

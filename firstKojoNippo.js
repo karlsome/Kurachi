@@ -7071,7 +7071,7 @@ function trwCheckQueue(queue) {
 }
 
 // Live values while the Production tab is open
-function startTrwLivePolling() {
+function startTrwLivePolling(readNow = true) {
     if (trw.pollTimer) return;
     const tick = async () => {
         if (document.visibilityState === 'visible') {
@@ -7079,8 +7079,26 @@ function startTrwLivePolling() {
             if (state.currentMainTab === 5) renderProductionTab();
         }
     };
-    tick();
+    if (readNow) tick();
     trw.pollTimer = setInterval(tick, TRW_LIVE_POLL_MS);
+}
+
+// Production tab 更新 button: read now and restart the 15 s timer from this moment
+let trwManualRefreshBusy = false;
+async function refreshTrwNow() {
+    if (trwManualRefreshBusy) return;
+    trwManualRefreshBusy = true;
+    renderProductionTab();
+    try {
+        await fetchTrwLive();
+    } finally {
+        trwManualRefreshBusy = false;
+        if (trw.pollTimer) {
+            stopTrwLivePolling();
+            startTrwLivePolling(false);
+        }
+        renderProductionTab();
+    }
 }
 
 function stopTrwLivePolling() {
@@ -7138,7 +7156,12 @@ function renderProductionTab() {
         </tr>`).join('');
 
     box.innerHTML = `
-        <div class="trw-status trw-status-${statusClass}"><span class="trw-dot"></span>${escapeHtml(statusText)}</div>
+        <div class="trw-status-row">
+            <div class="trw-status trw-status-${statusClass}"><span class="trw-dot"></span>${escapeHtml(statusText)}</div>
+            <button type="button" class="trw-refresh-btn" onclick="refreshTrwNow()" ${trwManualRefreshBusy ? 'disabled' : ''}>
+                ${trwManualRefreshBusy ? '読込中... (Loading)' : '⟳ 更新 (Refresh)'}
+            </button>
+        </div>
         <div class="trw-tiles">${tiles}</div>
         ${runningHtml}
         <h3 class="trw-sub">記録 (Recorded per roll) <span>室温 / 湿度 / 炉1 / 炉2 / 炉3</span></h3>
