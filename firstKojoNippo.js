@@ -6918,7 +6918,9 @@ async function fetchProductionQueue() {
 const TRW_IP_LOOKUP_URL = 'https://script.google.com/macros/s/AKfycbyC6-KiT3xwGiahhzhB-L-OOL8ufG0WqnT5mjEelGBKGnbiqVAS6qjT78FlzBUHqTn3Gg/exec';
 const TRW_PORT = 5056;
 const TRW_FETCH_TIMEOUT_MS = 2500;
-const TRW_LIVE_POLL_MS = 5000;
+// Production tab display only (no saving): one read every 15 s while the tab is open.
+// Start / end readings never use this: they read the recorder fresh at that exact moment.
+const TRW_LIVE_POLL_MS = 15000;
 // A finished roll gets an end reading only if the tablet sees it finish within this time.
 // Later than that the oven may have changed, so no reading is better than a wrong one.
 const TRW_END_WINDOW_MS = 5 * 60 * 1000;
@@ -7103,7 +7105,7 @@ function renderProductionTab() {
 
     // Live tiles
     const values = trw.live?.values || {};
-    const fresh = trw.liveAt && (Date.now() - trw.liveAt) < TRW_LIVE_POLL_MS * 3;
+    const fresh = trw.liveAt && (Date.now() - trw.liveAt) < TRW_LIVE_POLL_MS * 2 + 5000; // 2 missed polls -> show as not live
     const statusClass = trw.online && fresh ? 'ok' : (trw.liveAt ? 'bad' : 'wait');
     const statusText = trw.online && fresh
         ? `接続中 (Live) · ${new Date(trw.liveAt).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
