@@ -47783,6 +47783,72 @@ app.post('/api/production/queue/temperature-snapshot', async (req, res) => {
   }
 });
 
+// 第一工場 Tablet 1: TR-W1000 temp/humidity reading (PSA2 miniPC, ioT/trw_ocr :5056) taken at the
+// moment a roll starts or finishes. Stored on the roll as trwReadings.start / trwReadings.end.
+// An existing reading is kept unless force is true (worker confirmed the real start).
+const TRW_READING_NUMBER_FIELDS = ['ambientTemp', 'ambientHumidity', 'ovenTemp1', 'ovenTemp2', 'ovenTemp3'];
+
+function cleanTrwReading(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const out = {};
+  let hasValue = false;
+  for (const k of TRW_READING_NUMBER_FIELDS) {
+    const v = raw[k];
+    if (v === null || v === undefined || v === '') {
+      out[k] = null;
+    } else {
+      const n = Number(v);
+      out[k] = Number.isFinite(n) ? n : null;
+      if (out[k] !== null) hasValue = true;
+    }
+  }
+  if (!hasValue) return null;
+  const capturedAt = new Date(raw.capturedAt);
+  out.capturedAt = isNaN(capturedAt.getTime()) ? new Date() : capturedAt;
+  const eventAt = raw.eventAt ? new Date(raw.eventAt) : null;
+  out.eventAt = eventAt && !isNaN(eventAt.getTime()) ? eventAt : null;
+  out.lateSec = out.eventAt ? Math.round((out.capturedAt.getTime() - out.eventAt.getTime()) / 1000) : null;
+  out.ocrStatus = typeof raw.ocrStatus === 'string' ? raw.ocrStatus.slice(0, 20) : '';
+  out.sourceIp = typeof raw.sourceIp === 'string' ? raw.sourceIp.slice(0, 45) : '';
+  out.device = 'TR-W1000';
+  out.savedAt = new Date();
+  return out;
+}
+
+app.post('/api/production/queue/trw-reading', async (req, res) => {
+  try {
+    const { _id, phase, reading, force } = req.body || {};
+    if (!_id) return res.status(400).json({ error: '_id is required' });
+    if (phase !== 'start' && phase !== 'end') return res.status(400).json({ error: "phase must be 'start' or 'end'" });
+    const clean = cleanTrwReading(reading);
+    if (!clean) return res.status(400).json({ error: 'reading has no values' });
+
+    const db = client.db('submittedDB');
+    const productionCol = db.collection('firstFactoryProduction');
+    const queueCol = db.collection('firstFactoryQueue');
+
+    let id = _id;
+    try { if (ObjectId.isValid(_id)) id = new ObjectId(_id); } catch { id = _id; }
+
+    const field = `trwReadings.${phase}`;
+    const filter = force ? { _id: id } : { _id: id, [field]: { $exists: false } };
+    const update = { $set: { [field]: clean, updatedAt: new Date() } };
+
+    const r1 = await productionCol.updateOne(filter, update);
+    const r2 = await queueCol.updateOne(filter, update);
+    const saved = r1.modifiedCount > 0 || r2.modifiedCount > 0;
+
+    if (saved) {
+      console.log(`🌡️ trwReadings.${phase} saved for roll ${_id}${force ? ' (forced)' : ''}:`,
+        TRW_READING_NUMBER_FIELDS.map(k => clean[k]).join(' / '));
+    }
+    res.json({ success: true, saved, phase, reading: clean });
+  } catch (error) {
+    console.error('❌ Error in POST /api/production/queue/trw-reading:', error);
+    res.status(500).json({ error: 'Failed to save TR-W1000 reading' });
+  }
+});
+
 // Skip / scrap lot or item
 app.post('/api/production/queue/skip', async (req, res) => {
   try {
