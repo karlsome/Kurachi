@@ -46295,7 +46295,7 @@ app.get('/api/production/status', async (req, res) => {
       query.machine = machine;
     }
 
-    const records = await productionCollection.find(query).toArray();
+    const records = await productionCollection.find(query, { projection: { 'trwReadings.perMinute': 0 } }).toArray();
     const excludedRolls = await submittedDb.collection('firstFactoryExcludedRolls').find({ date }).toArray();
     const setupRecords = await submittedDb.collection('firstFactorySetupLog').find(machine ? { date, machine } : { date }).toArray();
     res.json({ success: true, records, excludedRolls, setupRecords });
@@ -46453,7 +46453,7 @@ async function closeFirstFactoryDay(date, { force = false } = {}) {
   const queueCol = db.collection('firstFactoryQueue');
   const exclCol = db.collection('firstFactoryExcludedRolls');
 
-  const prodDocs = await prodCol.find({ date }).toArray();
+  const prodDocs = await prodCol.find({ date }, { projection: { 'trwReadings.perMinute': 0 } }).toArray();
   const prodByItem = new Map();
   prodDocs.forEach(doc => { if (doc.itemId) prodByItem.set(String(doc.itemId), doc); });
   const alreadyExcluded = new Set((await exclCol.find({ date }).project({ itemId: 1 }).toArray()).map(x => String(x.itemId)));
@@ -47173,15 +47173,17 @@ app.get('/api/production/queue', async (req, res) => {
     const productionCol = db.collection('firstFactoryProduction');
     const queueCol = db.collection('firstFactoryQueue');
 
+    // Per-minute TR-W1000 readings can be hundreds per roll: tablets reload this list often, so leave them out
+    const listProjection = { projection: { 'trwReadings.perMinute': 0 } };
     let queue = await productionCol
-      .find(query)
+      .find(query, listProjection)
       .sort({ queuePosition: 1, createdAt: 1 })
       .toArray();
 
     // Fallback to firstFactoryQueue if no records found in firstFactoryProduction
     if (!queue || queue.length === 0) {
       queue = await queueCol
-        .find(query)
+        .find(query, listProjection)
         .sort({ queuePosition: 1, createdAt: 1 })
         .toArray();
     }
@@ -47815,13 +47817,38 @@ function cleanTrwReading(raw) {
   return out;
 }
 
+// Per-minute readings (from the miniPC's minute log) for one roll, cleaned. Max 24 h of minutes.
+function cleanTrwMinutes(list) {
+  if (!Array.isArray(list)) return null;
+  const out = [];
+  for (const raw of list.slice(0, 1440)) {
+    const at = new Date(raw && raw.at);
+    if (isNaN(at.getTime())) continue;
+    const entry = { at, ocrStatus: typeof raw.ocrStatus === 'string' ? raw.ocrStatus.slice(0, 20) : '' };
+    let has = false;
+    for (const k of TRW_READING_NUMBER_FIELDS) {
+      const n = raw[k] === null || raw[k] === undefined || raw[k] === '' ? null : Number(raw[k]);
+      entry[k] = Number.isFinite(n) ? n : null;
+      if (entry[k] !== null) has = true;
+    }
+    if (has) out.push(entry);
+  }
+  out.sort((x, y) => x.at - y.at);
+  return out;
+}
+
+// Body: { _id, phase: 'start'|'end', reading?, perMinute?, force? }
+// - reading   -> trwReadings.<phase>
+// - perMinute -> trwReadings.perMinute + perMinuteCount (sent once, when the roll has finished)
+// Everything goes in ONE update. A part that is already stored is kept unless force is true.
 app.post('/api/production/queue/trw-reading', async (req, res) => {
   try {
-    const { _id, phase, reading, force } = req.body || {};
+    const { _id, phase, reading, perMinute, force } = req.body || {};
     if (!_id) return res.status(400).json({ error: '_id is required' });
     if (phase !== 'start' && phase !== 'end') return res.status(400).json({ error: "phase must be 'start' or 'end'" });
-    const clean = cleanTrwReading(reading);
-    if (!clean) return res.status(400).json({ error: 'reading has no values' });
+    const clean = reading ? cleanTrwReading(reading) : null;
+    const minutes = perMinute !== undefined ? cleanTrwMinutes(perMinute) : null;
+    if (!clean && !minutes) return res.status(400).json({ error: 'nothing to save (no reading values, no perMinute)' });
 
     const db = client.db('submittedDB');
     const productionCol = db.collection('firstFactoryProduction');
@@ -47830,22 +47857,53 @@ app.post('/api/production/queue/trw-reading', async (req, res) => {
     let id = _id;
     try { if (ObjectId.isValid(_id)) id = new ObjectId(_id); } catch { id = _id; }
 
-    const field = `trwReadings.${phase}`;
-    const filter = force ? { _id: id } : { _id: id, [field]: { $exists: false } };
-    const update = { $set: { [field]: clean, updatedAt: new Date() } };
+    const current = await productionCol.findOne({ _id: id }, { projection: { 'trwReadings.start': 1, 'trwReadings.end': 1, 'trwReadings.perMinuteCount': 1 } })
+      || await queueCol.findOne({ _id: id }, { projection: { 'trwReadings.start': 1, 'trwReadings.end': 1, 'trwReadings.perMinuteCount': 1 } });
+    if (!current) return res.status(404).json({ error: 'Roll not found' });
+    const have = current.trwReadings || {};
 
-    const r1 = await productionCol.updateOne(filter, update);
-    const r2 = await queueCol.updateOne(filter, update);
-    const saved = r1.modifiedCount > 0 || r2.modifiedCount > 0;
-
-    if (saved) {
-      console.log(`🌡️ trwReadings.${phase} saved for roll ${_id}${force ? ' (forced)' : ''}:`,
-        TRW_READING_NUMBER_FIELDS.map(k => clean[k]).join(' / '));
+    const set = {};
+    if (clean && (force || !have[phase])) set[`trwReadings.${phase}`] = clean;
+    if (minutes && (force || have.perMinuteCount === undefined || have.perMinuteCount === null)) {
+      set['trwReadings.perMinute'] = minutes;
+      set['trwReadings.perMinuteCount'] = minutes.length;
     }
-    res.json({ success: true, saved, phase, reading: clean });
+    if (!Object.keys(set).length) return res.json({ success: true, saved: false, reason: 'already stored' });
+    set.updatedAt = new Date();
+
+    await productionCol.updateOne({ _id: current._id }, { $set: set });
+    await queueCol.updateOne({ _id: current._id }, { $set: set });
+
+    console.log(`🌡️ TR-W1000 saved for roll ${_id}: ${Object.keys(set).filter(k => k !== 'updatedAt').join(', ')}` +
+      (minutes && set['trwReadings.perMinute'] ? ` (${minutes.length} min)` : '') + (force ? ' (forced)' : ''));
+    res.json({
+      success: true,
+      saved: true,
+      phase,
+      reading: set[`trwReadings.${phase}`] || null,
+      perMinuteCount: set['trwReadings.perMinuteCount'] ?? null
+    });
   } catch (error) {
     console.error('❌ Error in POST /api/production/queue/trw-reading:', error);
     res.status(500).json({ error: 'Failed to save TR-W1000 reading' });
+  }
+});
+
+// One roll's per-minute readings (the queue list leaves them out)
+app.get('/api/production/queue/trw-minutes', async (req, res) => {
+  try {
+    const { _id } = req.query;
+    if (!_id) return res.status(400).json({ error: '_id is required' });
+    let id = _id;
+    try { if (ObjectId.isValid(_id)) id = new ObjectId(_id); } catch { id = _id; }
+    const db = client.db('submittedDB');
+    const doc = await db.collection('firstFactoryProduction').findOne({ _id: id }, { projection: { trwReadings: 1 } })
+      || await db.collection('firstFactoryQueue').findOne({ _id: id }, { projection: { trwReadings: 1 } });
+    if (!doc) return res.status(404).json({ error: 'Roll not found' });
+    res.json({ success: true, perMinute: doc.trwReadings?.perMinute || [], start: doc.trwReadings?.start || null, end: doc.trwReadings?.end || null });
+  } catch (error) {
+    console.error('❌ Error in GET /api/production/queue/trw-minutes:', error);
+    res.status(500).json({ error: 'Failed to load per-minute readings' });
   }
 });
 

@@ -6914,6 +6914,8 @@ async function fetchProductionQueue() {
 // When a roll starts or finishes, this tablet reads it once and saves it on the roll:
 //   trwReadings.start / trwReadings.end  (firstFactoryProduction + firstFactoryQueue)
 // Each reading: ambientTemp, ambientHumidity, ovenTemp1-3, capturedAt, eventAt, lateSec, ocrStatus.
+// When the roll has finished, its per-minute readings from the miniPC's log are added once:
+//   trwReadings.perMinute: [{ at, ambientTemp, ..., ocrStatus }], trwReadings.perMinuteCount
 // -----------------------------------------------------
 const TRW_IP_LOOKUP_URL = 'https://script.google.com/macros/s/AKfycbyC6-KiT3xwGiahhzhB-L-OOL8ufG0WqnT5mjEelGBKGnbiqVAS6qjT78FlzBUHqTn3Gg/exec';
 const TRW_PORT = 5056;
@@ -6924,6 +6926,9 @@ const TRW_LIVE_POLL_MS = 15000;
 // A finished roll gets an end reading only if the tablet sees it finish within this time.
 // Later than that the oven may have changed, so no reading is better than a wrong one.
 const TRW_END_WINDOW_MS = 5 * 60 * 1000;
+// Per-minute readings are uploaded ONCE per roll, when it has finished (trwReadings.perMinute).
+// If this tablet missed the end, it fills them in later while the miniPC still has its log.
+const TRW_MINUTES_BACKFILL_MS = 2 * 24 * 3600 * 1000;
 const TRW_FIELDS = [
     { key: 'ambientTemp', label: '室温', en: 'Ambient', unit: '°C' },
     { key: 'ambientHumidity', label: '湿度', en: 'Humidity', unit: '%' },
@@ -7009,36 +7014,69 @@ function buildTrwReading(data, eventEpoch) {
     return reading;
 }
 
-// Read the recorder now and save it as the roll's start / end reading.
-async function saveTrwReading(item, phase, eventEpoch, force = false) {
+// Per-minute readings the miniPC logged between two times (its log keeps 3 days).
+// Returns an array (possibly empty), or null when the miniPC could not be asked (retry later).
+async function fetchTrwMinutes(fromEpoch, toEpoch) {
+    const ip = await resolveTrwIp();
+    if (!ip) return null;
+    try {
+        const controller = new AbortController();
+        const t = setTimeout(() => controller.abort(), 8000);
+        const res = await fetch(`http://${ip}:${TRW_PORT}/api/trw/minutes?from=${Math.floor(fromEpoch)}&to=${Math.ceil(toEpoch)}`, { signal: controller.signal, cache: 'no-store' });
+        clearTimeout(t);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success || !Array.isArray(data.minutes)) throw new Error(data.error || `HTTP ${res.status}`);
+        return data.minutes;
+    } catch (err) {
+        console.warn(`⚠️ TR-W1000: could not get per-minute log from ${ip}:`, err.message);
+        return null;
+    }
+}
+
+// Save TR-W1000 data on a roll in ONE request:
+//   withReading -> read the recorder now, save as trwReadings.<phase>
+//   withMinutes -> (finished rolls) the roll's minutes from start to end, saved as trwReadings.perMinute
+async function saveTrwReading(item, phase, eventEpoch, force = false, opts = {}) {
     if (!item || !item._id) return false;
+    const withReading = opts.withReading !== false;
+    const withMinutes = Boolean(opts.withMinutes);
     const key = `${item._id}:${phase}`;
     if (trw.pending.has(key)) return false;
     trw.pending.add(key);
     try {
-        const reading = buildTrwReading(await fetchTrwLive(), eventEpoch);
-        if (!reading) {
-            console.warn(`⚠️ TR-W1000: no reading for roll ${item._id} (${phase}) - ${trw.error || 'no values'}; will retry on the next queue update`);
-            return false;
+        const body = { _id: item._id, phase, force };
+        if (withReading) {
+            const reading = buildTrwReading(await fetchTrwLive(), eventEpoch);
+            if (reading) body.reading = reading;
+            else console.warn(`⚠️ TR-W1000: no reading for roll ${item._id} (${phase}) - ${trw.error || 'no values'}; will retry on the next queue update`);
         }
+        if (withMinutes) {
+            const minutes = await fetchTrwMinutes(item.startEpoch, trwRollEndEpoch(item));
+            if (minutes) body.perMinute = minutes;
+        }
+        if (!body.reading && !body.perMinute) return false;
+
         const res = await fetch(`${serverURL}/api/production/queue/trw-reading`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ _id: item._id, phase, reading, force })
+            body: JSON.stringify(body)
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
-        // Keep the local copy in step (the server keeps an existing reading unless forced)
+        // Keep the local copy in step (the server keeps what is already stored unless forced)
         if (data.saved) {
-            item.trwReadings = { ...(item.trwReadings || {}), [phase]: data.reading };
-            const local = (state.stagingQueue || []).find(q => String(q._id) === String(item._id));
-            if (local && local !== item) local.trwReadings = { ...(local.trwReadings || {}), [phase]: data.reading };
-            console.log(`🌡️ TR-W1000 ${phase} reading saved for [${item.hinban || item.kizai}] Roll #${item.rollIndex}`, data.reading);
+            const patch = {};
+            if (data.reading) patch[phase] = data.reading;
+            if (data.perMinuteCount !== null && data.perMinuteCount !== undefined) patch.perMinuteCount = data.perMinuteCount;
+            for (const target of [item, (state.stagingQueue || []).find(q => String(q._id) === String(item._id))]) {
+                if (target) target.trwReadings = { ...(target.trwReadings || {}), ...patch };
+            }
+            console.log(`🌡️ TR-W1000 saved for [${item.hinban || item.kizai}] Roll #${item.rollIndex}:`, patch);
         }
         if (state.currentMainTab === 5) renderProductionTab();
         return true;
     } catch (err) {
-        console.warn(`⚠️ TR-W1000: could not save ${phase} reading for roll ${item._id}:`, err.message);
+        console.warn(`⚠️ TR-W1000: could not save ${phase} data for roll ${item._id}:`, err.message);
         return false;
     } finally {
         trw.pending.delete(key);
@@ -7061,10 +7099,16 @@ function trwCheckQueue(queue) {
         const running = it.status === 'in-progress' || it.status === 'active';
         if (running && !readings.start) {
             saveTrwReading(it, 'start', it.startEpoch || null);
-        } else if ((it.status === 'completed' || it.status === 'scrapped') && !readings.end) {
+        } else if (it.status === 'completed' || it.status === 'scrapped') {
             const endEpoch = trwRollEndEpoch(it);
-            if (endEpoch && now - endEpoch >= 0 && now - endEpoch <= TRW_END_WINDOW_MS) {
-                saveTrwReading(it, 'end', endEpoch);
+            if (!endEpoch || now < endEpoch) continue;
+            // End reading: only right after the end (later the oven may have changed)
+            const needEnd = !readings.end && now - endEpoch <= TRW_END_WINDOW_MS;
+            // Per-minute: any time while the miniPC still has the log (it keeps 3 days)
+            const needMinutes = (readings.perMinuteCount === undefined || readings.perMinuteCount === null)
+                && it.startEpoch && now - endEpoch <= TRW_MINUTES_BACKFILL_MS;
+            if (needEnd || needMinutes) {
+                saveTrwReading(it, 'end', endEpoch, false, { withReading: needEnd, withMinutes: needMinutes });
             }
         }
     }
@@ -7153,6 +7197,7 @@ function renderProductionTab() {
             <td>${rollName(q)}${q.status === 'scrapped' ? ' <span class="trw-scrapped">廃棄</span>' : ''}</td>
             <td>${trwReadingCells(q.trwReadings?.start)}</td>
             <td>${trwReadingCells(q.trwReadings?.end)}</td>
+            <td class="trw-min-count">${(q.trwReadings?.perMinuteCount ?? null) === null ? '<span class="trw-none">—</span>' : `${q.trwReadings.perMinuteCount} 分`}</td>
         </tr>`).join('');
 
     box.innerHTML = `
@@ -7167,7 +7212,7 @@ function renderProductionTab() {
         <h3 class="trw-sub">記録 (Recorded per roll) <span>室温 / 湿度 / 炉1 / 炉2 / 炉3</span></h3>
         ${done.length ? `
         <div class="trw-table-wrap"><table class="trw-table">
-            <thead><tr><th>品番 / ロール</th><th>開始時 (Start)</th><th>終了時 (End)</th></tr></thead>
+            <thead><tr><th>品番 / ロール</th><th>開始時 (Start)</th><th>終了時 (End)</th><th>毎分 (Per min)</th></tr></thead>
             <tbody>${rows}</tbody>
         </table></div>` : `<p class="trw-none">この日の完了ロールはまだありません (No finished rolls yet)</p>`}
     `;
