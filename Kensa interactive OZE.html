@@ -133,6 +133,28 @@
         .btn:disabled { opacity: .45; }
         .actions { display: grid; gap: 10px; }
 
+        /* ---------- labels / boxes ---------- */
+        .btn.print { background: var(--blue); color: #fff; font-size: 1.1rem; padding: 18px; }
+        .btn.print:active { background: #2359c9; }
+        .btn.print.printing { background: var(--text-soft); }
+        .btn.print.ok { background: var(--brand); }
+        .btn.print.err { background: var(--red); }
+        .boxes { display: grid; gap: 8px; margin-top: 12px; }
+        .boxrow { display: flex; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 9px 10px; background: var(--bg-subtle); }
+        .boxrow .bid { font-weight: 800; font-size: 0.85rem; font-variant-numeric: tabular-nums; word-break: break-all; }
+        .boxrow .bq { margin-left: auto; font-weight: 900; font-size: 1.05rem; white-space: nowrap; }
+        .lay { font-size: 0.7rem; font-weight: 900; padding: 3px 8px; border-radius: 999px; white-space: nowrap; }
+        .lay.final { background: var(--brand-soft); color: var(--brand); }
+        .lay.saiPending { background: var(--amber-soft); color: var(--amber); }
+        .lay.spare, .lay.none { background: var(--bg-inset); color: var(--text-muted); }
+        .boxrow .rp { border: 1px solid var(--border-strong); background: var(--bg-surface); border-radius: 8px; padding: 6px 10px; font-weight: 800; font-size: 0.8rem; }
+        .choice { display: grid; gap: 10px; }
+        .choice .btn { justify-content: space-between; text-align: left; }
+        .choice .btn small { font-weight: 700; opacity: .85; }
+        .qtyrow { display: flex; gap: 10px; align-items: center; margin: 6px 0 4px; }
+        .qtyrow input { flex: 1; font-size: 1.6rem; font-weight: 900; padding: 10px 12px; border: 1.5px solid var(--border-strong); border-radius: 10px; text-align: right; }
+        .warnline { color: #8a5a06; background: var(--amber-soft); border-radius: 8px; padding: 8px 10px; font-weight: 800; font-size: 0.85rem; margin-bottom: 10px; }
+
         /* ---------- full-screen panels (worker step, lock, blocked) ---------- */
         .screen { flex: 1; min-height: 0; overflow-y: auto; display: none; padding: 28px 18px; }
         .screen.show { display: block; }
@@ -250,6 +272,12 @@
                         </div>
                     </div>
                     <div class="field"><label id="lComment">コメント</label><textarea id="fComment"></textarea></div>
+                </div>
+                <div class="card">
+                    <h3><span id="bTitle">ラベル</span><span class="sub" id="bSub"></span></h3>
+                    <button class="btn print block" id="btnPrint" type="button">🏷 <span id="btnPrintText">ラベル印刷</span></button>
+                    <div class="boxes" id="boxList"></div>
+                    <div class="muted-note" id="boxEmpty"></div>
                 </div>
                 <div class="card actions">
                     <button class="btn primary block" id="btnSubmit" type="button">提出</button>

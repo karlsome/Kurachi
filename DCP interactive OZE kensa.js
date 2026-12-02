@@ -215,6 +215,71 @@
     window.printLabel = guarded;
     try { printLabel = guarded; } catch (e) { }   // the global binding used by the button handlers
   }
+  // D7 / D11: 検査 checkbox ON and no inline kensa -> the box gets a kensa stage (kind 'dcp') with the inspector
+  // in 検査者; the server answers the layout (saiPending for new staff, else final) and the label shows the mark.
+  // Server unreachable -> no stage, no mark: the label stays a plain press label (never a wrong 検査済).
+  var MARKS_KEY = function () { return prefix() + 'ozeKensaMarks'; };
+  function readMarks() { try { return JSON.parse(localStorage.getItem(MARKS_KEY()) || '{}') || {}; } catch (e) { return {}; } }
+  function saveMark(boxId, mark) {
+    var m = readMarks(); m[boxId] = mark;
+    var k = Object.keys(m); if (k.length > 60) k.slice(0, k.length - 60).forEach(function (x) { delete m[x]; });
+    try { localStorage.setItem(MARKS_KEY(), JSON.stringify(m)); } catch (e) { }
+  }
+  function kensaOn() { var cb = $('enable-inputs'); return !!(cb && cb.checked); }
+  function inspectors() {
+    return String((($('Kensa Name') || {}).value) || '').split(/[,、，]/).map(function (x) { return x.trim(); }).filter(Boolean).slice(0, 2);
+  }
+  function dcpStage(body) {
+    if (K.active || !kensaOn()) return null;
+    var w = inspectors(); if (!w.length) return null;
+    var run = body.runId || 'norun';
+    var q = int(body.qtyLabel);
+    return { stageUid: 'kst-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), process: 'kensa', kind: 'dcp',
+      workers: w, sessionId: ('dcp-' + run).slice(0, 64), machine: UNIT, qtyIn: q, ngTotal: 0, defects: [], qtyOut: q };
+  }
+  function wrapPrintPath() {
+    if (typeof window.postOzeBox === 'function' && !window.postOzeBox.__ozeKensa) {
+      var origPost = window.postOzeBox;
+      var p = async function (body) {
+        var st = body && !body.stage ? dcpStage(body) : null;
+        if (!st) return origPost.apply(this, arguments);
+        var res = await fetchNative(server() + '/api/oze-boxes', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({}, body, { stage: st })),
+          signal: AbortSignal.timeout(5000)
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        var doc = await res.json();
+        if (!doc || !doc.boxId) throw new Error('no boxId');
+        saveMark(doc.boxId, doc.layout === 'saiPending' ? '再検査待ち' : doc.layout === 'final' ? '検査済' : '');
+        return doc.boxId;
+      };
+      p.__ozeKensa = true;
+      window.postOzeBox = p;
+      try { postOzeBox = p; } catch (e) { }
+    }
+    if (typeof window.sendBrotherPrint === 'function' && !window.sendBrotherPrint.__ozeKensa) {
+      var origSend = window.sendBrotherPrint;
+      var sp = function (query) {
+        try {
+          var m = /(?:^|&)barcode_barcode=([^&]*)/.exec(query || '');
+          var qr = m ? decodeURIComponent(m[1]) : '';
+          var boxId = qr.split(',')[2] || '';
+          var mark = boxId ? readMarks()[boxId] : '';
+          if (mark) {
+            query = query.replace(/&text_setsubi=([^&]*)/, function (all, v) {
+              var name = ''; try { name = decodeURIComponent(v); } catch (e) { name = v; }
+              if (name.indexOf(mark) === 0) return all;
+              return '&text_setsubi=' + encodeURIComponent(mark + ' ' + name);
+            });
+          }
+        } catch (e) { console.warn('[DCP OZE kensa] mark not added', e); }
+        return origSend.call(this, query);
+      };
+      sp.__ozeKensa = true;
+      window.sendBrotherPrint = sp;
+      try { sendBrotherPrint = sp; } catch (e) { }
+    }
+  }
   function startSse() {
     try {
       var src = new EventSource(server() + '/sse/factory/' + encodeURIComponent(FACTORY));
@@ -231,7 +296,7 @@
   }
 
   function init() {
-    injectCss(); guardPrint();
+    injectCss(); guardPrint(); wrapPrintPath();
     poll(); startSse();
     setInterval(tick, 2000);
     setInterval(poll, 30000);

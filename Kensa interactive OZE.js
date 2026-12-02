@@ -11,7 +11,11 @@
        and a dead tablet's work can be continued on DCP (P6);
      - defects = 不良管理 kensa list (/resolvedDefectList?process=kensaDB), not counter-1..12;
      - 初物 photo optional; submit -> POST /api/oze-kensa/submit.
-   Not in P3: label printing (P5), hand-over button (P6), solo / sai (P7), break / maintenance / call leader.
+   P5 labels: kensa prints every box of the run (DCP does not while this session exists). Box ID from
+     POST /api/oze-boxes with a kensa stage; the server answers the layout (final = 検査済, saiPending = 再検査待ち for
+     new staff). Same .lbx and fields as DCP's print; the mark + box ID go into text_setsubi, QR = 品番,qty,boxId.
+     Print route like DCP: the cutter's miniPC :5002/print (printer = setsubiDB labelPrinterIP), else Smooth Print.
+   Not yet: hand-over button (P6), solo / sai (P7), break / maintenance / call leader.
    SCNA is refused: SCNA has its own page ("Kensa interactive.html").
    ============================================================================ */
 (function () {
@@ -29,6 +33,9 @@
   var LS_KEY = 'ozeKensaInline:' + FACTORY + ':' + UNIT;
   var RECENT_KEY = 'ozeKensaRecentWorkers:' + FACTORY;
   var HEARTBEAT_MS = 20000, POLL_MS = 15000, MAX_WORKERS = 2;
+  // the machine's IP (= its miniPC, the print PC) — same Apps Script lookup DCP interactive uses
+  var IP_URL = 'https://script.google.com/macros/s/AKfycbyC6-KiT3xwGiahhzhB-L-OOL8ufG0WqnT5mjEelGBKGnbiqVAS6qjT78FlzBUHqTn3Gg/exec';
+  var PRINT_PORT = 5002;
 
   /* ---------------- text (ja / en) ---------------- */
   var TXT = {
@@ -109,9 +116,45 @@
     saving: ['保存中…', 'Saving…'],
     resetTitle: ['リセットしますか？', 'Reset?'],
     resetText: ['この検査の不良数・写真・コメントを消して、検査を終了します（提出されません）。', 'Clears this inspection\'s defects, photo and comment and ends it (nothing is submitted).'],
-    changeBlocked: ['不良を入力済みです。提出してから検査者を変更してください。', 'Defects are already counted. Submit first, then change the inspector.'],
+    changeBlocked: ['不良またはラベルが入力済みです。提出してから検査者を変更してください。', 'Defects or labels already recorded. Submit first, then change the inspector.'],
+    resetBoxes: ['印刷済みのラベル {0} 枚はそのまま残ります（箱の記録は消えません）。', 'The {0} printed labels stay valid (the box records are kept).'],
     sessionFail: ['サーバーに接続できません。再試行中…', 'Cannot reach the server. Retrying…'],
-    newbieNote: ['新人のため、ラベルは「再検査待ち」になります', 'New staff: labels print as 再検査待ち']
+    newbieNote: ['新人のため、ラベルは「再検査待ち」になります', 'New staff: labels print as 再検査待ち'],
+    labels: ['ラベル', 'Labels'],
+    labelsSub: ['{0} 箱 · {1} 個', '{0} boxes · {1} pcs'],
+    printLabel: ['ラベル印刷', 'Print label'],
+    printing: ['印刷中…', 'Printing…'],
+    printOk: ['✓ 印刷しました', '✓ Printed'],
+    printErr: ['✕ 印刷エラー', '✕ Print error'],
+    noBoxes: ['まだ印刷していません', 'Nothing printed yet'],
+    boxTitle: ['ラベル印刷', 'Print label'],
+    boxInfo: ['未箱詰めの良品: {0} 個 · 収容数 {1}', 'Good not boxed yet: {0} pcs · box qty {1}'],
+    full: ['満箱', 'Full box'],
+    fullSub: ['{0} 個', '{0} pcs'],
+    partial: ['部分箱（数を入力）', 'Partial box (enter qty)'],
+    partialSub: ['満箱にならない時', 'when the box is not full'],
+    reprint: ['再印刷', 'Reprint'],
+    reprintSub: ['同じボックスIDで', 'same box ID'],
+    qtyTitle: ['部分箱の数', 'Partial box quantity'],
+    qtyOk: ['この数で印刷', 'Print this quantity'],
+    overGood: ['箱の合計が良品数より {0} 個多くなります', 'Boxes would hold {0} pcs more than the good count'],
+    noCapacity: ['収容数がマスターにありません。部分箱で数を入力してください。', 'No box qty in the master. Use partial and enter the quantity.'],
+    noIdPrinted: ['ボックスIDなしで印刷しました（サーバー未接続）', 'Printed without a box ID (server unreachable)'],
+    printerError: ['プリンターのエラー: {0}', 'Printer error: {0}'],
+    layFinal: ['検査済', 'Inspected'],
+    laySai: ['再検査待ち', 'Re-inspection'],
+    laySpare: ['予備', 'Spare'],
+    layNone: ['IDなし', 'no ID'],
+    reprintPick: ['再印刷する箱', 'Box to reprint'],
+    leftTitle: ['箱に入っていない良品があります', 'Good pieces not in a box'],
+    leftText: ['良品 {0} 個のうち {1} 個が未箱詰めです。', '{1} of {0} good pieces are not in a box.'],
+    leftPrint: ['部分箱 {0} 個を印刷', 'Print a partial box of {0}'],
+    leftKeep: ['在庫として残す', 'Keep as stock (在庫)'],
+    back: ['戻る', 'Back'],
+    overTitle: ['ラベルが良品より多いです', 'More labelled than good'],
+    overText: ['箱の合計 {0} 個 > 良品 {1} 個。不良数と箱を確認してください。', 'Boxes {0} pcs > good {1} pcs. Check the defects and boxes.'],
+    submitAnyway: ['このまま提出', 'Submit anyway'],
+    sumBoxes: ['ラベル', 'Labels']
   };
   function lang() { try { return localStorage.getItem('appLanguage') === 'en' ? 'en' : 'ja'; } catch (e) { return 'ja'; } }
   function t(key) {
@@ -167,7 +210,11 @@
     lastLive: null,         // last live block of OUR run (kept when the cutter moves on)
     finalPress: null,       // { id, total, ng, pieces } from the cutter's submitted press record
     photo: '',              // base64 jpeg (no data: prefix)
-    submitUid: ''
+    submitUid: '',
+    label: null,            // masterDB fields used on the label (R/L, 材料, 色, SRS, labelTemplate)
+    boxes: [],              // printed boxes: { boxId, qty, partial, layout, query, at, reprints }
+    ngAtLastBox: {},        // defect counts when the previous box was printed (per-box NG)
+    keptStock: 0            // good pieces left unboxed as 在庫 at submit
   };
   var view = { live: null, kensa: null, handover: null, machineSeb: {} };  // latest server view (not persisted)
   var defectList = [], defectListFor = '', defectListFailed = false;
@@ -184,18 +231,30 @@
     S = {
       sessionId: '', workers: keepWorkers ? w : [], needsSai: keepWorkers ? n : false,
       runId: '', 背番号: '', 品番: '', モデル: '', 収容数: 0, productName: '', timeStart: '', date: '', comment: '',
-      defects: {}, manualReceived: null, lastLive: null, finalPress: null, photo: '', submitUid: ''
+      defects: {}, manualReceived: null, lastLive: null, finalPress: null, photo: '', submitUid: '',
+      label: null, boxes: [], ngAtLastBox: {}, keptStock: 0
     };
     defectList = []; defectListFor = '';
     save();
   }
 
   /* ---------------- numbers ---------------- */
+  // a run inspected in parts (kensa submitted while the cutter kept cutting): what earlier submits already took
+  var OFFS_KEY = LS_KEY + ':submittedPerRun';
+  function runOffsets() { try { return JSON.parse(localStorage.getItem(OFFS_KEY) || '{}') || {}; } catch (e) { return {}; } }
+  function runOffset() { return S.runId ? num(runOffsets()[S.runId]) : 0; }
+  function addRunOffset(runId, qty) {
+    if (!runId || !qty) return;
+    var o = runOffsets(); o[runId] = num(o[runId]) + qty;
+    var keys = Object.keys(o); if (keys.length > 20) keys.slice(0, keys.length - 20).forEach(function (k) { delete o[k]; });
+    try { localStorage.setItem(OFFS_KEY, JSON.stringify(o)); } catch (e) { }
+  }
   function ngTotal() { var s = 0; Object.keys(S.defects).forEach(function (k) { s += num(S.defects[k]); }); return s; }
   function receivedInfo() {
-    if (S.finalPress && S.finalPress.total != null) return { qty: S.finalPress.total, src: 'final' };
+    var off = runOffset();
+    if (S.finalPress && S.finalPress.total != null) return { qty: Math.max(0, S.finalPress.total - off), src: 'final' };
     if (S.manualReceived != null) return { qty: num(S.manualReceived), src: 'manual' };
-    if (S.lastLive && S.lastLive.source !== 'none') return { qty: num(S.lastLive.good), src: 'live' };
+    if (S.lastLive && S.lastLive.source !== 'none') return { qty: Math.max(0, num(S.lastLive.good) - off), src: 'live' };
     return { qty: 0, src: 'wait' };
   }
   function goodQty() { return Math.max(0, receivedInfo().qty - ngTotal()); }
@@ -212,7 +271,9 @@
   function snapshot() {
     return {
       runId: S.runId, 背番号: S.背番号, 品番: S.品番, モデル: S.モデル, workers: S.workers, timeStart: S.timeStart, date: S.date,
-      received: receivedInfo().qty, good: goodQty(), ngTotal: ngTotal(), defects: defectsPayload(), boxes: [], spare: 0,
+      received: receivedInfo().qty, good: goodQty(), ngTotal: ngTotal(), defects: defectsPayload(),
+      boxes: (S.boxes || []).filter(function (b) { return b.boxId; }).map(function (b) { return { boxId: b.boxId, qty: b.qty, partial: !!b.partial, layout: b.layout }; }),
+      spare: S.keptStock || 0,
       lots: lotNumbers(), comment: S.comment
     };
   }
@@ -224,6 +285,7 @@
       var doc = Array.isArray(r.body) ? r.body[0] : null;
       if (doc && S.背番号 === seb) {
         S.品番 = S.品番 || doc.品番 || ''; S.モデル = doc.モデル || ''; S.収容数 = num(doc.収容数); S.productName = doc.品名 || doc.製品名 || '';
+        S.label = { RL: doc['R/L'] || '', 材料: doc.材料 || '', 色: doc.色 || '', SRS: doc.SRS || '', labelTemplate: doc.labelTemplate || '' };
         save(); render();
       }
     } catch (e) { console.warn('[OZE kensa] product lookup failed', e); }
@@ -263,6 +325,11 @@
     if (phase === 'main' && S.sessionId && v.kensa && v.kensa.sessionId !== S.sessionId) heartbeat();
     if (phase === 'main' && S.sessionId && !v.kensa && v.handover) heartbeat();
     var L = view.live;
+    // nothing left of the old run (all of it submitted, no defects, no labels): just follow the cutter to its next run
+    if (phase === 'main' && L && S.runId && L.runId && L.runId !== S.runId && ngTotal() === 0 && !(S.boxes || []).length && receivedInfo().qty === 0) {
+      S.runId = ''; S.lastLive = null; S.finalPress = null; S.manualReceived = null;
+      if (S.背番号 !== L.背番号) { S.背番号 = ''; S.品番 = ''; S.label = null; defectList = []; defectListFor = ''; }
+    }
     if (phase === 'main' && L) {
       // adopt the cutter's run, unless we already count another product
       if (!S.runId && L.runId && (!S.背番号 || S.背番号 === L.背番号 || ngTotal() === 0)) S.runId = L.runId;
@@ -549,6 +616,16 @@
     if (S.photo) { img.src = 'data:image/jpeg;base64,' + S.photo; img.classList.add('show'); $('photoDel').style.display = ''; }
     else { img.removeAttribute('src'); img.classList.remove('show'); $('photoDel').style.display = 'none'; }
     $('photoBtnText').textContent = S.photo ? t('retake') : t('take');
+    // labels
+    $('bTitle').textContent = t('labels');
+    $('bSub').textContent = S.boxes.length ? t('labelsSub', S.boxes.length, boxedQty()) : '';
+    if (!$('btnPrint').classList.contains('printing') && !$('btnPrint').classList.contains('ok') && !$('btnPrint').classList.contains('err')) $('btnPrintText').textContent = t('printLabel');
+    $('btnPrint').disabled = !S.背番号;
+    $('boxEmpty').textContent = S.boxes.length ? '' : t('noBoxes');
+    $('boxList').innerHTML = S.boxes.map(function (b, i) {
+      return '<div class="boxrow"><span class="lay ' + esc(b.layout) + '">' + esc(layoutText(b.layout)) + '</span><span class="bid">' +
+        esc(b.boxId || ('#' + (i + 1))) + (b.partial ? ' · ' + esc(t('partial').replace(/（.*|\s*\(.*/, '')) : '') + '</span><span class="bq">' + esc(b.qty) + '</span></div>';
+    }).reverse().join('');
   }
 
   /* ---------------- photo (optional) ---------------- */
@@ -567,6 +644,190 @@
     });
   }
 
+  /* ---------------- labels (P5) ---------------- */
+  function boxedQty() { return (S.boxes || []).reduce(function (n, b) { return n + num(b.qty); }, 0); }
+  function unboxed() { return Math.max(0, goodQty() - boxedQty()); }
+  function layoutText(l) { return t(l === 'final' ? 'layFinal' : l === 'saiPending' ? 'laySai' : l === 'spare' ? 'laySpare' : 'layNone'); }
+  // NG counted since the previous box (per-box defects for the box's kensa stage)
+  function defectsSinceLastBox() {
+    var out = [], prev = S.ngAtLastBox || {};
+    defectsPayload().forEach(function (d) { var c = d.count - num(prev[d.id]); if (c > 0) out.push({ id: d.id, jp: d.jp, en: d.en, count: c }); });
+    return out;
+  }
+  // same .lbx choice as DCP interactive's printLabel()
+  function templateName() {
+    var L = S.label || {}, seb = S.背番号;
+    if (/\.lbx$/i.test(String(L.labelTemplate || '').trim())) return String(L.labelTemplate).trim();
+    if (L.SRS === '有り') return 'SRS3.lbx';
+    if (seb === 'NC2') return 'NC21.lbx';
+    if (seb === 'RA01' || seb === 'RA02') return '311BPlr2.lbx';
+    return 'sample6.lbx';
+  }
+  function buildQuery(qty, boxId, layout) {
+    var L = S.label || {}, date = S.date || jstDate();
+    var qr = (S.品番 || S.背番号) + ',' + qty + (boxId ? ',' + boxId : '');
+    var mark = layoutText(layout === 'none' ? (S.needsSai ? 'saiPending' : 'final') : layout);
+    var f = {
+      filename: templateName(), size: 'RollW62', copies: 1,
+      text_品番: S.品番, text_車型: S.モデル, text_収容数: qty, text_背番号: S.背番号, text_RL: L.RL || '',
+      text_材料: L.材料 || '', text_色: L.色 || '', text_DateT: date + ' - ' + jstHM(),
+      text_setsubi: mark + (boxId ? ' ' + boxId : ''), barcode_barcode: qr
+    };
+    return Object.keys(f).map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(f[k] == null ? '' : f[k]); }).join('&');
+  }
+
+  // printers: setsubiDB labelPrinterIP of the unit's machines; print PC = the machine's IP (Apps Script lookup)
+  var printer = { ip: '', host: '', loaded: false };
+  var IP_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
+  async function loadPrinters() {
+    try {
+      var names = UNIT_MACHINES.concat([UNIT, MACHINE_PARAM]).filter(function (v, i, a) { return v && a.indexOf(v) === i; });
+      var r = await api('POST', '/queries', { dbName: 'Sasaki_Coating_MasterDB', collectionName: 'setsubiDB', query: { name: { $in: names } } });
+      var list = Array.isArray(r.body) ? r.body : [];
+      var hit = list.filter(function (x) { return x && !x._archived && x.labelPrinterIP; })[0];
+      if (hit) printer.ip = String(hit.labelPrinterIP).trim();
+    } catch (e) { console.warn('[OZE kensa] setsubiDB lookup failed', e); }
+    var cacheKey = 'ozeKensaPrintHost:' + UNIT_MACHINES[0];
+    try { printer.host = localStorage.getItem(cacheKey) || ''; } catch (e) { }
+    try {
+      var res = await fetch(IP_URL + '?filter=' + encodeURIComponent(UNIT_MACHINES[0]), { signal: AbortSignal.timeout(10000) });
+      var ip = (await res.text()).replace(/"/g, '').trim();
+      if (IP_RE.test(ip)) { printer.host = ip; try { localStorage.setItem(cacheKey, ip); } catch (e) { } }
+    } catch (e) { console.warn('[OZE kensa] print PC lookup failed (cached: ' + (printer.host || 'none') + ')', e); }
+    printer.loaded = true;
+  }
+  function printState(state, msg) {
+    var b = $('btnPrint'); b.classList.remove('printing', 'ok', 'err');
+    clearTimeout(printState._t);
+    if (state) b.classList.add(state);
+    $('btnPrintText').textContent = state === 'printing' ? t('printing') : state === 'ok' ? t('printOk') : state === 'err' ? t('printErr') + (msg ? ' · ' + msg : '') : t('printLabel');
+    if (state === 'ok' || state === 'err') printState._t = setTimeout(function () { printState(''); }, state === 'ok' ? 3000 : 6000);
+  }
+  // 1. miniPC brotherPrinterSend.py; 2. Smooth Print on the tablet (not after a printer error: double label risk)
+  async function sendPrint(query) {
+    printState('printing');
+    if (!printer.loaded) await loadPrinters();
+    if (IP_RE.test(printer.ip) && IP_RE.test(printer.host)) {
+      try {
+        var res = await fetch('http://' + printer.host + ':' + PRINT_PORT + '/print?' + query + '&printer=' + encodeURIComponent(printer.ip),
+          { cache: 'no-store', signal: AbortSignal.timeout(20000) });
+        var j = {}; try { j = await res.json(); } catch (e) { }
+        if (res.ok && j.ok) { printState('ok'); return true; }
+        if (j.printerError) { printState('err', j.error || ''); toast(t('printerError', j.error || '?'), 6000); return false; }
+        console.warn('[OZE kensa] print PC failed, Smooth Print:', j.error || res.status);
+      } catch (e) { console.warn('[OZE kensa] print PC not reachable, Smooth Print:', e && e.message); }
+    }
+    if (/iphone|ipad|ipod/i.test(navigator.userAgent)) {
+      location.href = 'brotherwebprint://print?' + query;
+      setTimeout(function () { printState('ok'); }, 2500);
+      return true;
+    }
+    try {
+      var r2 = await fetch('http://localhost:8088/print?' + query, { signal: AbortSignal.timeout(20000) });
+      var txt = await r2.text();
+      if (txt.indexOf('<result>SUCCESS</result>') >= 0) { printState('ok'); return true; }
+      printState('err', /coveropen/i.test(txt) ? 'Cover open' : '');
+    } catch (e) { printState('err', 'Smooth Print'); }
+    return false;
+  }
+
+  // the print dialog: full / partial / reprint
+  function askBox() {
+    return new Promise(function (resolve) {
+      var cap = S.収容数, left = unboxed();
+      var html = '<div class="muted-note" style="margin-bottom:12px">' + esc(t('boxInfo', left, cap || '—')) + '</div>' +
+        (S.needsSai ? '<div class="warnline">⚠ ' + esc(t('newbieNote')) + '</div>' : '') +
+        (!cap ? '<div class="warnline">' + esc(t('noCapacity')) + '</div>' : '') +
+        '<div class="choice">' +
+        (cap ? '<button type="button" class="btn primary block" data-v="full"><span>' + esc(t('full')) + '</span><small>' + esc(t('fullSub', cap)) + '</small></button>' : '') +
+        '<button type="button" class="btn ghost block" data-v="partial"><span>' + esc(t('partial')) + '</span><small>' + esc(t('partialSub')) + '</small></button>' +
+        (S.boxes.length ? '<button type="button" class="btn ghost block" data-v="reprint"><span>' + esc(t('reprint')) + '</span><small>' + esc(t('reprintSub')) + '</small></button>' : '') +
+        '<button type="button" class="btn ghost block" data-v="cancel">' + esc(t('cancel')) + '</button></div>';
+      $('mdlTitle').textContent = t('boxTitle'); $('mdlBody').innerHTML = html; $('mdlBtns').innerHTML = '';
+      $('mdl').classList.add('show');
+      $('mdlBody').onclick = function (ev) {
+        var b = ev.target.closest('button[data-v]'); if (!b) return;
+        var v = b.getAttribute('data-v');
+        if (v === 'full') { close(); resolve({ kind: 'full', qty: cap }); }
+        else if (v === 'cancel') { close(); resolve({ kind: 'cancel' }); }
+        else if (v === 'partial') askQty(left > 0 && (!cap || left < cap) ? left : '');
+        else if (v === 'reprint') askReprint();
+      };
+      function close() { $('mdl').classList.remove('show'); $('mdlBody').onclick = null; }
+      function askQty(def) {
+        $('mdlTitle').textContent = t('qtyTitle');
+        $('mdlBody').innerHTML = '<div class="qtyrow"><input id="pqInput" type="number" inputmode="numeric" min="1" value="' + esc(def) + '"></div>' +
+          '<div class="choice"><button type="button" class="btn primary block" data-q="ok">' + esc(t('qtyOk')) + '</button>' +
+          '<button type="button" class="btn ghost block" data-q="cancel">' + esc(t('cancel')) + '</button></div>';
+        var inp = $('pqInput'); setTimeout(function () { inp.focus(); inp.select(); }, 50);
+        $('mdlBody').onclick = function (ev) {
+          var b = ev.target.closest('button[data-q]'); if (!b) return;
+          if (b.getAttribute('data-q') === 'cancel') { close(); return resolve({ kind: 'cancel' }); }
+          var q = num(inp.value); if (!q) { inp.focus(); return; }
+          close(); resolve({ kind: cap && q >= cap ? 'full' : 'partial', qty: q });
+        };
+      }
+      function askReprint() {
+        $('mdlTitle').textContent = t('reprintPick');
+        $('mdlBody').innerHTML = '<div class="choice">' + S.boxes.map(function (b, i) {
+          return '<button type="button" class="btn ghost block" data-r="' + i + '"><span>' + esc(b.boxId || ('#' + (i + 1))) +
+            '</span><small>' + esc(b.qty) + ' · ' + esc(layoutText(b.layout)) + '</small></button>';
+        }).reverse().join('') + '<button type="button" class="btn ghost block" data-r="x">' + esc(t('cancel')) + '</button></div>';
+        $('mdlBody').onclick = function (ev) {
+          var b = ev.target.closest('button[data-r]'); if (!b) return;
+          close();
+          var r = b.getAttribute('data-r');
+          resolve(r === 'x' ? { kind: 'cancel' } : { kind: 'reprint', index: +r });
+        };
+      }
+    });
+  }
+
+  var _printBusy = false;
+  async function printBox(forced) {
+    if (_printBusy) return;
+    if (!S.背番号) return toast(t('noProduct'));
+    var d = forced || await askBox();
+    if (!d || d.kind === 'cancel') return;
+    _printBusy = true;
+    try {
+      if (d.kind === 'reprint') {
+        var old = S.boxes[d.index]; if (!old || !old.query) return;
+        old.reprints = (old.reprints || 0) + 1; save();
+        await sendPrint(old.query);
+        return;
+      }
+      var qty = num(d.qty), partial = d.kind === 'partial';
+      if (boxedQty() + qty > goodQty()) {
+        var go = await modal(t('overGood', boxedQty() + qty - goodQty()), '', [{ label: t('printLabel'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
+        if (!go) return;
+      }
+      printState('printing');
+      var sinceNg = defectsSinceLastBox(), ngBox = sinceNg.reduce(function (n, x) { return n + x.count; }, 0);
+      var L = S.lastLive || {};
+      var body = {
+        boxUid: uid('kbox'), runId: S.runId || null, 背番号: S.背番号, 品番: S.品番, モデル: S.モデル,
+        machines: UNIT_MACHINES, factory: FACTORY, worker: L.worker || '', printedAt: new Date().toISOString(),
+        qtyLabel: qty, qtyFull: S.収容数 || null, partial: partial, sparePieces: 0, productionLot: S.date || jstDate(),
+        lots: ((L.lots) || []).map(function (l) { return { source: 'material', lotNumber: l.lotNumber, machine: l.machine || null }; }),
+        stage: { stageUid: uid('kst'), process: 'kensa', kind: 'inline', workers: S.workers, sessionId: S.sessionId, machine: UNIT,
+          qtyIn: qty + ngBox, ngTotal: ngBox, defects: sinceNg, qtyOut: qty }
+      };
+      var boxId = null, layout = 'none';
+      try {
+        var r = await api('POST', '/api/oze-boxes', body, 15000);
+        if (r.ok && r.body.boxId) { boxId = r.body.boxId; layout = r.body.layout || 'final'; }
+        else console.warn('[OZE kensa] box ID refused', r.status, r.body);
+      } catch (e) { console.warn('[OZE kensa] box ID not issued', e); }
+      if (!boxId) toast(t('noIdPrinted'), 5000);
+      var query = buildQuery(qty, boxId, layout);
+      S.boxes.push({ boxId: boxId, qty: qty, partial: partial, layout: layout, query: query, at: body.printedAt, reprints: 0 });
+      S.ngAtLastBox = {}; defectsPayload().forEach(function (x) { S.ngAtLastBox[x.id] = x.count; });
+      save(); render(); scheduleHeartbeat();
+      await sendPrint(query);
+    } finally { _printBusy = false; }
+  }
+
   /* ---------------- submit / reset ---------------- */
   async function submit() {
     if (!S.背番号) return toast(t('noProduct'));
@@ -580,9 +841,23 @@
       var go2 = await modal(t('cutterRunning'), '', [{ label: t('yes'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
       if (!go2) return;
     }
+    // boxes vs good: leftover -> print a partial box or keep it as 在庫; more labelled than good -> warn
+    var left = unboxed(), boxed = boxedQty(), good0 = goodQty();
+    S.keptStock = 0;
+    if (S.boxes.length && left > 0) {
+      var v = await modal(t('leftTitle'), esc(t('leftText', good0, left)), [{ label: t('leftPrint', left), kind: 'primary', value: 'print' },
+        { label: t('leftKeep'), value: 'keep' }, { label: t('back'), value: 'back' }]);
+      if (v === 'back') return;
+      if (v === 'print') { await printBox({ kind: S.収容数 && left >= S.収容数 ? 'full' : 'partial', qty: left }); return; }
+      S.keptStock = left; save();
+    } else if (boxed > good0) {
+      var v2 = await modal(t('overTitle'), esc(t('overText', boxed, good0)), [{ label: t('back'), kind: 'primary', value: false }, { label: t('submitAnyway'), kind: 'danger', value: true }]);
+      if (!v2) return;
+    }
     var end = jstHM();
     var rows = [[t('sumProduct'), S.背番号 + (S.品番 ? ' / ' + S.品番 : '')], [t('sumInspector'), S.workers.join(', ')],
       [t('received'), rc.qty], [t('kensaNg'), ng], [t('good'), goodQty()], [t('sumTime'), (S.timeStart || '?') + ' – ' + end],
+      [t('sumBoxes'), t('labelsSub', S.boxes.length, boxedQty()) + (S.keptStock ? ' · 在庫 ' + S.keptStock : '')],
       [t('sumPhoto'), S.photo ? t('photoYes') : t('photoNo')]];
     var html = '<table class="sumtable">' + rows.map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>' +
       (S.needsSai ? '<div>⚠ ' + esc(t('newbieNote')) + '</div>' : '');
@@ -600,8 +875,10 @@
       Date: S.date || jstDate(), Time_start: start, Time_end: end, 設備: UNIT, machines: UNIT,
       Process_Quantity: rc.qty, Total: good, Remaining_Quantity: 0, Defects: defectsPayload(), Total_NG: ng,
       Cycle_Time: good > 0 ? Math.round((mins * 60 / good) * 100) / 100 : 0,
-      製造ロット: lotNumbers().join(', '), Comment: S.comment || '', Spare: 0,
-      Kensa_Type: 'inline', Session_ID: S.sessionId, Submit_UID: S.submitUid, Box_IDs: [],
+      製造ロット: lotNumbers().join(', '), Comment: S.comment || '', Spare: S.keptStock || 0,
+      Kensa_Type: 'inline', Session_ID: S.sessionId, Submit_UID: S.submitUid,
+      Box_IDs: S.boxes.map(function (b) { return b.boxId; }).filter(Boolean),
+      Printed_Boxes: S.boxes.map(function (b) { return { boxId: b.boxId || null, qty: b.qty, partial: !!b.partial, layout: b.layout, at: b.at, reprints: b.reprints || 0 }; }),
       Source_Run_ID: S.runId || null, Source_Press_ID: (S.finalPress && S.finalPress.id) || null
     };
     if (S.photo) body.images = [{ base64: S.photo, label: '初物チェック', sebanggo: S.背番号, date: body.Date, worker: body.Worker_Name, factory: FACTORY, machine: UNIT }];
@@ -611,6 +888,7 @@
       busy(false);
       if (r.status === 201 || r.status === 200) {
         toast(r.body.Needs_SaiKensa ? t('submittedSai') : t('submitted'), 4500);
+        if (rc.src === 'live' || rc.src === 'final') addRunOffset(S.runId, rc.qty);   // the rest of this run starts after these
         clearRun(true); S.sessionId = ''; save();
         startSession(false);                 // stay at the machine with the same inspector(s)
         return;
@@ -621,7 +899,7 @@
     }
   }
   async function reset() {
-    var ok = await modal(t('resetTitle'), esc(t('resetText')), [{ label: t('reset'), kind: 'danger', value: true }, { label: t('cancel'), value: false }]);
+    var ok = await modal(t('resetTitle'), esc(t('resetText')) + (S.boxes.length ? '<br><br>⚠ ' + esc(t('resetBoxes', S.boxes.length)) : ''), [{ label: t('reset'), kind: 'danger', value: true }, { label: t('cancel'), value: false }]);
     if (!ok) return;
     try { if (S.sessionId) await api('POST', '/api/oze-kensa/session', { action: 'end', factory: FACTORY, machines: UNIT, sessionId: S.sessionId, reason: 'reset' }); } catch (e) { }
     clearRun(true); S.sessionId = ''; save();
@@ -634,8 +912,9 @@
     $('wSearch').oninput = renderWorkers;
     $('wStart').onclick = confirmWorkers;
     $('btnSubmit').onclick = submit;
+    $('btnPrint').onclick = function () { printBox(); };
     $('btnReset').onclick = reset;
-    $('btnWorker').onclick = function () { if (ngTotal() > 0) return toast(t('changeBlocked'), 4500); showWorkerStep(); };
+    $('btnWorker').onclick = function () { if (ngTotal() > 0 || S.boxes.length) return toast(t('changeBlocked'), 4500); showWorkerStep(); };
     $('manualInput').oninput = function () {
       var v = this.value.trim(); S.manualReceived = v === '' ? null : num(v); save(); render(); scheduleHeartbeat();
     };
@@ -665,6 +944,8 @@
     }
     document.title = t('title') + ' ' + UNIT;
     load();
+    if (!Array.isArray(S.boxes)) S.boxes = [];
+    loadPrinters();
     startSse();
     poll();
     if (S.背番号) { defectListFor = ''; loadProduct(S.背番号).then(loadDefects); }
@@ -677,7 +958,7 @@
   }
 
   // for headless tests / debugging
-  window.OZK = { state: function () { return S; }, view: function () { return view; }, phase: function () { return phase; }, snapshot: snapshot, render: render };
+  window.OZK = { printBox: printBox, printer: printer, state: function () { return S; }, view: function () { return view; }, phase: function () { return phase; }, snapshot: snapshot, render: render };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();

@@ -29960,9 +29960,14 @@ async function _ozeInsertKensaRecord(body, extra) {
     Needs_SaiKensa: type === "sai" ? false : await _ozeNeedsSai(workers),
     Kensa_Handover: f.Kensa_Handover || null,
     Lot_Details: Array.isArray(f.Lot_Details) ? f.Lot_Details.slice(0, 50) : undefined,
+    Printed_Boxes: Array.isArray(f.Printed_Boxes) ? f.Printed_Boxes.slice(0, 200).map(b => ({
+      boxId: _ozeStr(b && b.boxId, 80) || null, qty: _ozeNum(b && b.qty), partial: !!(b && b.partial),
+      layout: _ozeStr(b && b.layout, 12), at: _ozeStr(b && b.at, 40), reprints: _ozeNum(b && b.reprints)
+    })) : undefined,
     createdAt: new Date().toISOString()
   };
   if (rec.Lot_Details === undefined) delete rec.Lot_Details;
+  if (rec.Printed_Boxes === undefined) delete rec.Printed_Boxes;
   if (f.モデル) rec.モデル = _ozeStr(f.モデル, 40);
 
   // sai kensa: the parent kensa records + who missed what (sai NG per box credited to that box's first inspector)
