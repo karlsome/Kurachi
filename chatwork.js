@@ -461,6 +461,40 @@ function registerChatworkRoutes(app, client) {
     }
   }));
 
+  const messageIdOk = (s) => /^\d{1,30}$/.test(String(s));
+
+  // Edit / delete one of your own messages (Chatwork refuses other people's).
+  app.put("/api/chatwork/rooms/:roomId/messages/:messageId", requireAdmin, route(async (req, res) => {
+    const { roomId, messageId } = req.params;
+    if (!roomIdOk(roomId) || !messageIdOk(messageId)) return res.status(400).json({ error: "bad request" });
+    const body = String(req.body?.body || "");
+    if (!body.trim()) return res.status(400).json({ error: "Message is empty" });
+    if (body.length > 65535) return res.status(400).json({ error: "Message is too long" });
+    await cw(req.chatworkUser, "PUT", `/rooms/${roomId}/messages/${messageId}`, { body });
+    clearCache(req.chatworkUser, `messages:${roomId}`);
+    res.json({ ok: true });
+  }));
+
+  app.delete("/api/chatwork/rooms/:roomId/messages/:messageId", requireAdmin, route(async (req, res) => {
+    const { roomId, messageId } = req.params;
+    if (!roomIdOk(roomId) || !messageIdOk(messageId)) return res.status(400).json({ error: "bad request" });
+    await cw(req.chatworkUser, "DELETE", `/rooms/${roomId}/messages/${messageId}`);
+    clearCache(req.chatworkUser, `messages:${roomId}`);
+    clearCache(req.chatworkUser, "rooms");
+    res.json({ ok: true });
+  }));
+
+  // Mark this message and everything after it as unread.
+  app.put("/api/chatwork/rooms/:roomId/unread", requireAdmin, route(async (req, res) => {
+    const { roomId } = req.params;
+    const messageId = String(req.body?.messageId || "");
+    if (!roomIdOk(roomId) || !messageIdOk(messageId)) return res.status(400).json({ error: "bad request" });
+    const r = await cw(req.chatworkUser, "PUT", `/rooms/${roomId}/messages/unread`, { message_id: messageId });
+    clearCache(req.chatworkUser, "status");
+    clearCache(req.chatworkUser, "rooms");
+    res.json({ unreadNum: r?.unread_num ?? 0, mentionNum: r?.mention_num ?? 0 });
+  }));
+
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_UPLOAD_BYTES, files: 1 } }).single("file");
   app.post("/api/chatwork/rooms/:roomId/files", requireAdmin, (req, res) => {
     upload(req, res, async (err) => {
