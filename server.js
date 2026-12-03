@@ -29575,6 +29575,11 @@ app.post("/api/oze-boxes", async (req, res) => {
       qty: kensaStage ? null : (doc.qtyLabel !== undefined ? doc.qtyLabel : null), lots: doc.lots,
       at: doc.printedAt || doc.createdAt
     }];
+    // old stock without a box ID, labelled by solo kensa: origin unknown, so the chain starts with 'stock', not a press print
+    if (body.legacyStock === true && kensaStage) {
+      doc.legacyStock = true;
+      doc.stages[0] = { process: "stock", machines: null, worker: null, runId: null, qty: doc.qtyLabel !== undefined ? doc.qtyLabel : null, lots: [], at: doc.printedAt || doc.createdAt };
+    }
     doc.kensaStatus = "none";
     doc.labelVersion = 1;
     if (kensaStage) {
@@ -29962,6 +29967,7 @@ async function _ozeInsertKensaRecord(body, extra) {
     Time_start: _ozeStr(f.Time_start, 8), Time_end: _ozeStr(f.Time_end, 8), 設備: _ozeStr(f.設備, 60),
     Total_NG: totalNG, Cycle_Time: Number(f.Cycle_Time) || 0, 製造ロット: _ozeStr(f.製造ロット, 300),
     Comment: _ozeStr(f.Comment, 1000), Spare: _ozeNum(f.Spare),
+    Spare_Added: f.Spare_Added !== undefined ? _ozeNum(f.Spare_Added) : undefined,   // sai: pieces refilled from spare
     // OZE kensa interactive
     Kensa_Type: type, Defects: defects, Box_IDs: boxIds, Session_ID: sessionId, Submit_UID: submitUid,
     Source_Run_ID: _ozeStr(f.Source_Run_ID, 80) || null, Source_Press_ID: _ozeStr(f.Source_Press_ID, 40) || null,
@@ -29970,10 +29976,12 @@ async function _ozeInsertKensaRecord(body, extra) {
     Lot_Details: Array.isArray(f.Lot_Details) ? f.Lot_Details.slice(0, 50) : undefined,
     Printed_Boxes: Array.isArray(f.Printed_Boxes) ? f.Printed_Boxes.slice(0, 200).map(b => ({
       boxId: _ozeStr(b && b.boxId, 80) || null, qty: _ozeNum(b && b.qty), partial: !!(b && b.partial),
-      layout: _ozeStr(b && b.layout, 12), at: _ozeStr(b && b.at, 40), reprints: _ozeNum(b && b.reprints)
+      layout: _ozeStr(b && b.layout, 12), at: _ozeStr(b && b.at, 40), reprints: _ozeNum(b && b.reprints),
+      ...(b && b.qtyIn !== undefined ? { qtyIn: _ozeNum(b.qtyIn), ng: _ozeNum(b.ng), spareAdded: _ozeNum(b.spareAdded) } : {})
     })) : undefined,
     createdAt: new Date().toISOString()
   };
+  if (rec.Spare_Added === undefined) delete rec.Spare_Added;
   if (rec.Lot_Details === undefined) delete rec.Lot_Details;
   if (rec.Printed_Boxes === undefined) delete rec.Printed_Boxes;
   if (f.モデル) rec.モデル = _ozeStr(f.モデル, 40);
@@ -30203,7 +30211,7 @@ app.post("/api/oze-boxes/:boxId/stage", async (req, res) => {
     stage.at = stage.at || new Date().toISOString();
     stage.qtyBefore = box.qtyLabel !== undefined ? box.qtyLabel : null;
     const set = { kensaStatus: next, layout: stage.layout, labelVersion: (Number(box.labelVersion) || 1) + 1, qtyLabel: stage.qtyOut };
-    if (stage.process === "saiKensa") set.partial = !stage.full;
+    if (stage.process === "saiKensa") set.partial = !stage.full || box.partial === true;   // a partial box stays partial
     const statusFilter = status === "none" ? { $in: [null, "none"] } : status;
     // no stages yet (box printed before stages existed): start the chain with its press print
     const push = Array.isArray(box.stages) ? [stage] : [{

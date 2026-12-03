@@ -133,6 +133,27 @@
         .btn:disabled { opacity: .45; }
         .actions { display: grid; gap: 10px; }
 
+        /* ---------- solo / sai (box modes) ---------- */
+        .boxmode-only, .sai-only { display: none; }
+        body.mode-box .boxmode-only { display: block; }
+        body.mode-sai .sai-only { display: block; }
+        body.mode-box #btnHandover, body.mode-box #manualRow, body.mode-box #bnRun, body.mode-box #bnInfo { display: none !important; }
+        .scanrow { display: flex; gap: 10px; align-items: stretch; }
+        .scanrow .btn { flex: 0 0 auto; }
+        .scanrow input { flex: 1; min-width: 0; font-size: 1rem; padding: 10px 12px; border: 1.5px solid var(--border-strong); border-radius: 10px; }
+        .boxinfo { margin-top: 12px; }
+        .boxinfo .bx-id { font-weight: 900; font-size: 1.15rem; font-variant-numeric: tabular-nums; word-break: break-all; }
+        .boxinfo .bx-meta { color: var(--text-soft); font-weight: 700; font-size: 0.85rem; margin-top: 4px; line-height: 1.5; }
+        .boxinfo .bx-hist { margin-top: 8px; display: grid; gap: 4px; font-size: 0.82rem; }
+        .boxinfo .bx-hist div { background: var(--bg-subtle); border-radius: 8px; padding: 6px 9px; }
+        .boxinfo .bx-empty { color: var(--text-muted); font-weight: 700; }
+        .sparelist, .pendlist { display: grid; gap: 8px; margin-bottom: 10px; }
+        .sprow, .pdrow { display: flex; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; background: var(--bg-subtle); font-weight: 700; font-size: 0.88rem; }
+        .sprow b, .pdrow b { margin-left: auto; font-size: 1rem; }
+        .sprow .x { border: 1px solid var(--border-strong); background: var(--bg-surface); border-radius: 8px; padding: 4px 9px; font-weight: 900; }
+        .pdrow { cursor: pointer; }
+        .pdrow small { color: var(--text-muted); font-weight: 700; }
+
         /* ---------- labels / boxes ---------- */
         .btn.print { background: var(--blue); color: #fff; font-size: 1.1rem; padding: 18px; }
         .btn.print:active { background: #2359c9; }
@@ -237,6 +258,16 @@
                 <div class="card">
                     <div class="product" id="pBox"><span class="empty" id="pEmpty"></span></div>
                 </div>
+                <!-- solo / sai: the box being inspected -->
+                <div class="card boxmode-only" id="boxCard">
+                    <h3><span id="xTitle">箱</span><span class="sub" id="xSub"></span></h3>
+                    <div class="scanrow">
+                        <button class="btn primary" id="btnScan" type="button">📷 <span id="btnScanText">箱のQRをスキャン</span></button>
+                        <input id="scanInput" type="text" autocomplete="off" placeholder="QR / ボックスID">
+                    </div>
+                    <div id="boxInfo" class="boxinfo"></div>
+                    <button class="btn ghost block" id="btnDropBox" type="button" style="display:none">この箱をやめる</button>
+                </div>
                 <div class="card">
                     <h3><span id="nTitle">数量</span><span class="sub" id="nSub"></span></h3>
                     <div class="nums">
@@ -253,6 +284,14 @@
                 <div class="card">
                     <h3><span id="dTitle">不良</span><span class="sub" id="dSub"></span></h3>
                     <div class="defects" id="dGrid"></div>
+                </div>
+                <div class="card sai-only" id="spareCard">
+                    <h3><span id="sTitle">予備で補充</span><span class="sub" id="sSub"></span></h3>
+                    <div class="sparelist" id="spareList"></div>
+                    <div class="row2">
+                        <button class="btn ghost" id="btnSpareLot" type="button">＋ <span id="btnSpareLotText">ロットで追加</span></button>
+                        <button class="btn ghost" id="btnSpareBox" type="button">📷 <span id="btnSpareBoxText">予備箱をスキャン</span></button>
+                    </div>
                 </div>
             </div>
             <div>
@@ -279,6 +318,10 @@
                     <div class="boxes" id="boxList"></div>
                     <div class="muted-note" id="boxEmpty"></div>
                 </div>
+                <div class="card sai-only" id="pendCard">
+                    <h3><span id="qTitle">再検査待ちの箱</span><span class="sub" id="qSub"></span></h3>
+                    <div class="pendlist" id="pendList"></div>
+                </div>
                 <div class="card actions">
                     <button class="btn primary block" id="btnSubmit" type="button">提出</button>
                     <button class="btn ghost block" id="btnHandover" type="button">🤝 切断者に引き継ぐ</button>
@@ -289,11 +332,18 @@
         </div>
     </main>
 
+    <div class="modal" id="scanOv"><div class="dlg"><h4 id="scanTitle"></h4>
+        <div id="scanReader" style="width:100%;min-height:240px;border-radius:10px;overflow:hidden;background:#000;"></div>
+        <div class="muted-note" id="scanMsg" style="color:var(--red);min-height:18px;margin-top:8px;"></div>
+        <div class="qtyrow"><input id="scanManual" type="text" autocomplete="off"></div>
+        <div class="btns"><button class="btn primary block" id="scanOk" type="button">OK</button><button class="btn ghost block" id="scanCancel" type="button"></button></div>
+    </div></div>
     <div class="modal" id="mdl"><div class="dlg"><h4 id="mdlTitle"></h4><div id="mdlBody" class="body"></div><div class="btns" id="mdlBtns"></div></div></div>
     <div class="toast" id="toast"></div>
     <div class="busy" id="busy"><span id="busyText">…</span></div>
 
-    <script src="Kensa interactive OZE.js?v=1"></script>
+    <script src="html5-qrcode.min.js"></script>
+    <script src="Kensa interactive OZE.js?v=2"></script>
 </body>
 
 </html>

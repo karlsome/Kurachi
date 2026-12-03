@@ -15,7 +15,15 @@
      POST /api/oze-boxes with a kensa stage; the server answers the layout (final = 検査済, saiPending = 再検査待ち for
      new staff). Same .lbx and fields as DCP's print; the mark + box ID go into text_setsubi, QR = 品番,qty,boxId.
      Print route like DCP: the cutter's miniPC :5002/print (printer = setsubiDB labelPrinterIP), else Smooth Print.
-   Not yet: hand-over button (P6), solo / sai (P7), break / maintenance / call leader.
+   P6: hand-over to the cutter (切断者に引き継ぐ).
+   P7 box modes (one box at a time, same box ID, POST /api/oze-boxes/:boxId/stage):
+     solo  ?filter=小瀬&machine=検査テーブル1            (a machine name with 検査 = solo; or &mode=solo)
+       scan a box (QR 品番,qty,boxId) not inspected yet -> defects -> 検査完了・印刷 (検査済 / 再検査待ち by the flag);
+       old stock without a box ID (QR 品番,収容数) gets a new box ID. One product per session, several boxes.
+     sai   ...&mode=sai
+       only boxes waiting for 再検査 (list shown); every piece checked; NG refilled from spare (lot + qty, or a scanned
+       spare box); full -> final label, short -> 予備 (spare) label. Submit -> Kensa_Type sai (server adds parents, Missed_By).
+   Not yet: break / maintenance / call leader.
    SCNA is refused: SCNA has its own page ("Kensa interactive.html").
    ============================================================================ */
 (function () {
@@ -30,7 +38,11 @@
   var UNIT = MACHINE_PARAM.split(',').map(function (m) { return m.trim().toUpperCase(); }).filter(Boolean)
     .filter(function (m, i, a) { return a.indexOf(m) === i; }).sort().join(',');
   var UNIT_MACHINES = UNIT ? UNIT.split(',') : [];
-  var LS_KEY = 'ozeKensaInline:' + FACTORY + ':' + UNIT;
+  var MODE_PARAM = (qs.get('mode') || '').trim().toLowerCase();
+  var MODE = MODE_PARAM === 'sai' ? 'sai' : MODE_PARAM === 'solo' ? 'solo' : MODE_PARAM === 'inline' ? 'inline'
+    : (/検査/.test(MACHINE_PARAM) ? 'solo' : 'inline');
+  var BOXMODE = MODE !== 'inline';
+  var LS_KEY = (BOXMODE ? (MODE === 'sai' ? 'ozeKensaSai:' : 'ozeKensaSolo:') : 'ozeKensaInline:') + FACTORY + ':' + UNIT;
   var RECENT_KEY = 'ozeKensaRecentWorkers:' + FACTORY;
   var HEARTBEAT_MS = 20000, POLL_MS = 15000, MAX_WORKERS = 2;
   // the machine's IP (= its miniPC, the print PC) — same Apps Script lookup DCP interactive uses
@@ -40,6 +52,64 @@
   /* ---------------- text (ja / en) ---------------- */
   var TXT = {
     title: ['インライン検査', 'Inline inspection'],
+    titleSolo: ['単独検査', 'Solo inspection'],
+    titleSai: ['再検査', 'Re-inspection (sai)'],
+    boxCardTitle: ['箱', 'Box'],
+    scanBox: ['箱のQRをスキャン', 'Scan the box QR'],
+    scanPh: ['QR / ボックスID', 'QR / box ID'],
+    scanTitle: ['箱ラベルのQRをスキャン', 'Scan the box label QR'],
+    scanSpareTitle: ['予備箱のラベルをスキャン', 'Scan the spare box label'],
+    scanManualPh: ['手入力: 品番,数量,ボックスID', 'Type: part no.,qty,box ID'],
+    scanNoCam: ['カメラを使えません。手入力してください。', 'Cannot use the camera. Type it instead.'],
+    noBox: ['箱をスキャンしてください', 'Scan a box'],
+    dropBox: ['この箱をやめる', 'Put this box back'],
+    dropAsk: ['この箱の不良・予備の入力を消しますか？', 'Clear the defects / spare entered for this box?'],
+    finishBox: ['検査完了・ラベル印刷', 'Done · print label'],
+    finishSai: ['再検査完了・ラベル印刷', 'Done · print label'],
+    boxQty: ['箱の数量 {0} 個', 'Box qty {0} pcs'],
+    boxLots: ['ロット: {0}', 'Lots: {0}'],
+    boxLegacy: ['ボックスIDなし（在庫）: 印刷時に新しいIDを付けます', 'No box ID (old stock): a new ID is given when printed'],
+    hPress: ['生産 {0} · {1} · {2} 個', 'Made {0} · {1} · {2} pcs'],
+    hKensa: ['検査 {0} · {1} · 不良 {2}', 'Inspected {0} · {1} · NG {2}'],
+    notFound: ['ボックスが見つかりません: {0}', 'Box not found: {0}'],
+    notQr: ['箱ラベルのQRではありません', 'This is not a box label QR'],
+    otherFactory: ['他の工場の箱です', 'This box belongs to another factory'],
+    stDone: ['この箱は検査済みです', 'This box is already inspected'],
+    stSaiPending: ['この箱は再検査待ちです（再検査で検査してください）', 'This box waits for re-inspection (sai)'],
+    stSpare: ['この箱は予備箱です', 'This box is a spare box'],
+    stNone: ['この箱はまだ検査されていません（再検査の対象外）', 'This box is not inspected yet (not for sai)'],
+    saiNeedsId: ['再検査はボックスIDのある箱だけです', 'Sai needs a box with a box ID'],
+    otherProduct: ['別の品番です（{0}）。先に提出してください。', 'Different product ({0}). Submit first.'],
+    finishFirst: ['先にこの箱を完了するか、やめてください', 'Finish or put back the current box first'],
+    unknownPart: ['品番 {0} がマスターにありません', 'Part {0} is not in the master'],
+    inQty: ['受入', 'In'],
+    spareQty: ['予備', 'Spare'],
+    outQty: ['箱の数', 'Box qty'],
+    boxDone: ['完了した箱', 'Finished boxes'],
+    confirmBox: ['この箱を完了しますか？', 'Finish this box?'],
+    willSai: ['ラベル: 再検査待ち（新人）', 'Label: 再検査待ち (new staff)'],
+    willFinal: ['ラベル: 検査済', 'Label: 検査済'],
+    willSpare: ['予備が足りないため、この箱は「予備」になります（後で補充）', 'Not enough spare: this box becomes a spare box (fill it later)'],
+    overFull: ['箱の数 {0} が収容数 {1} を超えます', 'Box qty {0} is more than the box capacity {1}'],
+    stageFail: ['保存できませんでした: {0}', 'Could not save: {0}'],
+    spareTitle: ['予備で補充', 'Refill from spare'],
+    spareNeed: ['不足 {0} 個', '{0} pcs missing'],
+    spareOk: ['満箱', 'Full'],
+    spareLot: ['ロットで追加', 'Add by lot'],
+    spareBox: ['予備箱をスキャン', 'Scan a spare box'],
+    spareLotTitle: ['予備を追加（ロット）', 'Add spare (lot)'],
+    spareLotNo: ['ロット番号', 'Lot number'],
+    spareQtyIn: ['数量', 'Quantity'],
+    spareAdd: ['追加', 'Add'],
+    spareSelf: ['同じ箱は予備にできません', 'The same box cannot be its own spare'],
+    spareTake: ['この箱から使う数', 'Pieces taken from this box'],
+    spareNone: ['予備はまだありません', 'No spare added'],
+    pendTitle: ['再検査待ちの箱', 'Boxes waiting for sai'],
+    pendNone: ['再検査待ちの箱はありません', 'No box is waiting'],
+    pendBy: ['検査: {0}', 'by {0}'],
+    sumIn: ['受入合計', 'Total in'],
+    noneDone: ['完了した箱がありません', 'No finished box yet'],
+    openBoxSubmit: ['作業中の箱があります。この箱は提出に含まれません。', 'A box is still open: it is not part of this submit.'],
     pickTitle: ['検査者を選んでください', 'Choose the inspector'],
     pickLead: ['名前をタップ（2人まで）', 'Tap your name (up to 2)'],
     search: ['名前で検索', 'Search name'],
@@ -218,7 +288,8 @@
     photo: '',              // base64 jpeg (no data: prefix)
     submitUid: '',
     label: null,            // masterDB fields used on the label (R/L, 材料, 色, SRS, labelTemplate)
-    boxes: [],              // printed boxes: { boxId, qty, partial, layout, query, at, reprints }
+    boxes: [],              // printed boxes: { boxId, qty, partial, layout, query, at, reprints } (+ box modes: qtyIn, ng, defects, spare)
+    box: null,              // box modes: the box being inspected
     ngAtLastBox: {},        // defect counts when the previous box was printed (per-box NG)
     keptStock: 0            // good pieces left unboxed as 在庫 at submit
   };
@@ -238,7 +309,7 @@
       sessionId: '', workers: keepWorkers ? w : [], needsSai: keepWorkers ? n : false,
       runId: '', 背番号: '', 品番: '', モデル: '', 収容数: 0, productName: '', timeStart: '', date: '', comment: '',
       defects: {}, manualReceived: null, lastLive: null, finalPress: null, photo: '', submitUid: '',
-      label: null, boxes: [], ngAtLastBox: {}, keptStock: 0
+      label: null, boxes: [], ngAtLastBox: {}, keptStock: 0, box: null
     };
     defectList = []; defectListFor = '';
     save();
@@ -330,6 +401,7 @@
     // our session closed elsewhere (handover): the heartbeat answers 409 closed -> lock screen; ask now instead of in 20 s
     if (phase === 'main' && S.sessionId && v.kensa && v.kensa.sessionId !== S.sessionId) heartbeat();
     if (phase === 'main' && S.sessionId && !v.kensa && v.handover) heartbeat();
+    if (BOXMODE) { render(); return; }      // solo / sai: no cutter link
     var L = view.live;
     // nothing left of the old run (all of it submitted, no defects, no labels): just follow the cutter to its next run
     if (phase === 'main' && L && S.runId && L.runId && L.runId !== S.runId && ngTotal() === 0 && !(S.boxes || []).length && receivedInfo().qty === 0) {
@@ -347,6 +419,7 @@
     render();
   }
   function applyMachineState(msg) {
+    if (BOXMODE) return;
     (msg.machines || []).forEach(function (m) {
       var id = String(m.equipment || '').toUpperCase();
       if (UNIT_MACHINES.indexOf(id) >= 0) view.machineSeb[id] = { seb: m.sebanggo || '', hinban: m.hinban || '', mode: m.mode || '' };
@@ -546,10 +619,12 @@
   }
 
   /* ---------------- render ---------------- */
+  function titleKey() { return MODE === 'sai' ? 'titleSai' : MODE === 'solo' ? 'titleSolo' : 'title'; }
   function render() {
     document.documentElement.lang = lang();
     $('hLang').textContent = lang() === 'en' ? '日本語' : 'EN';
-    $('hTitle').textContent = t('title');
+    $('hTitle').textContent = t(titleKey());
+    $('hMode').textContent = MODE.toUpperCase();
     $('hMachine').textContent = UNIT || '—';
     if (linkOk !== null) $('hLinkText').textContent = linkOk ? t('linkOk') : t('linkBad');
     // static labels
@@ -572,32 +647,36 @@
     } else {
       $('pBox').innerHTML = '<span class="empty">' + esc(t('waitingProduct')) + '</span>';
     }
-    // numbers
-    var rc = receivedInfo(), ng = ngTotal();
-    $('vReceived').textContent = rc.qty; $('vNg').textContent = ng; $('vGood').textContent = goodQty();
-    $('vSrc').textContent = t(rc.src === 'live' ? 'srcLive' : rc.src === 'manual' ? 'srcManual' : rc.src === 'final' ? 'srcFinal' : 'srcWait');
-    var L = S.lastLive, parts = [];
-    if (L && L.source !== 'none') { parts.push(t('cutterPieces', L.pieces)); parts.push(t('cutterNg', L.cutterNG)); }
-    if (L && L.worker) parts.push(t('cutterWorker', L.worker));
-    if (lotNumbers().length) parts.push(t('lots', lotNumbers().join(', ')));
-    if (S.needsSai) parts.push('⚠ ' + t('newbieNote'));
-    $('cutterLine').textContent = parts.join('   ·   ');
-    var showManual = !S.finalPress && (!L || L.source === 'none' || S.manualReceived != null);
-    $('manualRow').classList.toggle('show', showManual);
-    var mi = $('manualInput'); if (document.activeElement !== mi) mi.value = S.manualReceived != null ? S.manualReceived : '';
-    // banners
-    var bn = $('bnRun'), msg = '', kind = 'warn';
-    var live = view.live;
-    if (S.runId && live && live.runId && live.runId !== S.runId) msg = t('runChanged', live.背番号 || '?');
-    else if (!S.runId && live && S.背番号 && live.背番号 && live.背番号 !== S.背番号) msg = t('runChanged', live.背番号);
-    else if (S.runId && !live && S.lastLive) { msg = t('runEnded'); kind = 'ok'; }
-    bn.textContent = msg;
-    bn.className = 'banner ' + kind + (msg ? ' show' : '');
-    var bi = $('bnInfo'), info = (S.背番号 && !S.finalPress && (!L || L.source === 'none') && S.manualReceived == null) ? t('noLive') : '';
-    bi.textContent = info; bi.classList.toggle('show', !!info);
+    if (BOXMODE) renderBoxPart();
+    else {
+      // numbers
+      var rc = receivedInfo(), ng = ngTotal();
+      $('vReceived').textContent = rc.qty; $('vNg').textContent = ng; $('vGood').textContent = goodQty();
+      $('vSrc').textContent = t(rc.src === 'live' ? 'srcLive' : rc.src === 'manual' ? 'srcManual' : rc.src === 'final' ? 'srcFinal' : 'srcWait');
+      var L = S.lastLive, parts = [];
+      if (L && L.source !== 'none') { parts.push(t('cutterPieces', L.pieces)); parts.push(t('cutterNg', L.cutterNG)); }
+      if (L && L.worker) parts.push(t('cutterWorker', L.worker));
+      if (lotNumbers().length) parts.push(t('lots', lotNumbers().join(', ')));
+      if (S.needsSai) parts.push('⚠ ' + t('newbieNote'));
+      $('cutterLine').textContent = parts.join('   ·   ');
+      var showManual = !S.finalPress && (!L || L.source === 'none' || S.manualReceived != null);
+      $('manualRow').classList.toggle('show', showManual);
+      var mi = $('manualInput'); if (document.activeElement !== mi) mi.value = S.manualReceived != null ? S.manualReceived : '';
+      // banners
+      var bn = $('bnRun'), msg = '', kind = 'warn';
+      var live = view.live;
+      if (S.runId && live && live.runId && live.runId !== S.runId) msg = t('runChanged', live.背番号 || '?');
+      else if (!S.runId && live && S.背番号 && live.背番号 && live.背番号 !== S.背番号) msg = t('runChanged', live.背番号);
+      else if (S.runId && !live && S.lastLive) { msg = t('runEnded'); kind = 'ok'; }
+      bn.textContent = msg;
+      bn.className = 'banner ' + kind + (msg ? ' show' : '');
+      var bi = $('bnInfo'), info = (S.背番号 && !S.finalPress && (!L || L.source === 'none') && S.manualReceived == null) ? t('noLive') : '';
+      bi.textContent = info; bi.classList.toggle('show', !!info);
+    }
     // defects
     var grid = $('dGrid');
-    if (!S.背番号) grid.innerHTML = '<div class="muted-note">' + esc(t('defectsNone')) + '</div>';
+    if (BOXMODE && !S.box) grid.innerHTML = '<div class="muted-note">' + esc(t('noBox')) + '</div>';
+    else if (!S.背番号) grid.innerHTML = '<div class="muted-note">' + esc(t('defectsNone')) + '</div>';
     else if (!defectList.length) grid.innerHTML = '<div class="muted-note">' + esc(defectListFailed ? t('defectsFail') : '…') + '</div>';
     else {
       grid.innerHTML = '';
@@ -629,6 +708,20 @@
     $('btnPrint').disabled = !S.背番号;
     $('btnHandover').textContent = t('handover');
     $('boxEmpty').textContent = S.boxes.length ? '' : t('noBoxes');
+    if (BOXMODE) {
+      $('bTitle').textContent = t('boxDone');
+      var bsum = S.boxes.reduce(function (n, b) { return n + num(b.qty); }, 0);
+      $('bSub').textContent = S.boxes.length ? t('labelsSub', S.boxes.length, bsum) : '';
+      if (!$('btnPrint').classList.contains('printing') && !$('btnPrint').classList.contains('ok') && !$('btnPrint').classList.contains('err')) $('btnPrintText').textContent = t(MODE === 'sai' ? 'finishSai' : 'finishBox');
+      $('btnPrint').disabled = !S.box;
+      $('boxEmpty').textContent = S.boxes.length ? '' : t('noneDone');
+      $('boxList').innerHTML = S.boxes.map(function (b, i) {
+        return '<div class="boxrow"><span class="lay ' + esc(b.layout) + '">' + esc(layoutText(b.layout)) + '</span><span class="bid">' + esc(b.boxId || ('#' + (i + 1))) +
+          '<br><small>' + esc(t('inQty')) + ' ' + esc(b.qtyIn) + ' · NG ' + esc(b.ng) + (b.spare && b.spare.length ? ' · ' + esc(t('spareQty')) + ' ' + b.spare.reduce(function (n, x) { return n + num(x.qty); }, 0) : '') +
+          '</small></span><span class="bq">' + esc(b.qty) + '</span><button type="button" class="rp" data-rp="' + i + '">' + esc(t('reprint')) + '</button></div>';
+      }).reverse().join('');
+      return;
+    }
     $('boxList').innerHTML = S.boxes.map(function (b, i) {
       return '<div class="boxrow"><span class="lay ' + esc(b.layout) + '">' + esc(layoutText(b.layout)) + '</span><span class="bid">' +
         esc(b.boxId || ('#' + (i + 1))) + (b.partial ? ' · ' + esc(t('partial').replace(/（.*|\s*\(.*/, '')) : '') + '</span><span class="bq">' + esc(b.qty) + '</span></div>';
@@ -670,8 +763,8 @@
     if (seb === 'RA01' || seb === 'RA02') return '311BPlr2.lbx';
     return 'sample6.lbx';
   }
-  function buildQuery(qty, boxId, layout) {
-    var L = S.label || {}, date = S.date || jstDate();
+  function buildQuery(qty, boxId, layout, dateText) {
+    var L = S.label || {}, date = dateText || S.date || jstDate();
     var qr = (S.品番 || S.背番号) + ',' + qty + (boxId ? ',' + boxId : '');
     var mark = layoutText(layout === 'none' ? (S.needsSai ? 'saiPending' : 'final') : layout);
     var f = {
@@ -835,6 +928,318 @@
     } finally { _printBusy = false; }
   }
 
+  /* ---------------- solo / sai: box modes (P7) ---------------- */
+  var pend = [], pendLoaded = false, scanner = null;
+  // QR "品番,qty,boxId" | old label "品番,収容数" | a typed box ID
+  function parseScan(text) {
+    var tx = String(text || '').trim(); if (!tx) return null;
+    var parts = tx.split(',').map(function (x) { return x.trim(); });
+    if (parts.length >= 3 && parts[2]) return { boxId: parts[2], hinban: parts[0], qty: num(parts[1]) };
+    if (parts.length === 2 && num(parts[1])) return { legacy: true, hinban: parts[0], qty: num(parts[1]) };
+    if (parts.length === 1 && /-B\d+$/i.test(parts[0])) return { boxId: parts[0] };
+    return null;
+  }
+  function scanDialog(title) {
+    return new Promise(function (resolve) {
+      $('scanTitle').textContent = title; $('scanMsg').textContent = '';
+      var mi = $('scanManual'); mi.value = ''; mi.placeholder = t('scanManualPh');
+      $('scanCancel').textContent = t('cancel');
+      $('scanOv').classList.add('show');
+      var done = false;
+      function finish(v) {
+        if (done) return; done = true;
+        var sc = scanner; scanner = null;
+        $('scanOv').classList.remove('show');
+        var stop = Promise.resolve();
+        try { if (sc) stop = sc.stop().then(function () { try { sc.clear(); } catch (e) { } }).catch(function () { }); } catch (e) { }
+        stop.then(function () { resolve(v); });
+      }
+      $('scanOk').onclick = function () { var v = mi.value.trim(); if (v) finish(v); };
+      mi.onkeydown = function (e) { if (e.key === 'Enter') { var v = mi.value.trim(); if (v) finish(v); } };
+      $('scanCancel').onclick = function () { finish(null); };
+      if (typeof Html5Qrcode !== 'function') { $('scanMsg').textContent = t('scanNoCam'); return; }
+      try {
+        scanner = new Html5Qrcode('scanReader');
+        scanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: { width: 220, height: 220 } },
+          function (text) { finish(String(text || '').trim()); }, function () { })
+          .catch(function () { scanner = null; if (!done) $('scanMsg').textContent = t('scanNoCam'); });
+      } catch (e) { scanner = null; $('scanMsg').textContent = t('scanNoCam'); }
+    });
+  }
+  async function fetchBox(boxId) {
+    var r = await api('GET', '/api/oze-boxes/' + encodeURIComponent(boxId), undefined, 10000);
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error((r.body && r.body.error) || ('HTTP ' + r.status));
+    return r.body;
+  }
+  async function masterByHinban(hinban) {
+    var r = await api('POST', '/queries', { dbName: 'Sasaki_Coating_MasterDB', collectionName: 'masterDB', query: { 品番: hinban } });
+    return Array.isArray(r.body) ? r.body[0] || null : null;
+  }
+  function jstShort(iso) {
+    var d = new Date(iso); if (isNaN(d)) return '';
+    return new Date(d.getTime() + 9 * 3600 * 1000).toISOString().slice(5, 16).replace('T', ' ');
+  }
+  function histOf(b) {
+    return (b.stages || []).map(function (st) {
+      if (st.process === 'press') return t('hPress', [].concat(st.machines || []).join(',') + (st.worker ? ' ' + st.worker : ''), jstShort(st.at), st.qty == null ? '?' : st.qty);
+      if (st.process === 'kensa') return t('hKensa', (st.workers || []).join(', ') + (st.needsSai ? ' (' + t('newbie') + ')' : ''), jstShort(st.at), st.ngTotal || 0);
+      return '';
+    }).filter(Boolean);
+  }
+  function sameProductOk(seb) {
+    if (S.背番号 && seb && S.背番号 !== seb && S.boxes.length) { toast(t('otherProduct', seb), 5000); return false; }
+    return true;
+  }
+  function statusText(st) { return t(st === 'saiPending' ? 'stSaiPending' : st === 'spare' ? 'stSpare' : st === 'none' ? 'stNone' : 'stDone'); }
+  async function scanBox(text) {
+    if (S.box) return toast(t('finishFirst'), 4000);
+    var p = parseScan(text);
+    if (!p) return toast(t('notQr'), 4000);
+    var box;
+    busy(true, '…');
+    try {
+      if (p.legacy) {
+        if (MODE === 'sai') { busy(false); return toast(t('saiNeedsId'), 5000); }
+        var doc = await masterByHinban(p.hinban);
+        busy(false);
+        if (!doc) return toast(t('unknownPart', p.hinban), 5000);
+        if (!sameProductOk(doc.背番号)) return;
+        box = { boxId: null, legacy: true, 背番号: doc.背番号, 品番: doc.品番 || p.hinban, qtyIn: p.qty, qtyFull: num(doc.収容数), lots: [], hist: [],
+          boxUid: uid('kbox'), productionLot: '' };
+      } else {
+        var b = await fetchBox(p.boxId);
+        busy(false);
+        if (!b) return toast(t('notFound', p.boxId), 5000);
+        if (b.factory && b.factory !== FACTORY) return toast(t('otherFactory'), 5000);
+        var st = b.kensaStatus || 'none', want = MODE === 'sai' ? 'saiPending' : 'none';
+        if (st !== want) { await modal(statusText(st), '<b>' + esc(b.boxId) + '</b>', [{ label: t('ok'), kind: 'primary', value: true }]); return; }
+        if (!sameProductOk(b.背番号)) return;
+        var firstK = (b.stages || []).filter(function (x) { return x.process === 'kensa'; }).pop();
+        box = { boxId: b.boxId, 背番号: b.背番号, 品番: b.品番 || '', qtyIn: num(b.qtyLabel), qtyFull: num(b.qtyFull), partial: !!b.partial,
+          lots: (b.lots || []).map(function (l) { return l && l.lotNumber; }).filter(function (v, i, a) { return v && a.indexOf(v) === i; }),
+          hist: histOf(b), productionLot: b.productionLot || '', firstBy: firstK ? (firstK.workers || []).join(', ') : '' };
+      }
+    } catch (e) { busy(false); return toast(t('stageFail', e.message || e), 5000); }
+    box.stageUid = uid('kst'); box.spare = [];
+    S.defects = {};
+    S.box = box;
+    setProduct(box.背番号, box.品番);
+    save(); render(); scheduleHeartbeat();
+  }
+  async function dropBox() {
+    if (!S.box) return;
+    if (ngTotal() || (S.box.spare || []).length) {
+      var ok = await modal(t('dropBox'), esc(t('dropAsk')), [{ label: t('dropBox'), kind: 'danger', value: true }, { label: t('cancel'), value: false }]);
+      if (!ok) return;
+    }
+    S.box = null; S.defects = {}; save(); render(); scheduleHeartbeat();
+  }
+  function boxNums() {
+    var b = S.box;
+    if (!b) return { qtyIn: 0, ng: 0, spare: 0, out: 0, cap: 0, full: false, need: 0 };
+    var ng = ngTotal(), sp = (b.spare || []).reduce(function (n, x) { return n + num(x.qty); }, 0);
+    var out = Math.max(0, b.qtyIn - ng + sp);
+    // sai restores the box to what its label said; solo: the box capacity decides partial
+    var target = MODE === 'sai' ? b.qtyIn : (b.qtyFull || S.収容数 || b.qtyIn);
+    return { qtyIn: b.qtyIn, ng: ng, spare: sp, out: out, cap: target, full: out >= target, need: Math.max(0, target - out) };
+  }
+  async function askQty(title, def, withLot) {
+    var html = (withLot ? '<div class="field"><label>' + esc(t('spareLotNo')) + '</label><input id="aqLot" type="text" autocomplete="off"></div>' : '') +
+      '<div class="field"><label>' + esc(t('spareQtyIn')) + '</label><div class="qtyrow"><input id="aqQty" type="number" inputmode="numeric" min="1" value="' + esc(def || '') + '"></div></div>';
+    var go = await modal(title, html, [{ label: t('spareAdd'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
+    if (!go) return null;
+    var q = num(($('aqQty') || {}).value), lot = withLot ? String(($('aqLot') || {}).value || '').trim() : '';
+    if (!q || (withLot && !lot)) return null;
+    return { qty: q, lotNumber: lot };
+  }
+  async function addSpareLot(def) {
+    if (!S.box) return toast(t('noBox'));
+    var v = await askQty(t('spareLotTitle'), def || boxNums().need || '', true);
+    if (!v) return;
+    S.box.spare.push({ lotNumber: v.lotNumber.slice(0, 60), sourceBoxId: null, qty: v.qty });
+    save(); render(); scheduleHeartbeat();
+  }
+  async function addSpareBox() {
+    if (!S.box) return toast(t('noBox'));
+    var txt = await scanDialog(t('scanSpareTitle'));
+    if (!txt) return;
+    var p = parseScan(txt);
+    if (!p) return toast(t('notQr'), 4000);
+    if (!p.boxId) return addSpareLot(Math.min(p.qty || 0, boxNums().need) || '');
+    if (p.boxId === S.box.boxId) return toast(t('spareSelf'), 4000);
+    var b;
+    try { b = await fetchBox(p.boxId); } catch (e) { return toast(t('stageFail', e.message || e), 5000); }
+    if (!b) return toast(t('notFound', p.boxId), 5000);
+    if (b.背番号 !== S.box.背番号) return toast(t('otherProduct', b.背番号), 5000);
+    var v = await askQty(t('spareTake') + ' · ' + b.boxId, Math.min(num(b.qtyLabel) || 0, boxNums().need) || '', false);
+    if (!v) return;
+    var lots = (b.lots || []).map(function (l) { return l && l.lotNumber; }).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
+    S.box.spare.push({ lotNumber: lots.join(', ').slice(0, 60), sourceBoxId: b.boxId, qty: v.qty });
+    save(); render(); scheduleHeartbeat();
+  }
+  function removeSpare(i) { if (S.box && S.box.spare[i]) { S.box.spare.splice(i, 1); save(); render(); scheduleHeartbeat(); } }
+
+  var _finBusy = false;
+  async function finishBox() {
+    if (!S.box || _finBusy) return S.box ? null : toast(t('noBox'));
+    var b = S.box, n = boxNums();
+    if (MODE === 'solo' && n.cap && n.out > n.cap) {
+      var go0 = await modal(t('overFull', n.out, n.cap), '', [{ label: t('ok'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
+      if (!go0) return;
+    }
+    var will = MODE === 'sai' ? (n.full ? t('willFinal') : t('willSpare')) : (S.needsSai ? t('willSai') : t('willFinal'));
+    var rows = [[t('boxCardTitle'), b.boxId || t('layNone')], [t('inQty'), n.qtyIn], [t('kensaNg'), n.ng]];
+    if (MODE === 'sai') rows.push([t('spareQty'), n.spare]);
+    rows.push([t('outQty'), n.out]);
+    var html = '<table class="sumtable">' + rows.map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>' +
+      '<div class="warnline" style="margin-top:10px">' + esc(will) + '</div>';
+    var ok = await modal(t('confirmBox'), html, [{ label: MODE === 'sai' ? t('finishSai') : t('finishBox'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
+    if (!ok) return;
+    _finBusy = true;
+    printState('printing');
+    var defects = defectsPayload(), stage = {
+      stageUid: b.stageUid, process: MODE === 'sai' ? 'saiKensa' : 'kensa', kind: MODE === 'sai' ? 'sai' : 'solo',
+      workers: S.workers, sessionId: S.sessionId, machine: UNIT, qtyIn: n.qtyIn, ngTotal: n.ng, defects: defects, qtyOut: n.out
+    };
+    if (MODE === 'sai') { stage.full = n.full; stage.spareAdded = b.spare.map(function (x) { return { lotNumber: x.lotNumber, sourceBoxId: x.sourceBoxId, qty: x.qty }; }); }
+    var r;
+    try {
+      if (b.boxId) {
+        r = await api('POST', '/api/oze-boxes/' + encodeURIComponent(b.boxId) + '/stage', { stage: stage }, 15000);
+      } else {      // old stock: a new box ID with the solo kensa stage
+        var cap = b.qtyFull || S.収容数 || 0;
+        r = await api('POST', '/api/oze-boxes', {
+          boxUid: b.boxUid, runId: null, 背番号: b.背番号, 品番: b.品番, モデル: S.モデル, machines: [UNIT], factory: FACTORY, worker: '',
+          printedAt: new Date().toISOString(), qtyLabel: n.out, qtyFull: cap || null, partial: !!(cap && n.out < cap), sparePieces: 0,
+          productionLot: '', lots: [], legacyStock: true, stage: stage
+        }, 15000);
+      }
+    } catch (e) { r = { ok: false, status: 0, body: { error: e.message || String(e) } }; }
+    if (!(r.status === 201 || r.status === 200) || !r.body || !r.body.boxId) {
+      _finBusy = false; printState('err');
+      var why = r.body && r.body.kensaStatus ? statusText(r.body.kensaStatus) : ((r.body && r.body.error) || r.status);
+      return toast(t('stageFail', why), 6000);
+    }
+    var doc = r.body, layout = doc.layout || 'final';
+    var dateText = /^\d{4}-\d{2}-\d{2}$/.test(b.productionLot || '') ? b.productionLot : '';
+    var query = buildQuery(n.out, doc.boxId, layout, dateText);
+    S.boxes.push({ boxId: doc.boxId, qty: n.out, partial: MODE === 'sai' ? !n.full || !!b.partial : !!(n.cap && n.out < n.cap), layout: layout, query: query,
+      at: new Date().toISOString(), reprints: 0, qtyIn: n.qtyIn, ng: n.ng, defects: defects, spare: b.spare.slice(), legacy: !!b.legacy });
+    S.box = null; S.defects = {};
+    save(); render(); scheduleHeartbeat();
+    if (MODE === 'sai') loadPending();
+    _finBusy = false;
+    await sendPrint(query);
+  }
+  async function reprintDone(i) {
+    var b = S.boxes[i]; if (!b || !b.query) return;
+    b.reprints = (b.reprints || 0) + 1; save(); render();
+    await sendPrint(b.query);
+  }
+  async function loadPending() {
+    if (MODE !== 'sai') return;
+    try {
+      var r = await api('GET', '/api/oze-kensa/pending-sai?factory=' + encodeURIComponent(FACTORY), undefined, 10000);
+      if (r.ok && Array.isArray(r.body)) { pend = r.body; pendLoaded = true; render(); }
+    } catch (e) { }
+  }
+  function renderBoxPart() {
+    $('xTitle').textContent = t('boxCardTitle');
+    $('xSub').textContent = t(MODE === 'sai' ? 'titleSai' : 'titleSolo');
+    $('btnScanText').textContent = t('scanBox');
+    $('scanInput').placeholder = t('scanPh');
+    $('btnDropBox').textContent = t('dropBox');
+    var b = S.box, n = boxNums();
+    if (b) {
+      var meta = [b.背番号 + (b.品番 ? ' / ' + b.品番 : ''), t('boxQty', b.qtyIn)];
+      if (b.lots && b.lots.length) meta.push(t('boxLots', b.lots.join(', ')));
+      $('boxInfo').innerHTML = '<div class="bx-id">' + esc(b.boxId || t('layNone')) + '</div><div class="bx-meta">' + meta.map(esc).join('<br>') +
+        (b.legacy ? '<br>⚠ ' + esc(t('boxLegacy')) : '') + '</div>' +
+        (b.hist && b.hist.length ? '<div class="bx-hist">' + b.hist.map(function (h) { return '<div>' + esc(h) + '</div>'; }).join('') + '</div>' : '');
+    } else {
+      $('boxInfo').innerHTML = '<div class="bx-empty">' + esc(t('noBox')) + '</div>';
+    }
+    $('btnDropBox').style.display = b ? '' : 'none';
+    // numbers: in / NG / (sai: box qty after spare | solo: good)
+    $('lReceived').textContent = t('inQty'); $('vReceived').textContent = n.qtyIn; $('vNg').textContent = n.ng;
+    $('lGood').textContent = MODE === 'sai' ? t('outQty') : t('good'); $('vGood').textContent = n.out;
+    $('vSrc').textContent = '';
+    var parts = [];
+    if (MODE === 'sai' && b) parts.push(n.full ? t('spareOk') : t('spareNeed', n.need));
+    if (b && b.firstBy) parts.push(t('pendBy', b.firstBy));
+    if (S.needsSai && MODE === 'solo') parts.push('⚠ ' + t('newbieNote'));
+    $('cutterLine').textContent = parts.join('   ·   ');
+    if (MODE === 'sai') {
+      $('sTitle').textContent = t('spareTitle');
+      $('sSub').textContent = b ? (n.full ? t('spareOk') : t('spareNeed', n.need)) : '';
+      $('btnSpareLotText').textContent = t('spareLot'); $('btnSpareBoxText').textContent = t('spareBox');
+      $('btnSpareLot').disabled = !b; $('btnSpareBox').disabled = !b;
+      var sp = (b && b.spare) || [];
+      $('spareList').innerHTML = sp.length ? sp.map(function (x, i) {
+        return '<div class="sprow"><span>' + esc(x.sourceBoxId || x.lotNumber) + (x.sourceBoxId && x.lotNumber ? ' <small>(' + esc(x.lotNumber) + ')</small>' : '') +
+          '</span><b>' + esc(x.qty) + '</b><button type="button" class="x" data-sp="' + i + '">✕</button></div>';
+      }).join('') : '<div class="muted-note">' + esc(t('spareNone')) + '</div>';
+      $('qTitle').textContent = t('pendTitle');
+      $('qSub').textContent = pendLoaded ? String(pend.length) : '';
+      $('pendList').innerHTML = pend.length ? pend.slice(0, 50).map(function (x) {
+        var k = (x.stages || []).filter(function (st) { return st.process === 'kensa'; }).pop();
+        return '<div class="pdrow" data-box="' + esc(x.boxId) + '"><span>' + esc(x.boxId) + '<br><small>' + esc(x.背番号 || '') +
+          (k ? ' · ' + esc(t('pendBy', (k.workers || []).join(', '))) : '') + '</small></span><b>' + esc(x.qtyLabel) + '</b></div>';
+      }).join('') : '<div class="muted-note">' + esc(pendLoaded ? t('pendNone') : '…') + '</div>';
+    }
+  }
+  async function submitBoxes() {
+    if (S.box) return toast(t('finishFirst'), 4000);
+    if (!S.boxes.length) return toast(t('noneDone'), 4000);
+    var qIn = 0, ng = 0, spare = 0, merged = {}, lots = [];
+    S.boxes.forEach(function (b) {
+      qIn += num(b.qtyIn); ng += num(b.ng);
+      (b.spare || []).forEach(function (x) { spare += num(x.qty); });
+      (b.defects || []).forEach(function (d) {
+        var m = merged[d.id] || (merged[d.id] = { id: d.id, jp: d.jp, en: d.en, count: 0 }); m.count += num(d.count);
+      });
+    });
+    var good = Math.max(0, qIn - ng), end = jstHM();
+    var rows = [[t('sumProduct'), S.背番号 + (S.品番 ? ' / ' + S.品番 : '')], [t('sumInspector'), S.workers.join(', ')],
+      [t('sumBoxes'), S.boxes.length], [t('sumIn'), qIn], [t('kensaNg'), ng]];
+    if (MODE === 'sai') rows.push([t('spareQty'), spare]);
+    rows.push([t('sumTime'), (S.timeStart || '?') + ' – ' + end], [t('sumPhoto'), S.photo ? t('photoYes') : t('photoNo')]);
+    var html = '<table class="sumtable">' + rows.map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>';
+    var ok = await modal(t('confirmSubmit'), html, [{ label: t('submit'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
+    if (!ok) return;
+    if (!S.submitUid) { S.submitUid = uid('kso'); save(); }
+    var start = S.timeStart || end;
+    var mins = (function () { var a = start.split(':'), c = end.split(':'); var d = (+c[0] * 60 + +c[1]) - (+a[0] * 60 + +a[1]); return d < 0 ? d + 1440 : d; })();
+    var body = {
+      品番: S.品番 || S.背番号, 背番号: S.背番号, モデル: S.モデル, 工場: FACTORY, Worker_Name: S.workers.join(', '),
+      Date: S.date || jstDate(), Time_start: start, Time_end: end, 設備: UNIT, machines: UNIT,
+      Process_Quantity: qIn, Total: good, Remaining_Quantity: 0, Defects: Object.keys(merged).map(function (k) { return merged[k]; }), Total_NG: ng,
+      Cycle_Time: good > 0 ? Math.round((mins * 60 / good) * 100) / 100 : 0,
+      製造ロット: [].concat.apply([], S.boxes.map(function (b) { return (b.spare || []).map(function (x) { return x.lotNumber; }); })).filter(Boolean).join(', '),
+      Comment: S.comment || '', Spare: 0, Spare_Added: spare,
+      Kensa_Type: MODE, Session_ID: S.sessionId, Submit_UID: S.submitUid,
+      Box_IDs: S.boxes.map(function (b) { return b.boxId; }).filter(Boolean),
+      Printed_Boxes: S.boxes.map(function (b) {
+        return { boxId: b.boxId || null, qty: b.qty, partial: !!b.partial, layout: b.layout, at: b.at, reprints: b.reprints || 0, qtyIn: b.qtyIn, ng: b.ng,
+          spareAdded: (b.spare || []).reduce(function (n, x) { return n + num(x.qty); }, 0) };
+      })
+    };
+    if (S.photo) body.images = [{ base64: S.photo, label: '初物チェック', sebanggo: S.背番号, date: body.Date, worker: body.Worker_Name, factory: FACTORY, machine: UNIT }];
+    busy(true, t('saving'));
+    try {
+      var r = await api('POST', '/api/oze-kensa/submit', body, 60000);
+      busy(false);
+      if (r.status === 201 || r.status === 200) {
+        toast(r.body.Needs_SaiKensa ? t('submittedSai') : t('submitted'), 4500);
+        clearRun(true); S.sessionId = ''; save();
+        startSession(false);
+        return;
+      }
+      toast(t('submitFail', r.body.error || r.status), 6000);
+    } catch (e) { busy(false); toast(t('submitFail', e.message || e), 6000); }
+  }
+
   /* ---------------- submit / reset ---------------- */
   // the kensaDB record of what this tablet inspected (submit and hand-over send the same)
   function recordBody(rc, end) {
@@ -948,8 +1353,16 @@
     $('hLang').onclick = function () { try { localStorage.setItem('appLanguage', lang() === 'en' ? 'ja' : 'en'); } catch (e) { } render(); };
     $('wSearch').oninput = renderWorkers;
     $('wStart').onclick = confirmWorkers;
-    $('btnSubmit').onclick = submit;
-    $('btnPrint').onclick = function () { printBox(); };
+    $('btnSubmit').onclick = function () { if (BOXMODE) submitBoxes(); else submit(); };
+    $('btnPrint').onclick = function () { if (BOXMODE) finishBox(); else printBox(); };
+    $('btnScan').onclick = async function () { var v = await scanDialog(t('scanTitle')); if (v) scanBox(v); };
+    $('scanInput').onkeydown = function (e) { if (e.key === 'Enter') { var v = this.value.trim(); this.value = ''; if (v) scanBox(v); } };
+    $('btnDropBox').onclick = dropBox;
+    $('btnSpareLot').onclick = function () { addSpareLot(); };
+    $('btnSpareBox').onclick = addSpareBox;
+    $('spareList').onclick = function (ev) { var x = ev.target.closest('[data-sp]'); if (x) removeSpare(+x.getAttribute('data-sp')); };
+    $('pendList').onclick = function (ev) { var x = ev.target.closest('[data-box]'); if (x) scanBox(x.getAttribute('data-box')); };
+    $('boxList').onclick = function (ev) { var x = ev.target.closest('[data-rp]'); if (x && BOXMODE) reprintDone(+x.getAttribute('data-rp')); };
     $('btnHandover').onclick = handover;
     $('btnReset').onclick = reset;
     $('btnWorker').onclick = function () { if (ngTotal() > 0 || S.boxes.length) return toast(t('changeBlocked'), 4500); showWorkerStep(); };
@@ -980,9 +1393,12 @@
     if (FACTORY.toUpperCase() === 'SCNA') {
       return lockScreen('⚠️', t('blockedTitle'), t('blockedScna'), []);
     }
-    document.title = t('title') + ' ' + UNIT;
+    document.title = t(titleKey()) + ' ' + UNIT;
+    document.body.classList.toggle('mode-box', BOXMODE);
+    document.body.classList.toggle('mode-sai', MODE === 'sai');
     load();
     if (!Array.isArray(S.boxes)) S.boxes = [];
+    if (MODE === 'sai') { loadPending(); setInterval(loadPending, 30000); }
     loadPrinters();
     startSse();
     poll();
@@ -996,7 +1412,7 @@
   }
 
   // for headless tests / debugging
-  window.OZK = { printBox: printBox, printer: printer, state: function () { return S; }, view: function () { return view; }, phase: function () { return phase; }, snapshot: snapshot, render: render };
+  window.OZK = { mode: MODE, scanBox: scanBox, finishBox: finishBox, boxNums: boxNums, loadPending: loadPending, printBox: printBox, printer: printer, state: function () { return S; }, view: function () { return view; }, phase: function () { return phase; }, snapshot: snapshot, render: render };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();
