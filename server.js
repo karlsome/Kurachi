@@ -12191,6 +12191,23 @@ app.post('/api/analytics-data', async (req, res) => {
             }
           })(),
 
+          // Dynamic defect list (不良管理) records keep their defects in Defects: [{ id, jp, en, count }] instead of
+          // Counters / fixed fields: totals per defect id, merged with the fixed breakdown by name on the frontend.
+          dynamicDefects: [
+            { $match: { Defects: { $type: "array" } } },
+            { $unwind: "$Defects" },
+            { $group: {
+                _id: "$Defects.id",
+                jp: { $first: "$Defects.jp" },
+                en: { $first: "$Defects.en" },
+                count: { $sum: { $convert: { input: "$Defects.count", to: "double", onError: 0, onNull: 0 } } }
+            } },
+            { $match: { count: { $gt: 0 } } },
+            { $sort: { count: -1 } },
+            { $limit: 100 },
+            { $project: { _id: 0, id: "$_id", jp: 1, en: 1, count: 1 } }
+          ],
+
           // Per-factory per-背番号 counter breakdown (kensaDB only — used by Top 5 Defects per Factory chart)
           factoryCountersByModel: collectionName === 'kensaDB' ? [
             {
@@ -12410,6 +12427,7 @@ app.post('/api/analytics-data', async (req, res) => {
         workerStats: [],
         equipmentStats: [],
         defectAnalysis: [{}],
+        dynamicDefects: [],
         factoryCountersByModel: [],
         temperatureTrend: climateData.temperatureTrend || [],
         humidityTrend: climateData.humidityTrend || [],
