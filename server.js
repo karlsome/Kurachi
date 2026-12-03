@@ -4911,7 +4911,7 @@ app.post('/submitToDCP', async (req, res) => {
                 背番号: formData.背番号,
                 工場: formData.工場,
                 Total: Total_KensaDB,
-                Worker_Name: formData.Inspector_Name || formData.Worker_Name, // Use Inspector_Name if available, fallback to Worker_Name
+                Worker_Name: formData.Inspector_Name || formData.Inspection_Name || formData.Worker_Name, // inspector: Inspector_Name (SCNA pages) or Inspection_Name (DCP interactive), fallback to Worker_Name
                 Process_Quantity: formData.Total, // kensaDB Process_Quantity = production Total (already minus production defects)
                 Remaining_Quantity: formData.Inspection_Good_Total || formData.Total,
                 Date: formData.Inspection_Date || formData.Date, // Use Inspection_Date if available
