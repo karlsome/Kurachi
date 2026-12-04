@@ -66,7 +66,7 @@
     needFix: ['提出前に確認してください', 'Check before submitting'],
     readyToSubmit: ['提出できます', 'Ready to submit'],
     sbTitle: ['製品情報', 'Product info'],
-    lblSeban: ['背番号', 'Back no.'], lblHinban: ['品番', 'Part no.'], lblName: ['品名', 'Product name'], lblModel: ['モデル', 'Model'],
+    lblSeban: ['背番号', 'Product Code'], lblHinban: ['品番', 'Product No.'], lblName: ['品名', 'Product name'], lblModel: ['モデル', 'Model'],
     lblCap: ['収容数', 'Box capacity'], lblMaterial: ['材料', 'Material'], lblColor: ['材料色', 'Material color'],
     lblMachine: ['設備', 'Machine'], lblMode: ['検査モード', 'Inspection mode'], lblLink: ['接続', 'Connection'], lblLots: ['ロット', 'Lots'],
     lblWorker: ['検査者', 'Inspector'], lblGood: ['良品', 'Good'], lblDefects: ['不良', 'Defects'], noDefects: ['不良なし', 'No defects'],
@@ -272,7 +272,7 @@
     photoEmpty: 'Ainda não há fotos', photoDelete: 'Excluir',
     sumTitle: 'Resumo dos dados', editBtn: 'Editar', fixBtn: 'Corrigir', needFix: 'Verifique antes de enviar', readyToSubmit: 'Pronto para enviar',
     sbTitle: 'Informações do produto',
-    lblSeban: 'Nº traseiro', lblHinban: 'Nº da peça', lblName: 'Nome do produto', lblModel: 'Modelo', lblCap: 'Capacidade da caixa',
+    lblSeban: 'Código do Produto', lblHinban: 'Nº do Produto', lblName: 'Nome do produto', lblModel: 'Modelo', lblCap: 'Capacidade da caixa',
     lblMaterial: 'Material', lblColor: 'Cor do material', lblMachine: 'Máquina', lblMode: 'Modo de inspeção', lblLink: 'Conexão', lblLots: 'Lotes',
     lblWorker: 'Inspetor', lblGood: 'Boas', lblDefects: 'Defeitos', noDefects: 'Sem defeitos', lblBoxesDone: 'Caixas concluídas', lblOpenBox: 'Caixa em andamento',
     tabWorker: 'Inspetor', tabBox: 'Caixa', tabKensa: 'Inspeção', tabLabel: 'Etiquetas', tabSubmit: 'Enviar',
@@ -874,6 +874,311 @@
     var img = $('sbImage');
     if (S.imageURL) { if (img.getAttribute('src') !== S.imageURL) img.src = S.imageURL; img.classList.add('show'); $('sbNoImage').style.display = 'none'; }
     else { img.removeAttribute('src'); img.classList.remove('show'); $('sbNoImage').style.display = ''; }
+    sidebarButtons();
+  }
+
+  /* ---------------- sidebar bottom: ⚙ 設定 (label printer) + もっと見る (same as DCP interactive) ---------------- */
+  var PSET_TEXT = {
+    settings: { ja: '設定', en: 'Settings', pt: 'Configurações' },
+    title: { ja: 'ラベルプリンター', en: 'Label printer', pt: 'Impressora de etiquetas' },
+    printPC: { ja: '印刷PC', en: 'Print PC', pt: 'PC de impressão' },
+    current: { ja: '使用中のプリンター', en: 'Printer in use', pt: 'Impressora em uso' },
+    none: { ja: '未設定 (Smooth Printで印刷)', en: 'Not set (prints with Smooth Print)', pt: 'Não definida (imprime com Smooth Print)' },
+    fromMaster: { ja: '設備マスターの設定', en: 'from the equipment master', pt: 'do cadastro do equipamento' },
+    found: { ja: '見つかったプリンター (タップして選択)', en: 'Printers found (tap to choose)', pt: 'Impressoras encontradas (toque para escolher)' },
+    scanning: { ja: 'ネットワークのプリンターを探しています', en: 'Looking for printers on the network', pt: 'Procurando impressoras na rede' },
+    noneFound: { ja: 'ブラザープリンターが見つかりません。電源とネットワークを確認してください。', en: 'No Brother printer found. Check its power and network.', pt: 'Nenhuma impressora Brother encontrada. Verifique energia e rede.' },
+    pcNo: { ja: '印刷PCに接続できないため、探せません。手動で入力するか、印刷PCを確認してください。', en: 'Cannot search: the print PC is not reachable. Enter the IP manually or check the print PC.', pt: 'Não é possível procurar: PC de impressão inacessível. Digite o IP ou verifique o PC.' },
+    searching: { ja: '検索中', en: 'Searching', pt: 'Procurando' },
+    testPrint: { ja: 'テスト印刷', en: 'Test print', pt: 'Impressão de teste' },
+    testPrinting: { ja: '印刷中', en: 'Printing', pt: 'Imprimindo' },
+    testOk: { ja: 'テストラベルを印刷しました', en: 'Test label printed', pt: 'Etiqueta de teste impressa' },
+    testPrinterErr: { ja: 'プリンターのエラー', en: 'Printer error', pt: 'Erro da impressora' },
+    testNoPrinter: { ja: '印刷PCからプリンターに届きません', en: 'The print PC cannot reach the printer', pt: 'O PC de impressão não alcança a impressora' },
+    testPcNo: { ja: '印刷PCに接続できません', en: 'Cannot reach the print PC', pt: 'Não é possível alcançar o PC de impressão' },
+    testOld: { ja: '印刷PCのスクリプトが古いです (更新してください)', en: 'The print PC script is old (update it)', pt: 'O script do PC de impressão é antigo (atualize)' },
+    rescan: { ja: 'もう一度探す', en: 'Search again', pt: 'Procurar novamente' },
+    manual: { ja: 'IPを手動で入力', en: 'Enter IP manually', pt: 'Digitar IP manualmente' },
+    printerIP: { ja: 'プリンターのIPアドレス', en: 'Printer IP address', pt: 'Endereço IP da impressora' },
+    method: { ja: '印刷方法', en: 'Print method', pt: 'Método de impressão' },
+    auto: { ja: '自動: 印刷PC → だめならSmooth Print', en: 'Auto: print PC, then Smooth Print if it fails', pt: 'Automático: PC de impressão, depois Smooth Print' },
+    smooth: { ja: 'Smooth Printのみ', en: 'Smooth Print only', pt: 'Somente Smooth Print' },
+    save: { ja: '保存', en: 'Save', pt: 'Salvar' },
+    clear: { ja: '設定を消す', en: 'Clear', pt: 'Limpar' },
+    close: { ja: '閉じる', en: 'Close', pt: 'Fechar' },
+    saved: { ja: 'プリンターを設定しました', en: 'Printer saved', pt: 'Impressora salva' },
+    badIP: { ja: 'IPアドレスの形式が正しくありません', en: 'The IP address is not valid', pt: 'Endereço IP inválido' },
+    selected: { ja: '選択中', en: 'Selected', pt: 'Selecionada' },
+    ready: { ja: '準備OK', en: 'Ready', pt: 'Pronta' },
+    moreBtn: { ja: 'もっと見る', en: 'More info', pt: 'Mais informações' },
+    moreTitle: { ja: '品目情報', en: 'Product info', pt: 'Informações do produto' },
+    moreLoading: { ja: '読み込み中…', en: 'Loading…', pt: 'Carregando…' },
+    moreNone: { ja: '品目が選択されていません', en: 'No product selected', pt: 'Nenhum produto selecionado' },
+    moreFail: { ja: '読み込み失敗: ', en: 'Failed to load: ', pt: 'Falha ao carregar: ' }
+  };
+  function pst(k) { var e = PSET_TEXT[k] || {}; return e[lang()] || e.en || k; }
+  // tablet's own printer choice (survives Reset); else setsubiDB labelPrinterIP of the unit
+  var PSET_KEY = 'ozeKensaLabelPrint_' + (UNIT || MACHINE_PARAM);
+  function pset() {
+    var v = {}; try { v = JSON.parse(localStorage.getItem(PSET_KEY) || '{}') || {}; } catch (e) { }
+    return { method: v.method === 'smooth' ? 'smooth' : 'auto', printerIP: v.printerIP || '', printerModel: v.printerModel || '' };
+  }
+  function savePset(v) { try { localStorage.setItem(PSET_KEY, JSON.stringify(v)); } catch (e) { } }
+  function chosenPrinterIP() { return pset().printerIP || printer.ip; }
+  async function printPCFetch(path, ms) {
+    if (!printer.loaded) await loadPrinters();
+    if (!IP_RE.test(printer.host)) throw new Error('no print PC');
+    var res = await fetch('http://' + printer.host + ':' + PRINT_PORT + path, { cache: 'no-store', signal: AbortSignal.timeout(ms) });
+    if (res.status === 404) { var e404 = new Error('404'); e404.status = 404; throw e404; }
+    return res.json();
+  }
+  function scanStyles() {
+    if ($('ozkScanStyles')) return;
+    var st = document.createElement('style'); st.id = 'ozkScanStyles';
+    st.textContent =
+      '.oze-radar{position:relative;width:30px;height:30px;flex-shrink:0;}' +
+      '.oze-radar span{position:absolute;inset:0;border-radius:50%;border:2px solid var(--kensa,#E0900E);opacity:0;animation:ozeRadar 1.8s ease-out infinite;}' +
+      '.oze-radar span:nth-child(2){animation-delay:.6s;}.oze-radar span:nth-child(3){animation-delay:1.2s;}' +
+      '.oze-radar::after{content:"";position:absolute;left:50%;top:50%;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;background:var(--kensa,#E0900E);}' +
+      '@keyframes ozeRadar{0%{transform:scale(.3);opacity:.9;}100%{transform:scale(1.25);opacity:0;}}' +
+      '.oze-dots i{font-style:normal;animation:ozeDot 1.2s infinite;opacity:.2;}.oze-dots i:nth-child(2){animation-delay:.2s;}.oze-dots i:nth-child(3){animation-delay:.4s;}' +
+      '@keyframes ozeDot{0%,60%,100%{opacity:.2;}30%{opacity:1;}}' +
+      '.oze-scan-bar{height:4px;border-radius:2px;background:var(--bg-subtle,#F2F4F7);overflow:hidden;margin-top:12px;}' +
+      '.oze-scan-bar div{width:35%;height:100%;border-radius:2px;background:var(--kensa,#E0900E);animation:ozeBar 1.4s ease-in-out infinite;}' +
+      '@keyframes ozeBar{0%{transform:translateX(-100%);}100%{transform:translateX(290%);}}' +
+      '.oze-scan-bar-fixed div{animation:none;transform:none;transition:width .6s ease;}' +
+      '.oze-skel div{height:14px;border-radius:6px;background:linear-gradient(90deg,var(--bg-subtle,#F2F4F7) 25%,var(--border,#E4E7EC) 50%,var(--bg-subtle,#F2F4F7) 75%);background-size:200% 100%;animation:ozeShimmer 1.3s linear infinite;}' +
+      '.oze-skel div:first-child{width:45%;height:18px;margin-bottom:8px;}.oze-skel div:last-child{width:70%;}' +
+      '@keyframes ozeShimmer{0%{background-position:200% 0;}100%{background-position:-200% 0;}}' +
+      '.oze-spin{display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;vertical-align:-2px;margin-right:6px;animation:ozeSpin .8s linear infinite;}' +
+      '@keyframes ozeSpin{to{transform:rotate(360deg);}}' +
+      '.ozk-mi-row{display:flex;justify-content:space-between;gap:14px;padding:9px 0;border-bottom:1px solid #E5E7EB;font-size:.875rem}' +
+      '.ozk-mi-row .k{color:#6B7280;font-weight:600;flex:0 0 38%}.ozk-mi-row .v{font-weight:700;text-align:right;word-break:break-all;white-space:pre-wrap;flex:1}' +
+      '.ozk-mi-row.empty .v{color:#9CA3AF;font-weight:600}' +
+      '.ozk-mi-sec{display:flex;align-items:baseline;gap:10px;margin:6px 0 4px;padding:8px 12px;border-left:4px solid #2563EB;background:#EFF6FF;border-radius:6px;font-weight:800;font-size:.95rem}' +
+      '.ozk-mi-sec small{font-weight:700;color:#6B7280;font-size:.78rem;word-break:break-all}.ozk-mi-sub{font-weight:800;font-size:.8rem;color:#2563EB;margin:8px 0 2px}' +
+      '.ozk-mi-img{display:block;margin:0 auto 10px;max-width:100%;max-height:200px;object-fit:contain;border:1px solid #E5E7EB;border-radius:10px;background:#fff}';
+    document.head.appendChild(st);
+  }
+
+  function openPrinterSettings() {
+    if ($('ozkSettingsModal')) return;
+    scanStyles();
+    var ov = document.createElement('div');
+    ov.id = 'ozkSettingsModal';
+    ov.style.cssText = 'position:fixed;inset:0;background:rgba(16,24,40,.45);display:flex;align-items:center;justify-content:center;z-index:200;padding:20px;';
+    var card = 'border:1px solid var(--border);border-radius:12px;padding:14px 16px;';
+    ov.innerHTML =
+      '<div style="background:var(--bg-surface);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow-pop);color:var(--text-main);width:min(560px,100%);max-height:92vh;overflow:auto;padding:22px;display:flex;flex-direction:column;gap:14px;">' +
+      '<div><div style="font-size:20px;font-weight:800;">🖨 ' + esc(pst('title')) + '</div>' +
+      '<div id="ozkSetSub" style="font-size:13px;color:var(--text-soft);margin-top:2px;"></div></div>' +
+      '<div id="ozkSetCurrent" style="' + card + '"></div>' +
+      '<div><div style="font-weight:700;margin-bottom:8px;">' + esc(pst('found')) + ' <span id="ozkSetCount" style="font-weight:500;color:var(--text-soft);"></span></div>' +
+      '<div id="ozkSetList" style="display:flex;flex-direction:column;gap:10px;max-height:45vh;overflow-y:auto;padding-right:4px;"></div></div>' +
+      '<button type="button" id="ozkSetRescan" class="btn ghost block">' + esc(pst('rescan')) + '</button>' +
+      '<button type="button" id="ozkSetManualBtn" style="background:none;border:none;color:var(--blue);font-weight:700;font-size:15px;cursor:pointer;padding:4px;">' + esc(pst('manual')) + ' ›</button>' +
+      '<div id="ozkSetManual" style="display:none;' + card + '">' +
+      '<label style="display:block;font-weight:700;">' + esc(pst('printerIP')) + '</label>' +
+      '<input id="ozkSetPrinterIP" type="text" inputmode="decimal" autocomplete="off" placeholder="192.168.0.153" ' +
+      'style="width:100%;box-sizing:border-box;font-size:20px;padding:10px 12px;margin-top:6px;border:1px solid var(--border);border-radius:10px;background:var(--bg-surface);color:var(--text-main);">' +
+      '<label style="display:block;font-weight:700;margin-top:14px;">' + esc(pst('method')) + '</label>' +
+      '<div style="display:flex;flex-direction:column;gap:8px;margin-top:6px;">' +
+      ['auto', 'smooth'].map(function (m) {
+        return '<label style="display:flex;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--border);border-radius:10px;cursor:pointer;">' +
+          '<input type="radio" name="ozkSetMethod" value="' + m + '" style="width:20px;height:20px;accent-color:var(--kensa);"> ' + esc(pst(m)) + '</label>';
+      }).join('') + '</div>' +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px;">' +
+      '<button type="button" id="ozkSetClear" class="btn ghost block">' + esc(pst('clear')) + '</button>' +
+      '<button type="button" id="ozkSetSave" class="btn primary block">' + esc(pst('save')) + '</button></div>' +
+      '<div id="ozkSetMsg" style="margin-top:8px;font-size:14px;min-height:18px;"></div></div>' +
+      '<button type="button" id="ozkSetClose" class="btn ghost block">' + esc(pst('close')) + '</button></div>';
+    document.body.appendChild(ov);
+    var closed = false;
+    var close = function () { closed = true; ov.remove(); };
+    $('ozkSetClose').onclick = close;
+    ov.addEventListener('click', function (e) { if (e.target === ov) close(); });
+    var found = [], testMsg = '';
+
+    function renderSub() {
+      // grouped unit: the print PC is the miniPC of the unit's first machine (sorted), e.g. OZNC24 of OZNC24,OZNC26
+      $('ozkSetSub').textContent = (UNIT || '—') + ' · ' + pst('printPC') + ': ' + (UNIT_MACHINES[0] || '—') + (printer.host ? ' (' + printer.host + ')' : '');
+    }
+    function renderCurrent() {
+      var set = pset(), ip = chosenPrinterIP(), fromMaster = !set.printerIP && ip;
+      var info = found.filter(function (p) { return p.ip === ip; })[0];
+      var cur = $('ozkSetCurrent');
+      cur.style.background = ip ? 'rgba(22,163,74,.08)' : ''; cur.style.borderColor = ip ? '#16A34A' : ''; cur.style.borderWidth = ip ? '2px' : '';
+      cur.innerHTML = '<div style="font-size:13px;color:' + (ip ? '#15803D' : 'var(--text-soft)') + ';">' + (ip ? '✓ ' : '') + esc(pst('current')) + '</div>' +
+        (ip ? '<div style="font-size:20px;font-weight:800;margin-top:2px;color:#15803D;">' + esc(info ? info.model : (set.printerModel || 'Brother')) + ' · ' + esc(ip) + '</div>' +
+          (fromMaster ? '<div style="font-size:13px;color:var(--text-soft);">' + esc(pst('fromMaster')) + '</div>' : '') +
+          '<button type="button" id="ozkSetTestPrint" class="btn ghost block" style="margin-top:12px;min-height:46px;">🖨 ' + esc(pst('testPrint')) + '</button>' +
+          '<div id="ozkSetTestMsg" style="font-size:14px;margin-top:6px;">' + testMsg + '</div>'
+          : '<div style="font-size:17px;font-weight:700;color:#B45309;margin-top:2px;">' + esc(pst('none')) + '</div>') +
+        (set.method === 'smooth' ? '<div style="font-size:13px;color:#B45309;margin-top:4px;">' + esc(pst('smooth')) + '</div>' : '');
+      var tb = $('ozkSetTestPrint'); if (tb) tb.onclick = function () { testPrint(ip, tb); };
+      $('ozkSetPrinterIP').value = set.printerIP || '';
+      ov.querySelectorAll('input[name="ozkSetMethod"]').forEach(function (r) { r.checked = r.value === set.method; });
+    }
+    async function testPrint(ip, btn) {
+      btn.disabled = true; btn.innerHTML = '<span class="oze-spin"></span> ' + esc(pst('testPrinting'));
+      var ok = false, text = '';
+      try {
+        var j = await printPCFetch('/testprint?printer=' + encodeURIComponent(ip) + '&machine=' + encodeURIComponent(UNIT || ''), 20000);
+        ok = !!j.ok;
+        text = ok ? pst('testOk') : (j.printerError ? pst('testPrinterErr') + ': ' + (j.error || '') : pst('testNoPrinter'));
+      } catch (e) { text = e && e.status === 404 ? pst('testOld') : pst('testPcNo'); }
+      testMsg = '<span style="color:' + (ok ? '#15803D' : '#DC2626') + ';font-weight:700;">' + (ok ? '✓' : '✕') + ' ' + esc(text) + '</span>';
+      btn.disabled = false; btn.innerHTML = '🖨 ' + esc(pst('testPrint'));
+      var m = $('ozkSetTestMsg'); if (m) m.innerHTML = testMsg;
+    }
+    function choose(p) {
+      testMsg = '';
+      savePset(Object.assign(pset(), { printerIP: p.ip, printerModel: p.model || '', method: 'auto' }));
+      toast(pst('saved'), 2000);
+      renderCurrent(); renderList();
+    }
+    function renderList() {
+      var ip = chosenPrinterIP(), list = $('ozkSetList');
+      list.innerHTML = '';
+      found.forEach(function (p) {
+        var b = document.createElement('button'), sel = p.ip === ip;
+        b.type = 'button';
+        b.style.cssText = card + 'text-align:left;background:' + (sel ? 'rgba(22,163,74,.08)' : 'var(--bg-surface)') + ';color:var(--text-main);cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:10px;' +
+          (sel ? 'border:2px solid var(--brand);' : '');
+        var sub = [p.ip, p.serial ? 'S/N ' + p.serial : '', p.location || p.node].filter(Boolean).map(esc).join(' · ');
+        b.innerHTML = '<span><span style="display:block;font-size:18px;font-weight:800;">' + esc(p.model || 'Brother') + '</span>' +
+          '<span style="display:block;font-size:13px;color:var(--text-soft);">' + sub + '</span></span>' +
+          '<span style="font-size:13px;font-weight:700;white-space:nowrap;color:' + (sel ? 'var(--brand)' : (/ready|待機|印刷可/i.test(p.status || '') ? '#16A34A' : 'var(--text-soft)')) + ';">' +
+          (sel ? '✓ ' + esc(pst('selected')) : esc(/ready/i.test(p.status || '') ? pst('ready') : (p.status || ''))) + '</span>';
+        b.onclick = function () { choose(p); };
+        list.appendChild(b);
+      });
+    }
+    async function scan() {
+      var list = $('ozkSetList');
+      $('ozkSetRescan').disabled = true;
+      list.innerHTML = '<div class="oze-scan-box" style="' + card + '"><div style="display:flex;align-items:center;gap:12px;">' +
+        '<span class="oze-radar"><span></span><span></span><span></span></span>' +
+        '<span style="font-weight:700;">' + esc(pst('scanning')) + '<span class="oze-dots"><i>.</i><i>.</i><i>.</i></span></span></div>' +
+        '<div class="oze-scan-bar"><div></div></div></div>' +
+        [0, 1].map(function () { return '<div class="oze-skel" style="' + card + '"><div></div><div></div></div>'; }).join('');
+      $('ozkSetCount').textContent = '';
+      $('ozkSetRescan').innerHTML = '<span class="oze-spin"></span> ' + esc(pst('searching'));
+      var scanBox = list.querySelector('.oze-scan-box'), bar = list.querySelector('.oze-scan-bar');
+      var showFound = function (printers, running) {
+        found = Array.isArray(printers) ? printers : [];
+        $('ozkSetCount').textContent = found.length || !running ? '(' + found.length + ')' : '';
+        if (!found.length) { if (!running) list.innerHTML = '<div style="' + card + 'color:#B45309;">' + esc(pst('noneFound')) + '</div>'; return; }
+        renderList();
+        if (running && scanBox) list.appendChild(scanBox);
+      };
+      var setBar = function (p) {
+        if (!bar || typeof p !== 'number') return;
+        bar.classList.add('oze-scan-bar-fixed');
+        bar.firstElementChild.style.width = Math.round(Math.max(0.04, Math.min(1, p)) * 100) + '%';
+      };
+      try {
+        var r = null;
+        try { r = await printPCFetch('/discover/progress?start=1', 8000); } catch (e) { if (!IP_RE.test(printer.host)) throw e; r = null; }
+        renderSub();
+        if (r && r.ok && r.id != null) {
+          var id = r.id, t0 = Date.now();
+          while (r.running && Date.now() - t0 < 90000 && !closed) {
+            showFound(r.printers, true); setBar(r.progress);
+            await new Promise(function (res) { setTimeout(res, 800); });
+            try { r = await printPCFetch('/discover/progress?id=' + encodeURIComponent(id), 8000); } catch (e) { continue; }
+            if (!r || !r.ok) break;
+          }
+          if (closed) return;
+          showFound(r && r.ok ? r.printers : found, false);
+        } else {
+          r = await printPCFetch('/discover', 45000);
+          showFound(r.printers, false);
+        }
+      } catch (e) {
+        found = [];
+        list.innerHTML = '<div style="' + card + 'color:#DC2626;">' + esc(pst('pcNo')) + '</div>';
+      }
+      if (closed) return;
+      $('ozkSetRescan').disabled = false; $('ozkSetRescan').textContent = pst('rescan');
+      renderSub(); renderCurrent();
+    }
+    $('ozkSetRescan').onclick = scan;
+    $('ozkSetManualBtn').onclick = function () { var m = $('ozkSetManual'); m.style.display = m.style.display === 'none' ? 'block' : 'none'; };
+    $('ozkSetSave').onclick = function () {
+      var ip = String($('ozkSetPrinterIP').value || '').trim();
+      if (ip && !IP_RE.test(ip)) { $('ozkSetMsg').innerHTML = '<span style="color:#DC2626;">✕ ' + esc(pst('badIP')) + '</span>'; return; }
+      var method = (ov.querySelector('input[name="ozkSetMethod"]:checked') || {}).value === 'smooth' ? 'smooth' : 'auto';
+      var info = found.filter(function (p) { return p.ip === ip; })[0];
+      savePset({ method: method, printerIP: ip, printerModel: info ? info.model : '' });
+      $('ozkSetMsg').innerHTML = '<span style="color:#16A34A;">✓ ' + esc(pst('saved')) + '</span>';
+      renderCurrent(); renderList();
+    };
+    $('ozkSetClear').onclick = function () { savePset({ method: 'auto', printerIP: '', printerModel: '' }); $('ozkSetMsg').textContent = ''; renderCurrent(); renderList(); };
+    renderSub(); renderCurrent(); scan();
+  }
+
+  // もっと見る: every masterDB field of the current product (DCP's "More info")
+  function miRows(obj, depth) {
+    var html = '';
+    Object.keys(obj).filter(function (k) { return k !== '_id'; }).forEach(function (k) {
+      var v = obj[k], pad = depth ? ' style="padding-left:' + depth * 14 + 'px"' : '';
+      if (v !== null && typeof v === 'object') {
+        if (Array.isArray(v) && !v.some(function (x) { return x !== null && typeof x === 'object'; })) {
+          html += '<div class="ozk-mi-row' + (v.length ? '' : ' empty') + '"' + pad + '><span class="k">' + esc(k) + '</span><span class="v">' + esc(v.length ? v.join(', ') : '---') + '</span></div>';
+        } else {
+          (Array.isArray(v) ? v : [v]).forEach(function (x, i) {
+            html += '<div class="ozk-mi-sub"' + pad + '>' + esc(k) + (Array.isArray(v) ? ' [' + (i + 1) + ']' : '') + '</div>' +
+              (x !== null && typeof x === 'object' ? miRows(x, depth + 1) : '<div class="ozk-mi-row"' + pad + '><span class="v">' + esc(x) + '</span></div>');
+          });
+        }
+      } else {
+        var txt = v === null || v === undefined ? '' : String(v);
+        html += '<div class="ozk-mi-row' + (txt === '' ? ' empty' : '') + '"' + pad + '><span class="k">' + esc(k) + '</span><span class="v">' + esc(txt === '' ? '---' : txt) + '</span></div>';
+      }
+    });
+    return html;
+  }
+  async function openMoreInfo() {
+    scanStyles();
+    var ov = $('ozkMoreInfo');
+    if (!ov) {
+      ov = document.createElement('div'); ov.id = 'ozkMoreInfo';
+      ov.style.cssText = 'position:fixed;inset:0;background:rgba(16,24,40,.45);display:flex;align-items:center;justify-content:center;z-index:200;padding:16px;';
+      ov.innerHTML = '<div style="background:#fff;border-radius:14px;width:100%;max-width:640px;max-height:88vh;display:flex;flex-direction:column;padding:20px;box-sizing:border-box;">' +
+        '<h3 id="ozkMiTitle" style="margin:0 0 4px;"></h3><div id="ozkMiBody" style="overflow:auto;margin-top:8px;flex:1;-webkit-overflow-scrolling:touch;"></div>' +
+        '<button type="button" id="ozkMiClose" class="btn primary block" style="margin-top:12px;"></button></div>';
+      document.body.appendChild(ov);
+      $('ozkMiClose').onclick = function () { ov.style.display = 'none'; };
+      ov.addEventListener('click', function (e) { if (e.target === ov) ov.style.display = 'none'; });
+    }
+    ov.style.display = 'flex';
+    $('ozkMiTitle').textContent = pst('moreTitle'); $('ozkMiClose').textContent = pst('close');
+    var body = $('ozkMiBody');
+    var note = function (text, color) { return '<p style="text-align:center;color:' + (color || '#6B7280') + ';margin:20px 0">' + esc(text) + '</p>'; };
+    if (!S.背番号) { body.innerHTML = note(pst('moreNone')); return; }
+    body.innerHTML = note(pst('moreLoading'));
+    try {
+      var r = await api('POST', '/queries', { dbName: 'Sasaki_Coating_MasterDB', collectionName: 'masterDB', query: { 背番号: S.背番号 } });
+      var rec = Array.isArray(r.body) ? r.body[0] : null;
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      if (!rec) { body.innerHTML = note(pst('moreNone')); return; }
+      var html = rec.imageURL ? '<img class="ozk-mi-img" src="' + esc(rec.imageURL) + '" alt="">' : '';
+      var copy = Object.assign({}, rec); delete copy.imageURL;
+      body.innerHTML = html + '<div class="ozk-mi-sec"><span>masterDB</span><small>' + esc(rec.背番号 || '') + '</small></div>' + miRows(copy, 0);
+    } catch (e) { body.innerHTML = note(pst('moreFail') + (e && e.message), '#DC2626'); }
+  }
+  // the two buttons sit together at the bottom of the sidebar
+  function sidebarButtons() {
+    var side = $('sidebar'); if (!side) return;
+    if (!$('ozkSettingsBtn')) {
+      var a = document.createElement('button'); a.type = 'button'; a.id = 'ozkSettingsBtn'; a.className = 'btn ghost block';
+      a.style.cssText = 'margin-top:auto;'; a.onclick = openPrinterSettings; side.appendChild(a);
+      var b = document.createElement('button'); b.type = 'button'; b.id = 'ozkMoreInfoBtn'; b.className = 'btn ghost block';
+      b.style.cssText = 'margin-top:-10px;'; b.onclick = openMoreInfo; side.appendChild(b);
+    }
+    $('ozkSettingsBtn').textContent = '⚙ ' + pst('settings');
+    $('ozkMoreInfoBtn').textContent = pst('moreBtn');
   }
 
   /* ---------------- submit tab (DCP 提出: check card + summary with 編集) ---------------- */
@@ -953,9 +1258,17 @@
 
     // product
     if (S.背番号) {
-      var meta = [S.品番, S.productName, S.モデル ? t('model', S.モデル) : '', S.収容数 ? t('capacity', S.収容数) : ''].filter(Boolean);
-      $('pBox').innerHTML = '<div class="seban">' + esc(S.背番号) + '</div><div class="meta">' + meta.map(esc).join('<br>') + '</div>';
+      // same as DCP's Production product card: thumbnail + 背番号 / 品番; tap the text = 製品情報 sidebar
+      var key = S.背番号 + '|' + S.品番 + '|' + (S.imageURL || '') + '|' + lang();
+      if ($('pBox').getAttribute('data-k') !== key) {
+        $('pBox').setAttribute('data-k', key);
+        var prow = function (k, v) { return '<div class="prod-info-row"><span class="prod-info-label">' + esc(t(k)) + '</span><span class="prod-info-value">' + esc(v || '—') + '</span></div>'; };
+        $('pBox').innerHTML = (S.imageURL ? '<img class="prod-info-thumb" src="' + esc(S.imageURL) + '" alt="">' : '<div class="prod-info-thumb none">📦</div>') +
+          '<div class="prod-info-text" id="pInfoText">' + prow('lblSeban', S.背番号) + prow('lblHinban', S.品番) + '</div>';
+        $('pInfoText').onclick = function () { toggleSidebar(true); };
+      }
     } else {
+      $('pBox').removeAttribute('data-k');
       $('pBox').innerHTML = '<span class="empty">' + esc(t('waitingProduct')) + '</span>';
     }
     if (BOXMODE) renderBoxPart();
@@ -1120,9 +1433,10 @@
   async function sendPrint(query) {
     printState('printing');
     if (!printer.loaded) await loadPrinters();
-    if (IP_RE.test(printer.ip) && IP_RE.test(printer.host)) {
+    var ps = pset(), pip = chosenPrinterIP();   // ⚙ 設定: tablet's printer / Smooth Print only
+    if (ps.method !== 'smooth' && IP_RE.test(pip) && IP_RE.test(printer.host)) {
       try {
-        var res = await fetch('http://' + printer.host + ':' + PRINT_PORT + '/print?' + query + '&printer=' + encodeURIComponent(printer.ip),
+        var res = await fetch('http://' + printer.host + ':' + PRINT_PORT + '/print?' + query + '&printer=' + encodeURIComponent(pip),
           { cache: 'no-store', signal: AbortSignal.timeout(20000) });
         var j = {}; try { j = await res.json(); } catch (e) { }
         if (res.ok && j.ok) { printState('ok'); return true; }
