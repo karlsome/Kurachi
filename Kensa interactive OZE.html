@@ -253,6 +253,20 @@
         .nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
         .nums.four { grid-template-columns: repeat(4, 1fr); }
         .num.spare { background: #EEF4FF; border-color: #C7D7FE; } .num.spare .val { color: #2E6FF2; }
+        .num.spare { position: relative; cursor: pointer; transition: transform .08s ease, box-shadow .15s ease; }
+        .num.spare:active { transform: scale(0.98); }
+        .num.spare::after { content: ""; position: absolute; top: 12px; right: 12px; width: 8px; height: 8px; border-top: 2.5px solid #8DA8F5; border-right: 2.5px solid #8DA8F5; transform: rotate(45deg); }
+        .sph { display: grid; gap: 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+        .sph-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--border); color: var(--text-main); font-weight: 700; white-space: normal; line-height: 1.35; }
+        .sph-row:last-child { border-bottom: 0; }
+        .sph-row.pending { background: #EEF4FF; }
+        .sph-row small { display: block; font-size: 0.78rem; color: var(--text-muted); font-weight: 700; }
+        .sph-main { min-width: 0; overflow-wrap: anywhere; }
+        .sph-where { text-align: right; font-size: 0.9rem; flex-shrink: 0; }
+        .sph-row.pending .sph-where { color: #2E6FF2; font-weight: 800; }
+        .sph-tot { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; margin-top: 10px; color: var(--text-muted); font-size: 0.9rem; }
+        .sph-tot b { color: var(--text-main); }
+        .sph-note { margin-top: 4px; font-size: 0.8rem; color: var(--text-soft); }
         .inline-spare { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
         .inline-spare .splist { display: flex; flex-direction: column; gap: 6px; width: 100%; }
         .inline-spare .sprow .x { margin-left: auto; }

@@ -142,6 +142,17 @@
     spareKpi: ['予備', 'Spare'],
     spareWillUse: ['次のラベル印刷で使用', 'used on the next label'],
     spareUsedN: ['使用済み {0}', '{0} used'],
+    spareHistTitle: ['予備の履歴', 'Spare history'],
+    spareHistTap: ['タップで履歴', 'Tap for history'],
+    spareNextBox: ['次の箱', 'Next box'],
+    spareNoId: ['IDなし', 'No ID'],
+    spareFromBox: ['元の箱 {0}', 'From box {0}'],
+    spareGoesNext: ['次の箱に入る: {0} 個', 'Goes into the next box: {0} pcs'],
+    spareUsedTotal: ['ラベル済み: {0} 個', 'On printed labels: {0} pcs'],
+    spareNotCounted: ['予備は受入数に含まれません', 'Spare is not part of the received count'],
+    spareDelRow: ['削除 {0} 個 · {1}', 'Remove {0} pcs · {1}'],
+    spareAddMore: ['＋ 予備を追加', '+ Add spare'],
+    pcs: ['個', 'pcs'],
     spareRow: ['ロット {0} · {1} 個', 'Lot {0} · {1} pcs'],
     spareRowBox: ['{0}（ロット {1}）· {2} 個', '{0} (lot {1}) · {2} pcs'],
     spareRemove: ['この予備を取り消しますか？', 'Remove this spare?'],
@@ -324,7 +335,9 @@
     spareQtyTitle: 'Quantidade da reserva', spareLotPick: 'Número do lote da reserva', spareLotPickSub: '{0} pçs', spareOtherLot: 'Outro lote (digitar)', spareScanQr: 'Ler o QR da etiqueta', spareScanSub: 'Etiqueta nova (com ID da caixa) ou antiga',
     spareByLot: 'Adicionar por número de lote', spareByLotSub: 'Leia ou digite o número do lote', spareLegacyTitle: 'Etiqueta antiga, {0} pçs: digite o lote',
     spareOtherProduct: 'Produto diferente ({0}): não pode ser usado como reserva.', spareKpi: 'Reserva', spareWillUse: 'usada na próxima etiqueta',
-    spareUsedN: '{0} usadas', spareRow: 'Lote {0} · {1} pçs', spareRowBox: '{0} (lote {1}) · {2} pçs', spareRemove: 'Remover esta reserva?', spareNotPrinted: '{0} pçs de reserva ainda sem etiqueta',
+    spareUsedN: '{0} usadas', spareHistTitle: 'Histórico da reserva', spareHistTap: 'Toque para ver o histórico', spareNextBox: 'Próxima caixa', spareNoId: 'Sem ID',
+    spareFromBox: 'Da caixa {0}', spareGoesNext: 'Vai para a próxima caixa: {0} pçs', spareUsedTotal: 'Em etiquetas impressas: {0} pçs',
+    spareNotCounted: 'A reserva não entra na quantidade recebida', spareDelRow: 'Remover {0} pçs · {1}', spareAddMore: '+ Adicionar reserva', pcs: 'pçs', spareRow: 'Lote {0} · {1} pçs', spareRowBox: '{0} (lote {1}) · {2} pçs', spareRemove: 'Remover esta reserva?', spareNotPrinted: '{0} pçs de reserva ainda sem etiqueta',
     pendTitle: 'Caixas aguardando reinspeção', pendNone: 'Nenhuma caixa aguardando', pendBy: 'por {0}', sumIn: 'Total de entrada',
     noneDone: 'Nenhuma caixa concluída ainda', openBoxSubmit: 'Ainda há uma caixa aberta: ela não entra neste envio.',
     pickTitle: 'Confirmação do inspetor', pickLead: 'Selecione o(s) inspetor(es)', confirmPre: 'Continuar a inspeção como', confirmPost: '?',
@@ -1952,12 +1965,38 @@
     if (!ok) return;
     S.spare.splice(i, 1); save(); render(); scheduleHeartbeat();
   }
+  // 予備 card tap: every spare of this run — used ones (which printed box) and waiting ones (next box) — like DCP's spare list
+  async function openSpareHistory() {
+    for (;;) {
+      var used = [];
+      (S.boxes || []).forEach(function (b) { (b.spare || []).forEach(function (x) { used.push({ x: x, boxId: b.boxId || t('spareNoId'), at: b.at }); }); });
+      var pend = S.spare || [];
+      var line = function (x, where, at, pending) {
+        return '<div class="sph-row' + (pending ? ' pending' : '') + '"><div class="sph-main"><b>' + num(x.qty) + '</b> ' + esc(t('pcs')) + ' · ' + esc(x.lotNumber || '—') +
+          (x.sourceBoxId ? '<small>' + esc(t('spareFromBox', x.sourceBoxId)) + '</small>' : '') + '</div>' +
+          '<div class="sph-where">' + (pending ? esc(where) : '→ ' + esc(where)) + (at ? '<small>' + esc(jstShort(at)) + '</small>' : '') + '</div></div>';
+      };
+      var html = '<div class="sph">' +
+        (used.length || pend.length ? used.map(function (u) { return line(u.x, u.boxId, u.at, false); }).join('') +
+          pend.map(function (x) { return line(x, t('spareNextBox'), x.at, true); }).join('') : '<div class="sph-row">' + esc(t('spareNone')) + '</div>') +
+        '</div><div class="sph-tot"><span>' + esc(t('spareUsedTotal', num(S.spareUsed))) + '</span><b>' + esc(t('spareGoesNext', spareTotal())) + '</b></div>' +
+        '<div class="sph-note">' + esc(t('spareNotCounted')) + '</div>';
+      var btns = [{ label: t('spareAddMore'), kind: 'primary', value: 'add' }]
+        .concat(pend.map(function (x, i) { return { label: t('spareDelRow', num(x.qty), x.lotNumber || '—'), kind: 'danger', value: 'del:' + i }; }))
+        .concat([{ label: t('close'), kind: 'ghost', value: '' }]);
+      var v = await modal(t('spareHistTitle'), html, btns);
+      if (v === 'add') { await addInlineSpare(); continue; }
+      if (v && v.indexOf('del:') === 0) { var i = num(v.slice(4)); if ((S.spare || [])[i]) { S.spare.splice(i, 1); save(); render(); scheduleHeartbeat(); } continue; }
+      return;
+    }
+  }
   function renderInlineSpare() {
     var pend = spareTotal(), used = num(S.spareUsed), show = pend > 0 || used > 0;
     $('numSpare').style.display = show ? '' : 'none';
     $('numsRow').classList.toggle('four', show);
     $('lSpare').textContent = t('spareKpi'); $('vSpare').textContent = pend;
     $('vSpareSub').textContent = pend > 0 ? t('spareWillUse') : t('spareUsedN', used);
+    $('numSpare').title = t('spareHistTap'); $('numSpare').setAttribute('role', 'button');
     $('btnAddSpareText').textContent = t('spareAddBtn');
     $('spareList').innerHTML = (S.spare || []).map(function (x, i) {
       var txt = x.sourceBoxId ? t('spareRowBox', x.sourceBoxId, x.lotNumber || '—', x.qty) : t('spareRow', x.lotNumber || '—', x.qty);
@@ -2280,6 +2319,7 @@
     $('btnHandover').onclick = handover;
     $('btnReset').onclick = reset;
     $('btnAddSpare').onclick = addInlineSpare;
+    $('numSpare').onclick = openSpareHistory;
     $('spareList').onclick = function (ev) { var b = ev.target.closest('[data-sp]'); if (b) removeInlineSpare(+b.getAttribute('data-sp')); };
     wireKeypad(); wirePreview();
     $('fStart').onchange = function () { S.timeStart = this.value; save(); scheduleHeartbeat(); };
