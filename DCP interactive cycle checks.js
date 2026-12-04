@@ -210,9 +210,51 @@
     });
   }
 
-  var promptShownFor = '', promptClosedAt = 0;
+  /* ---------- press (non-CNC) tablets: time based reminder ----------
+     The timer starts when the Params tab is finished (scan complete + params confirmed, other tabs unlocked).
+     Start time is kept in localStorage, so a page reload continues it. After 7 minutes the reminder pops up,
+     then again every minute until every running machine has its 初物 photo. No machine is paused. */
+  var FIRST_AFTER_MS = 7 * 60 * 1000, REMIND_EVERY_MS = 60 * 1000;
+  var LOADED_AT = Date.now();
+  function pressMode() { try { return typeof window.isPressMachine === 'function' && window.isPressMachine(); } catch (e) { return false; } }
+  function scannedProduct() { return String((($('sub-dropdown') || {}).value) || '').trim(); }
+  function paramsFinished() {
+    try {
+      if (!scannedProduct()) return false;
+      if (typeof window.isScanComplete === 'function' && !window.isScanComplete()) return false;
+      if (typeof window.isChecklistLocked === 'function' && window.isChecklistLocked()) return false;
+      if (typeof window.getParamsConfirmedKey !== 'function') return false;
+      return localStorage.getItem(window.getParamsConfirmedKey()) === 'true';
+    } catch (e) { return false; }
+  }
+  var emptySince = 0;
+  function firstTimer() {
+    var t = lsGet('ccFirstTimer', null), product = scannedProduct();
+    if (!product) {
+      // reset / submit empties the product; while the page is still restoring itself it may be empty for a moment
+      if (!emptySince) emptySince = Date.now();
+      if (t && Date.now() - LOADED_AT > 15000 && Date.now() - emptySince > 8000) { lsSet('ccFirstTimer', null); t = null; }
+      return null;
+    }
+    emptySince = 0;
+    if (t && t.product === product) return t;
+    if (!paramsFinished()) return null;
+    t = { product: product, at: Date.now() };
+    lsSet('ccFirstTimer', t);
+    console.log('[DCP cycle checks] params finished: 初物 reminder in 7 min for', product);
+    return t;
+  }
+  function timerMinutes() { var t = firstTimer(); return t ? Math.floor((Date.now() - t.at) / 60000) : 0; }
+
+  var promptShownFor = '', promptClosedAt = 0, promptShownAt = 0;
   function due() {
-    if (!enabled() || !counting()) return [];
+    if (!enabled()) return [];
+    if (pressMode()) {
+      var t = firstTimer();
+      if (!t || Date.now() - t.at < FIRST_AFTER_MS) return [];
+      return activeMachines().filter(function (m) { return !done('first', m); });
+    }
+    if (!counting()) return [];
     return activeMachines().filter(function (m) { var c = runCycles(m); return c != null && c >= FIRST_AT && !done('first', m); });
   }
   function tick() {
@@ -231,6 +273,12 @@
     // pop-up: shown when a machine becomes due; after "close" again 2 minutes later while still due
     var key = list.join(',');
     if (!list.length) { closePrompt(); promptShownFor = ''; return; }
+    if (pressMode()) {
+      // time based: every minute until done (closing it only hides it until the next minute)
+      if ($('ccPrompt') && key === promptShownFor) return;
+      if (!$('ccPrompt') && key === promptShownFor && Date.now() - Math.max(promptShownAt, promptClosedAt) < REMIND_EVERY_MS) return;
+      return showPrompt(list);
+    }
     if ($('ccPrompt') && key === promptShownFor) return;
     if (!$('ccPrompt') && key === promptShownFor && Date.now() - promptClosedAt < 120000) return;
     showPrompt(list);
@@ -240,20 +288,25 @@
     closePrompt();
     var cyc = $('dcpNcCycleDone'); if (cyc) cyc.remove();
     promptShownFor = list.join(',');
-    var anyPaused = list.some(canPause);
+    promptShownAt = Date.now();
+    var anyPaused = list.some(canPause), timed = pressMode();
     var names = list.length > 1 ? list.slice(0, -1).join(', ') + tr(' と ', ' and ', ' e ') + list[list.length - 1] : list[0];
     var el = document.createElement('div'); el.id = 'ccPrompt';
     el.innerHTML = '<div class="cc-box">' +
       '<div class="cc-ico"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></div>' +
       '<h3>' + esc(tr('初物チェックをしてください', 'Please do the first cycle check now', 'Faça agora a verificação do 1º ciclo')) + '</h3>' +
-      '<p>' + esc((anyPaused
+      '<p>' + esc((timed
+        ? tr('生産開始から {2} 分が経過しましたが、{0} の初物チェックがまだ実施されていません。{0} の初物チェックを実施してください。',
+          '{2} minutes have passed since production started, but the first cycle check for {0} has not been done yet. Please complete the first cycle check for {0}.',
+          'Já se passaram {2} minutos desde o início da produção, mas a verificação do 1º ciclo de {0} ainda não foi feita. Faça a verificação do 1º ciclo de {0}.')
+        : anyPaused
         ? tr('{0} は初物チェックが未実施のため停止しています。{0} の初物チェックを実施してください。',
           '{0} {has} been stopped because the first cycle check has not been done yet. Please complete the first cycle check for {0}.',
           '{0} {foi} porque a verificação do 1º ciclo ainda não foi feita. Faça a verificação do 1º ciclo de {0}.')
         : tr('{0} は {1} サイクルに達しましたが、初物チェックが未実施です。{0} の初物チェックを実施してください。',
           '{0} {has} reached {1} cycles, but the first cycle check has not been done yet. Please complete the first cycle check for {0}.',
           '{0} chegou a {1} ciclos, mas a verificação do 1º ciclo ainda não foi feita. Faça a verificação do 1º ciclo de {0}.'))
-        .split('{0}').join(names).replace('{1}', FIRST_AT).replace('{has}', list.length > 1 ? 'have' : 'has').replace('{foi}', list.length > 1 ? 'foram paradas' : 'foi parada')) + '</p>' +
+        .split('{0}').join(names).replace('{1}', FIRST_AT).replace('{2}', timerMinutes()).replace('{has}', list.length > 1 ? 'have' : 'has').replace('{foi}', list.length > 1 ? 'foram paradas' : 'foi parada')) + '</p>' +
       '<div class="cc-btns">' + list.map(function (m) {
         return '<button type="button" class="cc-go" data-cc-now="' + esc(m) + '">' + esc(tr('今すぐ初物チェック', 'First cycle check now', 'Verificar 1º ciclo agora')) + (GROUPED ? ' ' + esc(m) : '') + '</button>';
       }).join('') +
