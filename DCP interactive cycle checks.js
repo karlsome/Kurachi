@@ -119,8 +119,13 @@
     var st = document.createElement('style'); st.id = 'ccStyles';
     st.textContent =
       'body.cc-grouped #hatsumonoButton, body.cc-grouped #atomonoButton { display: none !important; }' +
-      '#ccGrid { display: none; grid-template-columns: repeat(var(--cc-cols, 2), 1fr); gap: 12px; margin-top: 0; }' +
+      '#ccGrid { display: none; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 0; }' +
       'body.cc-grouped #ccGrid { display: grid; }' +
+      '#ccGrid .cc-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }' +
+      '#ccGrid .cc-head { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: .95rem; color: var(--text-main, #111827); padding: 2px 2px 0; }' +
+      '#ccGrid .cc-head .cc-tag { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: .78rem; font-weight: 800; letter-spacing: .02em; }' +
+      '#ccGrid .cc-col.first .cc-tag { background: #E0EAFF; color: #2E6FF2; } #ccGrid .cc-col.last .cc-tag { background: #EDE9FE; color: #6D28D9; }' +
+      '#ccGrid .cc-head .cc-count { margin-left: auto; font-size: .8rem; font-weight: 700; color: var(--text-soft, #6B7280); }' +
       '#ccGrid .prod-check-btn small.cc-cyc { color: var(--text-soft); }' +
       '#ccPrompt { position: fixed; inset: 0; z-index: 2147483000; background: rgba(16,24,40,.55); display: flex; align-items: center; justify-content: center; padding: 16px; }' +
       '#ccPrompt .cc-box { background: #fff; border-radius: 18px; max-width: 520px; width: 100%; padding: 24px; box-shadow: 0 20px 50px rgba(0,0,0,.3); text-align: center; border-top: 6px solid #E5484D; }' +
@@ -139,7 +144,6 @@
     var orig = document.querySelector('.prod-check-grid');
     if (!orig) return null;
     grid = document.createElement('div'); grid.id = 'ccGrid'; grid.className = 'prod-check-grid';
-    grid.style.setProperty('--cc-cols', String(Math.min(MACHINES.length, 3)));
     orig.parentNode.insertBefore(grid, orig.nextSibling);
     grid.addEventListener('click', function (ev) {
       var b = ev.target.closest('[data-cc-kind]'); if (!b) return;
@@ -153,9 +157,14 @@
     document.body.classList.add('cc-grouped');
     var b = blocked(), html = '';
     ['first', 'last'].forEach(function (kind) {
+      var title = kind === 'first' ? tr('初物チェック', 'First Cycle Check', 'Verificação do 1º ciclo') : tr('終物チェック', 'Last Cycle Check', 'Verificação do último ciclo');
+      var tag = kind === 'first' ? tr('初物', 'FIRST', 'PRIMEIRO') : tr('終物', 'LAST', 'ÚLTIMO');
+      var need = MACHINES.filter(function (m) { return b.indexOf(m) < 0; });
+      var got = need.filter(function (m) { return done(kind, m); }).length;
+      html += '<div class="cc-col ' + kind + '"><div class="cc-head"><span class="cc-tag">' + esc(tag) + '</span>' + esc(title) +
+        '<span class="cc-count">' + got + ' / ' + need.length + '</span></div>';
       MACHINES.forEach(function (m) {
         var off = b.indexOf(m) >= 0, d = done(kind, m), info = have[kind][m];
-        var title = kind === 'first' ? tr('初物チェック', 'First Cycle Check', 'Verificação do 1º ciclo') : tr('終物チェック', 'Last Cycle Check', 'Verificação do último ciclo');
         var sub = off ? tr('チェックリストで停止中', 'stopped by checklist', 'parada pelo checklist')
           : d ? (info && info.cycleNo != null ? tr('撮影済み · {0} サイクル目', 'done · cycle {0}', 'feito · ciclo {0}').replace('{0}', info.cycleNo) : tr('撮影済み', 'done', 'feito'))
           : tr('未撮影', 'not taken', 'não feito');
@@ -164,6 +173,7 @@
           '<span class="check-ico">' + CHECK_SVG + '</span>' +
           '<span class="check-txt">' + esc(title) + ' ' + esc(m) + '<small class="cc-cyc">' + esc(sub) + '</small></span></button>';
       });
+      html += '</div>';
     });
     grid.innerHTML = html;
   }
