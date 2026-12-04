@@ -69,11 +69,31 @@
         .banner.info { background: var(--blue-soft); color: #1d4fc0; }
         .banner.ok { background: var(--brand-soft); color: #136b49; }
 
-        /* ---------- main layout ---------- */
-        main { flex: 1; min-height: 0; overflow-y: auto; padding: 18px; display: none; }
-        main.show { display: block; }
-        .grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr); gap: 16px; align-items: start; }
-        @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+        /* ---------- progressive tabs (same pattern as DCP interactive) ---------- */
+        .tab-bar { height: 66px; background: var(--bg-surface); border-bottom: 1px solid var(--border); display: flex; position: relative; flex-shrink: 0; z-index: 5; }
+        .tab-bar.hide, .tab-viewport.hide { display: none; }
+        .tab-btn {
+            flex: 1; min-width: 0; background: transparent; border: none; color: var(--text-soft); font-size: 0.8125rem; font-weight: 800;
+            display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; position: relative; transition: color .25s ease;
+        }
+        .tab-btn.active { color: var(--brand); }
+        .tab-btn .tab-icon { display: flex; align-items: center; justify-content: center; height: 24px; position: relative; }
+        .tab-btn .tab-icon svg { width: 22px; height: 22px; stroke: currentColor; stroke-width: 1.8; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+        .tab-btn.locked { opacity: 0.4; }
+        .tab-btn.locked .tab-icon::after { content: '🔒'; font-size: 9px; position: absolute; top: -2px; right: -12px; }
+        .tab-btn.done:not(.locked) .tab-icon::after {
+            content: '✓'; position: absolute; top: -4px; right: -13px; width: 14px; height: 14px; border-radius: 50%;
+            background: var(--brand); color: #fff; font-size: 9px; font-weight: 900; line-height: 14px; text-align: center;
+        }
+        .tab-indicator { position: absolute; bottom: 0; height: 3px; background: var(--brand); border-radius: 3px 3px 0 0; transition: left .35s cubic-bezier(0.4, 0, 0.2, 1), width .35s cubic-bezier(0.4, 0, 0.2, 1); }
+        .tab-viewport { flex: 1; min-height: 0; width: 100%; overflow: hidden; position: relative; }
+        .tab-panels { display: flex; height: 100%; transition: transform .35s cubic-bezier(0.4, 0, 0.2, 1); transform: translate3d(0, 0, 0); }
+        .tab-panel { height: 100%; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 18px 18px calc(64px + env(safe-area-inset-bottom, 0px)); }
+        .tab-panel .wrap { max-width: 980px; margin: 0 auto; }
+        .wcard h2 { font-size: 1.35rem; font-weight: 900; margin-bottom: 6px; }
+        .wcard p.lead { color: var(--text-muted); font-weight: 700; margin-bottom: 18px; }
+        .boxacts { margin-top: 12px; }
+        .boxacts .btn:only-child { grid-column: 1 / -1; }
         .card { background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; box-shadow: var(--shadow-card); margin-bottom: 16px; }
         .card h3 { font-size: 0.95rem; font-weight: 900; margin-bottom: 14px; display: flex; align-items: center; gap: 8px; }
         .card h3 .sub { font-weight: 700; color: var(--text-soft); font-size: 0.8rem; }
@@ -138,6 +158,7 @@
         body.mode-box .boxmode-only { display: block; }
         body.mode-sai .sai-only { display: block; }
         body.mode-box #btnHandover, body.mode-box #manualRow, body.mode-box #bnRun, body.mode-box #bnInfo { display: none !important; }
+        .tab-panel .names { max-height: none; }
         .scanrow { display: flex; gap: 10px; align-items: stretch; }
         .scanrow .btn { flex: 0 0 auto; }
         .scanrow input { flex: 1; min-width: 0; font-size: 1rem; padding: 10px 12px; border: 1.5px solid var(--border-strong); border-radius: 10px; }
@@ -191,7 +212,7 @@
         .name.sel { border-color: var(--brand); background: var(--brand-soft); color: #136b49; }
         .name .nb { font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; background: var(--amber-soft); color: var(--amber); }
         .name.recent { border-style: dashed; }
-        .screen .foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 18px; }
+        .screen .foot, .wcard .foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 18px; }
         .big-icon { font-size: 2.6rem; margin-bottom: 8px; }
 
         /* ---------- modal ---------- */
@@ -205,7 +226,7 @@
         .sumtable td { padding: 6px 4px; border-bottom: 1px solid var(--border); }
         .sumtable td:last-child { text-align: right; font-variant-numeric: tabular-nums; font-weight: 900; }
 
-        .toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: #0F172A; color: #fff; padding: 12px 18px; border-radius: 10px; font-weight: 800; z-index: 60; display: none; max-width: 90vw; }
+        .toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: #0F172A; color: #fff; padding: 12px 18px; border-radius: 10px; font-weight: 800; z-index: 60; display: none; max-width: 90vw; pointer-events: none; }
         .toast.show { display: block; }
         .busy { position: fixed; inset: 0; background: rgba(255,255,255,.6); display: none; align-items: center; justify-content: center; z-index: 70; font-weight: 900; font-size: 1.1rem; }
         .busy.show { display: flex; }
@@ -227,46 +248,57 @@
     <div class="banner warn" id="bnRun"></div>
     <div class="banner info" id="bnInfo"></div>
 
-    <!-- Step: choose inspector -->
-    <section class="screen" id="scrWorker">
-        <div class="box">
-            <h2 id="wTitle">検査者を選んでください</h2>
-            <p class="lead" id="wLead">名前をタップ（2人まで）</p>
-            <input class="search" id="wSearch" type="search" autocomplete="off">
-            <div class="names" id="wNames"></div>
-            <div class="foot">
-                <span class="muted-note" id="wSel"></span>
-                <button class="btn primary" id="wStart" type="button" disabled>開始</button>
-            </div>
-        </div>
-    </section>
+    <!-- Progressive tabs (like DCP interactive): later tabs stay locked (🔒) until the earlier step is done -->
+    <nav class="tab-bar" id="tabBar">
+        <button type="button" class="tab-btn" data-tab="worker"><span class="tab-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20.5c1.2-4 4.1-6 7.5-6s6.3 2 7.5 6"/></svg></span><span class="tab-label" id="tbWorker">検査者</span></button>
+        <button type="button" class="tab-btn" data-tab="box" data-modes="box"><span class="tab-icon"><svg viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.3 7 12 12 20.7 7"/><line x1="12" y1="12" x2="12" y2="21.5"/></svg></span><span class="tab-label" id="tbBox">箱</span></button>
+        <button type="button" class="tab-btn" data-tab="kensa"><span class="tab-icon"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><line x1="15" y1="15" x2="20.5" y2="20.5"/><polyline points="7.8 10.6 9.9 12.6 13.4 8.8"/></svg></span><span class="tab-label" id="tbKensa">検査</span></button>
+        <button type="button" class="tab-btn" data-tab="label"><span class="tab-icon"><svg viewBox="0 0 24 24"><path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9-9-9z"/><circle cx="7.5" cy="7.5" r="1.4"/></svg></span><span class="tab-label" id="tbLabel">ラベル</span></button>
+        <button type="button" class="tab-btn" data-tab="submit"><span class="tab-icon"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 9 12 4 17 9"/><line x1="12" y1="4" x2="12" y2="16"/></svg></span><span class="tab-label" id="tbSubmit">提出</span></button>
+        <div class="tab-indicator" id="tabInd"></div>
+    </nav>
 
-    <!-- Lock: session closed elsewhere (taken over by DCP) / another tablet / fatal -->
-    <section class="screen" id="scrLock">
-        <div class="box" style="text-align:center">
-            <div class="big-icon" id="lkIcon">🔒</div>
-            <h2 id="lkTitle"></h2>
-            <p class="lead" id="lkText"></p>
-            <div class="actions" style="max-width:420px;margin:0 auto" id="lkBtns"></div>
-        </div>
-    </section>
+    <div class="tab-viewport" id="tabView">
+        <div class="tab-panels" id="tabPanels">
 
-    <!-- Main inline screen -->
-    <main id="scrMain">
-        <div class="grid">
-            <div>
-                <div class="card">
-                    <div class="product" id="pBox"><span class="empty" id="pEmpty"></span></div>
+            <!-- 1. inspector -->
+            <section class="tab-panel" id="panel-worker" data-tab="worker"><div class="wrap">
+                <div class="card wcard">
+                    <h2 id="wTitle">検査者を選んでください</h2>
+                    <p class="lead" id="wLead">名前をタップ（2人まで）</p>
+                    <input class="search" id="wSearch" type="search" autocomplete="off">
+                    <div class="names" id="wNames"></div>
+                    <div class="foot">
+                        <span class="muted-note" id="wSel"></span>
+                        <button class="btn primary" id="wStart" type="button" disabled>開始</button>
+                    </div>
                 </div>
-                <!-- solo / sai: the box being inspected -->
-                <div class="card boxmode-only" id="boxCard">
+            </div></section>
+
+            <!-- 2. box (solo / sai only) -->
+            <section class="tab-panel" id="panel-box" data-tab="box" data-modes="box"><div class="wrap">
+                <div class="card" id="boxCard">
                     <h3><span id="xTitle">箱</span><span class="sub" id="xSub"></span></h3>
                     <div class="scanrow">
                         <button class="btn primary" id="btnScan" type="button">📷 <span id="btnScanText">箱のQRをスキャン</span></button>
                         <input id="scanInput" type="text" autocomplete="off" placeholder="QR / ボックスID">
                     </div>
                     <div id="boxInfo" class="boxinfo"></div>
-                    <button class="btn ghost block" id="btnDropBox" type="button" style="display:none">この箱をやめる</button>
+                    <div class="row2 boxacts">
+                        <button class="btn ghost" id="btnDropBox" type="button" style="display:none">この箱をやめる</button>
+                        <button class="btn primary" id="btnToKensa" type="button" style="display:none">検査へ →</button>
+                    </div>
+                </div>
+                <div class="card sai-only" id="pendCard">
+                    <h3><span id="qTitle">再検査待ちの箱</span><span class="sub" id="qSub"></span></h3>
+                    <div class="pendlist" id="pendList"></div>
+                </div>
+            </div></section>
+
+            <!-- 3. inspect: product, numbers, defects (sai: spare refill) -->
+            <section class="tab-panel" id="panel-kensa" data-tab="kensa"><div class="wrap">
+                <div class="card">
+                    <div class="product" id="pBox"><span class="empty" id="pEmpty"></span></div>
                 </div>
                 <div class="card">
                     <h3><span id="nTitle">数量</span><span class="sub" id="nSub"></span></h3>
@@ -293,8 +325,22 @@
                         <button class="btn ghost" id="btnSpareBox" type="button">📷 <span id="btnSpareBoxText">予備箱をスキャン</span></button>
                     </div>
                 </div>
-            </div>
-            <div>
+                <!-- same action as the ラベル tab's print button, so a full box can be labelled without leaving this tab -->
+                <button class="btn print block" id="btnPrintQuick" type="button">🏷 <span id="btnPrintQuickText">ラベル印刷</span></button>
+            </div></section>
+
+            <!-- 4. labels -->
+            <section class="tab-panel" id="panel-label" data-tab="label"><div class="wrap">
+                <div class="card">
+                    <h3><span id="bTitle">ラベル</span><span class="sub" id="bSub"></span></h3>
+                    <button class="btn print block" id="btnPrint" type="button">🏷 <span id="btnPrintText">ラベル印刷</span></button>
+                    <div class="boxes" id="boxList"></div>
+                    <div class="muted-note" id="boxEmpty"></div>
+                </div>
+            </div></section>
+
+            <!-- 5. submit: info + actions -->
+            <section class="tab-panel" id="panel-submit" data-tab="submit"><div class="wrap">
                 <div class="card">
                     <h3 id="iTitle">検査情報</h3>
                     <div class="row2">
@@ -312,25 +358,26 @@
                     </div>
                     <div class="field"><label id="lComment">コメント</label><textarea id="fComment"></textarea></div>
                 </div>
-                <div class="card">
-                    <h3><span id="bTitle">ラベル</span><span class="sub" id="bSub"></span></h3>
-                    <button class="btn print block" id="btnPrint" type="button">🏷 <span id="btnPrintText">ラベル印刷</span></button>
-                    <div class="boxes" id="boxList"></div>
-                    <div class="muted-note" id="boxEmpty"></div>
-                </div>
-                <div class="card sai-only" id="pendCard">
-                    <h3><span id="qTitle">再検査待ちの箱</span><span class="sub" id="qSub"></span></h3>
-                    <div class="pendlist" id="pendList"></div>
-                </div>
                 <div class="card actions">
                     <button class="btn primary block" id="btnSubmit" type="button">提出</button>
                     <button class="btn ghost block" id="btnHandover" type="button">🤝 切断者に引き継ぐ</button>
                     <button class="btn ghost block" id="btnWorker" type="button">検査者を変更</button>
                     <button class="btn danger block" id="btnReset" type="button">リセット</button>
                 </div>
-            </div>
+            </div></section>
+
         </div>
-    </main>
+    </div>
+
+    <!-- Lock: session closed elsewhere (taken over by DCP) / another tablet / fatal -->
+    <section class="screen" id="scrLock">
+        <div class="box" style="text-align:center">
+            <div class="big-icon" id="lkIcon">🔒</div>
+            <h2 id="lkTitle"></h2>
+            <p class="lead" id="lkText"></p>
+            <div class="actions" style="max-width:420px;margin:0 auto" id="lkBtns"></div>
+        </div>
+    </section>
 
     <div class="modal" id="scanOv"><div class="dlg"><h4 id="scanTitle"></h4>
         <div id="scanReader" style="width:100%;min-height:240px;border-radius:10px;overflow:hidden;background:#000;"></div>
@@ -343,7 +390,7 @@
     <div class="busy" id="busy"><span id="busyText">…</span></div>
 
     <script src="html5-qrcode.min.js"></script>
-    <script src="Kensa interactive OZE.js?v=2"></script>
+    <script src="Kensa interactive OZE.js?v=3"></script>
 </body>
 
 </html>

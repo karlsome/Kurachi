@@ -55,6 +55,11 @@
     titleSolo: ['単独検査', 'Solo inspection'],
     titleSai: ['再検査', 'Re-inspection (sai)'],
     boxCardTitle: ['箱', 'Box'],
+    tabWorker: ['検査者', 'Inspector'], tabBox: ['箱', 'Box'], tabKensa: ['検査', 'Inspect'], tabLabel: ['ラベル', 'Labels'], tabSubmit: ['提出', 'Submit'],
+    lockWorker: ['先に検査者を選んで「開始」を押してください', 'Choose the inspector and press Start first'],
+    lockBox: ['先に箱をスキャンしてください', 'Scan a box first'],
+    lockProduct: ['切断機の製品を待っています', 'Waiting for the cutter\'s product'],
+    toKensa: ['検査へ →', 'Inspect →'],
     scanBox: ['箱のQRをスキャン', 'Scan the box QR'],
     scanPh: ['QR / ボックスID', 'QR / box ID'],
     scanTitle: ['箱ラベルのQRをスキャン', 'Scan the box label QR'],
@@ -526,10 +531,81 @@
   }
 
   /* ---------------- screens ---------------- */
+  // scrLock = full screen (tabs hidden); scrWorker / scrMain = the tabs (inspector tab / work tabs)
   function show(id) {
-    ['scrWorker', 'scrLock', 'scrMain'].forEach(function (s) { $(s).classList.toggle('show', s === id); });
+    $('scrLock').classList.toggle('show', id === 'scrLock');
+    $('tabBar').classList.toggle('hide', id === 'scrLock');
+    $('tabView').classList.toggle('hide', id === 'scrLock');
+    if (id === 'scrWorker') curTab = 'worker';
+    if (id === 'scrMain' && curTab === 'worker') curTab = defaultTab();
+    renderTabs();
   }
   function showMain() { phase = 'main'; show('scrMain'); render(); }
+
+  /* ---------------- progressive tabs ---------------- */
+  // inline: 検査者 → 検査 → ラベル → 提出;  solo / sai: 検査者 → 箱 → 検査 → ラベル → 提出
+  var TABS = BOXMODE ? ['worker', 'box', 'kensa', 'label', 'submit'] : ['worker', 'kensa', 'label', 'submit'];
+  var curTab = 'worker';
+  function defaultTab() { return BOXMODE ? (S.box ? 'kensa' : 'box') : 'kensa'; }
+  // why a tab is locked (text key), '' = open
+  function tabLock(id) {
+    if (id === 'worker') return '';
+    if (phase !== 'main') return 'lockWorker';
+    if (BOXMODE) return (id === 'kensa' || id === 'label') && !S.box ? 'lockBox' : '';
+    return id === 'label' && !S.背番号 ? 'lockProduct' : '';   // 提出 stays open: リセット / 検査者を変更 live there
+  }
+  function tabDone(id) {
+    if (phase !== 'main') return false;
+    if (id === 'worker') return S.workers.length > 0;
+    if (id === 'box') return !!S.box;
+    if (id === 'label') return S.boxes.length > 0;
+    return false;
+  }
+  function goTab(id, fromUser) {
+    if (TABS.indexOf(id) < 0) return false;
+    var why = tabLock(id);
+    if (why) { if (fromUser) toast(t(why), 3000); return false; }
+    curTab = id; renderTabs();
+    return true;
+  }
+  function renderTabs() {
+    var bar = $('tabBar'); if (!bar) return;
+    // the open tab got locked (box finished / dropped, inspector step): move to the first sensible open one
+    if (tabLock(curTab)) curTab = phase === 'main' ? defaultTab() : 'worker';
+    if (tabLock(curTab)) curTab = 'worker';
+    var idx = Math.max(0, TABS.indexOf(curTab)), act = null;
+    bar.querySelectorAll('.tab-btn').forEach(function (b) {
+      var id = b.getAttribute('data-tab');
+      b.classList.toggle('active', id === curTab);
+      b.classList.toggle('locked', !!tabLock(id));
+      b.classList.toggle('done', tabDone(id));
+      if (id === curTab) act = b;
+    });
+    $('tabPanels').style.transform = 'translate3d(' + (-idx * 100 / TABS.length) + '%, 0, 0)';
+    var ind = $('tabInd');
+    if (act && act.offsetWidth) { ind.style.left = act.offsetLeft + 'px'; ind.style.width = act.offsetWidth + 'px'; }
+    [['tbWorker', 'tabWorker'], ['tbBox', 'tabBox'], ['tbKensa', 'tabKensa'], ['tbLabel', 'tabLabel'], ['tbSubmit', 'tabSubmit']].forEach(function (p) {
+      var el = $(p[0]); if (el) el.textContent = t(p[1]);
+    });
+  }
+  // keep only this mode's tabs + panels, size the sliding strip
+  function setupTabs() {
+    document.querySelectorAll('[data-modes="box"]').forEach(function (el) { if (!BOXMODE) el.style.display = 'none'; });   // hidden, not removed: wire() still binds its buttons
+    var n = TABS.length;
+    $('tabPanels').style.width = (n * 100) + '%';
+    document.querySelectorAll('.tab-panel').forEach(function (p) { p.style.flex = '0 0 ' + (100 / n) + '%'; p.style.width = (100 / n) + '%'; });
+    $('tabBar').querySelectorAll('.tab-btn').forEach(function (b) {
+      b.onclick = function () {
+        var id = b.getAttribute('data-tab');
+        if (id === 'worker' && phase === 'main') return changeWorker();
+        goTab(id, true);
+      };
+    });
+    window.addEventListener('resize', renderTabs);
+    // the strip only moves by transform: if the browser scrolls the viewport itself (focus / scrollIntoView on another tab), undo it
+    $('tabView').addEventListener('scroll', function () { if (this.scrollLeft || this.scrollTop) { this.scrollLeft = 0; this.scrollTop = 0; } });
+  }
+  function changeWorker() { if (ngTotal() > 0 || S.boxes.length) return toast(t('changeBlocked'), 4500); showWorkerStep(); }
   function lockScreen(icon, title, text, buttons) {
     phase = 'locked'; show('scrLock');
     clearInterval(hbTimer); clearInterval(pollTimer);
@@ -620,7 +696,15 @@
 
   /* ---------------- render ---------------- */
   function titleKey() { return MODE === 'sai' ? 'titleSai' : MODE === 'solo' ? 'titleSolo' : 'title'; }
-  function render() {
+  function render() { renderPage(); syncQuickPrint(); renderTabs(); }
+  // the 検査 tab's print button mirrors the ラベル tab's one (same action, same state)
+  function syncQuickPrint() {
+    var a = $('btnPrint'), q = $('btnPrintQuick'); if (!q) return;
+    q.className = a.className; q.disabled = a.disabled;
+    $('btnPrintQuickText').textContent = $('btnPrintText').textContent;
+    var tk = $('btnToKensa'); if (tk) { tk.textContent = t('toKensa'); tk.style.display = S.box ? '' : 'none'; }
+  }
+  function renderPage() {
     document.documentElement.lang = lang();
     $('hLang').textContent = lang() === 'en' ? '日本語' : 'EN';
     $('hTitle').textContent = t(titleKey());
@@ -801,7 +885,8 @@
     clearTimeout(printState._t);
     if (state) b.classList.add(state);
     $('btnPrintText').textContent = state === 'printing' ? t('printing') : state === 'ok' ? t('printOk') : state === 'err' ? t('printErr') + (msg ? ' · ' + msg : '') : t('printLabel');
-    if (state === 'ok' || state === 'err') printState._t = setTimeout(function () { printState(''); }, state === 'ok' ? 3000 : 6000);
+    if (state === 'ok' || state === 'err') printState._t = setTimeout(function () { printState(''); render(); }, state === 'ok' ? 3000 : 6000);
+    syncQuickPrint();
   }
   // 1. miniPC brotherPrinterSend.py; 2. Smooth Print on the tablet (not after a printer error: double label risk)
   async function sendPrint(query) {
@@ -1026,6 +1111,7 @@
     S.box = box;
     setProduct(box.背番号, box.品番);
     save(); render(); scheduleHeartbeat();
+    goTab('kensa');
   }
   async function dropBox() {
     if (!S.box) return;
@@ -1355,6 +1441,8 @@
     $('wStart').onclick = confirmWorkers;
     $('btnSubmit').onclick = function () { if (BOXMODE) submitBoxes(); else submit(); };
     $('btnPrint').onclick = function () { if (BOXMODE) finishBox(); else printBox(); };
+    $('btnPrintQuick').onclick = function () { $('btnPrint').click(); };
+    if ($('btnToKensa')) $('btnToKensa').onclick = function () { goTab('kensa', true); };
     $('btnScan').onclick = async function () { var v = await scanDialog(t('scanTitle')); if (v) scanBox(v); };
     $('scanInput').onkeydown = function (e) { if (e.key === 'Enter') { var v = this.value.trim(); this.value = ''; if (v) scanBox(v); } };
     $('btnDropBox').onclick = dropBox;
@@ -1365,7 +1453,7 @@
     $('boxList').onclick = function (ev) { var x = ev.target.closest('[data-rp]'); if (x && BOXMODE) reprintDone(+x.getAttribute('data-rp')); };
     $('btnHandover').onclick = handover;
     $('btnReset').onclick = reset;
-    $('btnWorker').onclick = function () { if (ngTotal() > 0 || S.boxes.length) return toast(t('changeBlocked'), 4500); showWorkerStep(); };
+    $('btnWorker').onclick = changeWorker;
     $('manualInput').oninput = function () {
       var v = this.value.trim(); S.manualReceived = v === '' ? null : num(v); save(); render(); scheduleHeartbeat();
     };
@@ -1386,6 +1474,7 @@
   }
 
   function init() {
+    setupTabs();
     wire();
     if (!FACTORY || !UNIT) {
       return lockScreen('⚠️', t('blockedTitle'), t('blockedNoMachine'), []);
@@ -1412,7 +1501,7 @@
   }
 
   // for headless tests / debugging
-  window.OZK = { mode: MODE, scanBox: scanBox, finishBox: finishBox, boxNums: boxNums, loadPending: loadPending, printBox: printBox, printer: printer, state: function () { return S; }, view: function () { return view; }, phase: function () { return phase; }, snapshot: snapshot, render: render };
+  window.OZK = { mode: MODE, scanBox: scanBox, finishBox: finishBox, boxNums: boxNums, loadPending: loadPending, printBox: printBox, printer: printer, state: function () { return S; }, tab: function () { return curTab; }, goTab: goTab, view: function () { return view; }, phase: function () { return phase; }, snapshot: snapshot, render: render };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();
