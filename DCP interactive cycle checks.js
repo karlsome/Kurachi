@@ -119,7 +119,9 @@
     var st = document.createElement('style'); st.id = 'ccStyles';
     st.textContent =
       'body.cc-grouped #hatsumonoButton, body.cc-grouped #atomonoButton { display: none !important; }' +
-      '#ccGrid { display: none; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 0; }' +
+      '#ccGrid { display: none; grid-template-columns: 1fr 1fr; gap: 0; margin-top: 0; }' +
+      '#ccGrid .cc-col.first { padding-right: 18px; border-right: 1.5px solid var(--border, #E5E7EB); }' +
+      '#ccGrid .cc-col.last { padding-left: 18px; }' +
       'body.cc-grouped #ccGrid { display: grid; }' +
       '#ccGrid .cc-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }' +
       '#ccGrid .cc-head { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: .95rem; color: var(--text-main, #111827); padding: 2px 2px 0; }' +
