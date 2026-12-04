@@ -2029,7 +2029,9 @@
     if (!ok) return;
     try { if (S.sessionId) await api('POST', '/api/oze-kensa/session', { action: 'end', factory: FACTORY, machines: UNIT, sessionId: S.sessionId, reason: 'reset' }); } catch (e) { }
     clearRun(true); S.sessionId = ''; save();
-    startSession(false);
+    // like DCP's Reset: back to the inspector step (other tabs lock), every tab scrolled back to the top
+    document.querySelectorAll('.tab-panel').forEach(function (p) { p.scrollTop = 0; });
+    showWorkerStep();
   }
 
   /* ---------------- wiring ---------------- */
@@ -2111,7 +2113,7 @@
     startSse();
     poll();
     if (S.背番号) { defectListFor = ''; loadProduct(S.背番号).then(loadDefects); }
-    if (S.workers.length) {
+    if (S.workers.length && S.sessionId) {
       // reload: same tablet, same session id -> the server answers 200 (or closed / conflict)
       startSession(false);
     } else {

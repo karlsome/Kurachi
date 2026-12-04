@@ -111,8 +111,8 @@
         .info-sidebar-image-container img.show { display: block; }
 
         /* ---------- DCP cards: glass card, submit summary, gallery ---------- */
-        .glass-card { background: var(--kensa-soft); border: 1px solid var(--kensa-border); border-radius: 12px; padding: 20px; margin-bottom: 16px; box-shadow: 0 4px 12px rgba(224, 144, 14, 0.08); }
-        .glass-card h3 { font-size: 0.9375rem; font-weight: 800; letter-spacing: -0.01em; margin-bottom: 16px; border-bottom: 1px solid var(--kensa-border); padding-bottom: 12px; }
+        .glass-card { background: var(--bg-surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 16px; box-shadow: var(--shadow-card); }
+        .glass-card h3 { font-size: 0.9375rem; font-weight: 800; letter-spacing: -0.01em; margin-bottom: 16px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
         .gallery-sub { color: var(--text-muted); font-size: 0.85rem; line-height: 1.5; margin-bottom: 16px; }
         .gallery-empty { text-align: center; color: var(--text-soft); padding: 32px 16px; }
         .gallery-empty svg { width: 40px; height: 40px; stroke: currentColor; stroke-width: 1.5; fill: none; stroke-linecap: round; stroke-linejoin: round; }
@@ -228,8 +228,10 @@
         .wmanual input { flex: 1; font-size: 1rem; padding: 10px 12px; border: 1.5px solid var(--border-strong); border-radius: 10px; }
         .boxacts { margin-top: 12px; }
         .boxacts .btn:only-child { grid-column: 1 / -1; }
-        /* cards = DCP's 検査 card (soft yellow); tiles and inputs inside stay white */
-        .card { background: var(--kensa-soft); border: 1px solid var(--kensa-border); border-radius: var(--radius); padding: 18px; box-shadow: 0 4px 12px rgba(224, 144, 14, 0.08); margin-bottom: 16px; }
+        .card { background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; box-shadow: var(--shadow-card); margin-bottom: 16px; }
+        /* only the 検査 tab's cards = DCP's 検査 card (soft yellow); tiles and inputs inside stay white; the product card stays white */
+        #panel-kensa .sprow, #panel-kensa .pdrow, #panel-kensa .boxrow, #panel-kensa .bx-hist div { background: var(--bg-surface); }
+        #panel-kensa .card:not(.prod-info-card) { background: var(--kensa-soft); border-color: var(--kensa-border); box-shadow: 0 4px 12px rgba(224, 144, 14, 0.08); }
         /* product card = DCP's Production product card (white, thumb + 背番号 / 品番) */
         .card.prod-info-card { background: var(--bg-surface); border-color: var(--border); box-shadow: var(--shadow-card); padding: 14px 16px; }
         .prod-info-card .product { display: flex; align-items: center; gap: 14px; }
@@ -311,10 +313,10 @@
         .boxinfo .bx-id { font-weight: 900; font-size: 1.15rem; font-variant-numeric: tabular-nums; word-break: break-all; }
         .boxinfo .bx-meta { color: var(--text-soft); font-weight: 700; font-size: 0.85rem; margin-top: 4px; line-height: 1.5; }
         .boxinfo .bx-hist { margin-top: 8px; display: grid; gap: 4px; font-size: 0.82rem; }
-        .boxinfo .bx-hist div { background: var(--bg-surface); border-radius: 8px; padding: 6px 9px; }
+        .boxinfo .bx-hist div { background: var(--bg-subtle); border-radius: 8px; padding: 6px 9px; }
         .boxinfo .bx-empty { color: var(--text-muted); font-weight: 700; }
         .sparelist, .pendlist { display: grid; gap: 8px; margin-bottom: 10px; }
-        .sprow, .pdrow { display: flex; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; background: var(--bg-surface); font-weight: 700; font-size: 0.88rem; }
+        .sprow, .pdrow { display: flex; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; background: var(--bg-subtle); font-weight: 700; font-size: 0.88rem; }
         .sprow b, .pdrow b { margin-left: auto; font-size: 1rem; }
         .sprow .x { border: 1px solid var(--border-strong); background: var(--bg-surface); border-radius: 8px; padding: 4px 9px; font-weight: 900; }
         .pdrow { cursor: pointer; }
@@ -327,7 +329,7 @@
         .btn.print.ok { background: var(--brand); }
         .btn.print.err { background: var(--red); }
         .boxes { display: grid; gap: 8px; margin-top: 12px; }
-        .boxrow { display: flex; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 9px 10px; background: var(--bg-surface); }
+        .boxrow { display: flex; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 9px 10px; background: var(--bg-subtle); }
         .boxrow .bid { font-weight: 800; font-size: 0.85rem; font-variant-numeric: tabular-nums; word-break: break-all; }
         .boxrow .bq { margin-left: auto; font-weight: 900; font-size: 1.05rem; white-space: nowrap; }
         .lay { font-size: 0.7rem; font-weight: 900; padding: 3px 8px; border-radius: 999px; white-space: nowrap; }
