@@ -127,6 +127,12 @@
     spareNone: ['予備はまだありません', 'No spare added'],
     spareAddBtn: ['予備を追加', 'Add spare'],
     spareHow: ['予備を追加', 'Add spare'],
+    scanSpareSub: ['予備箱ラベルのQRコードをカメラに向けてください（新しいラベルも旧ラベルも可）', 'Point the camera at the QR code on the spare box label (new or old label)'],
+    enterManually: ['手動で入力', 'Enter manually'],
+    spareQtyTitle: ['予備の数量', 'Spare quantity'],
+    spareLotPick: ['予備のロット番号', 'Spare lot number'],
+    spareLotPickSub: ['{0} 個', '{0} pcs'],
+    spareOtherLot: ['他のロット（入力）', 'Other lot (type it)'],
     spareScanQr: ['ラベルのQRをスキャン', 'Scan the label QR'],
     spareScanSub: ['新しいラベル（ボックスID付き）も旧ラベルも使えます', 'New label (with box ID) or old label'],
     spareByLot: ['ロット番号で追加', 'Add by lot number'],
@@ -313,7 +319,9 @@
     spareTitle: 'Completar com reserva', spareNeed: 'Faltam {0} pçs', spareOk: 'Completa', spareLot: 'Adicionar por lote', spareBox: 'Ler uma caixa reserva',
     spareLotTitle: 'Adicionar reserva (lote)', spareLotNo: 'Número do lote', spareQtyIn: 'Quantidade', spareAdd: 'Adicionar',
     spareSelf: 'A mesma caixa não pode ser sua própria reserva', spareTake: 'Peças tiradas desta caixa', spareNone: 'Nenhuma reserva adicionada',
-    spareAddBtn: 'Adicionar reserva', spareHow: 'Adicionar reserva', spareScanQr: 'Ler o QR da etiqueta', spareScanSub: 'Etiqueta nova (com ID da caixa) ou antiga',
+    spareAddBtn: 'Adicionar reserva', spareHow: 'Adicionar reserva',
+    scanSpareSub: 'Aponte a câmera para o QR da etiqueta da caixa reserva (nova ou antiga)', enterManually: 'Digitar manualmente',
+    spareQtyTitle: 'Quantidade da reserva', spareLotPick: 'Número do lote da reserva', spareLotPickSub: '{0} pçs', spareOtherLot: 'Outro lote (digitar)', spareScanQr: 'Ler o QR da etiqueta', spareScanSub: 'Etiqueta nova (com ID da caixa) ou antiga',
     spareByLot: 'Adicionar por número de lote', spareByLotSub: 'Leia ou digite o número do lote', spareLegacyTitle: 'Etiqueta antiga, {0} pçs: digite o lote',
     spareOtherProduct: 'Produto diferente ({0}): não pode ser usado como reserva.', spareKpi: 'Reserva', spareWillUse: 'usada na próxima etiqueta',
     spareUsedN: '{0} usadas', spareRow: 'Lote {0} · {1} pçs', spareRowBox: '{0} (lote {1}) · {2} pçs', spareRemove: 'Remover esta reserva?', spareNotPrinted: '{0} pçs de reserva ainda sem etiqueta',
@@ -1687,9 +1695,14 @@
     if (parts.length === 1 && /-B\d+$/i.test(parts[0])) return { boxId: parts[0] };
     return null;
   }
-  function scanDialog(title) {
+  // opts.sub: line under the title; opts.manual: label of a big button that resolves { manual: true } (no typed field then, like DCP)
+  function scanDialog(title, opts) {
+    opts = opts || {};
     return new Promise(function (resolve) {
       $('scanTitle').textContent = title; $('scanMsg').textContent = '';
+      $('scanSub').textContent = opts.sub || ''; $('scanSub').style.display = opts.sub ? '' : 'none';
+      $('scanTyped').style.display = opts.manual ? 'none' : ''; $('scanOk').style.display = opts.manual ? 'none' : '';
+      $('scanManBtn').style.display = opts.manual ? '' : 'none'; $('scanManBtn').textContent = opts.manual || '';
       var mi = $('scanManual'); mi.value = ''; mi.placeholder = t('scanManualPh');
       $('scanCancel').textContent = t('cancel');
       $('scanOv').classList.add('show');
@@ -1705,6 +1718,7 @@
       $('scanOk').onclick = function () { var v = mi.value.trim(); if (v) finish(v); };
       mi.onkeydown = function (e) { if (e.key === 'Enter') { var v = mi.value.trim(); if (v) finish(v); } };
       $('scanCancel').onclick = function () { finish(null); };
+      $('scanManBtn').onclick = function () { finish({ manual: true }); };
       if (typeof Html5Qrcode !== 'function') { $('scanMsg').textContent = t('scanNoCam'); return; }
       try {
         scanner = new Html5Qrcode('scanReader');
@@ -1840,21 +1854,31 @@
     save(); render(); scheduleHeartbeat();
   }
   /* inline: 予備を追加 (QR of a new or old label, or a lot number); used up by the next printed label */
+  function keypadAsk(title) { return new Promise(function (res) { openKeypad(title, null, res); }); }
+  // DCP-style manual spare: count on the keypad, then pick one of this run's lots or type another
+  async function manualInlineSpare() {
+    var qty = num(await keypadAsk(t('spareQtyTitle')));
+    if (!(qty > 0)) return null;
+    var lots = lotNumbers();
+    var pick = await modal(t('spareLotPick'), t('spareLotPickSub', qty),
+      lots.map(function (l, i) { return { label: l, kind: 'ghost', value: 'lot:' + i }; })
+        .concat([{ label: t('spareOtherLot'), kind: 'ghost', value: 'other' }, { label: t('cancel'), kind: 'ghost', value: '' }]));
+    var lot = '';
+    if (pick && pick.indexOf('lot:') === 0) lot = lots[num(pick.slice(4))];
+    else if (pick === 'other') {
+      var go = await modal(t('spareLotPick'), '<div class="field"><label>' + esc(t('spareLotNo')) + '</label><input id="aqLot" type="text" autocomplete="off"></div>',
+        [{ label: t('spareAdd'), kind: 'primary', value: true }, { label: t('cancel'), kind: 'ghost', value: false }]);
+      if (go) lot = String(($('aqLot') || {}).value || '').trim();
+    }
+    if (!lot) return null;
+    return { lotNumber: String(lot).slice(0, 60), sourceBoxId: null, qty: qty };
+  }
+  /* inline: 予備を追加 -> camera scanner (new or old label QR), or 手動で入力 -> count + lot; used up by the next printed label */
   async function addInlineSpare() {
     if (!S.背番号) return toast(t('noProduct'));
-    var how = await modal(t('spareHow'), '', [
-      { label: t('spareScanQr') + ' — ' + t('spareScanSub'), kind: 'primary', value: 'qr' },
-      { label: t('spareByLot') + ' — ' + t('spareByLotSub'), kind: 'ghost', value: 'lot' },
-      { label: t('cancel'), value: '' }]);
-    var e = null;
-    if (how === 'qr') {
-      var txt = await scanDialog(t('scanSpareTitle'));
-      if (!txt) return;
-      e = await spareFromScan(txt, { 背番号: S.背番号, 品番: S.品番 }, 0);
-    } else if (how === 'lot') {
-      var v = await askQty(t('spareLotTitle'), '', true);
-      if (v) e = { lotNumber: v.lotNumber.slice(0, 60), sourceBoxId: null, qty: v.qty };
-    }
+    var r = await scanDialog(t('scanSpareTitle'), { sub: t('scanSpareSub'), manual: t('enterManually') });
+    if (!r) return;
+    var e = r.manual ? await manualInlineSpare() : await spareFromScan(r, { 背番号: S.背番号, 品番: S.品番 }, 0);
     if (!e) return;
     e.at = new Date().toISOString();
     S.spare = (S.spare || []).concat([e]);

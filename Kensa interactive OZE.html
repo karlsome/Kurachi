@@ -392,6 +392,8 @@
         .modal h4 { font-size: 1.1rem; font-weight: 900; margin-bottom: 10px; }
         .modal .body { color: var(--text-muted); font-weight: 700; line-height: 1.6; margin-bottom: 16px; white-space: pre-line; }
         .modal .btns { display: grid; gap: 10px; }
+        .modal .scan-sub { color: var(--text-muted); font-weight: 700; font-size: 0.9rem; margin: -4px 0 12px; }
+        .modal .btn.scan-man { min-height: 56px; font-size: 1.05rem; }
         .sumtable { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-weight: 700; }
         .sumtable td { padding: 6px 4px; border-bottom: 1px solid var(--border); }
         .sumtable td:last-child { text-align: right; font-variant-numeric: tabular-nums; font-weight: 900; }
@@ -591,10 +593,11 @@
     </section>
 
     <div class="modal" id="scanOv"><div class="dlg"><h4 id="scanTitle"></h4>
+        <div class="scan-sub" id="scanSub" style="display:none"></div>
         <div id="scanReader" style="width:100%;min-height:240px;border-radius:10px;overflow:hidden;background:#000;"></div>
         <div class="muted-note" id="scanMsg" style="color:var(--red);min-height:18px;margin-top:8px;"></div>
-        <div class="qtyrow"><input id="scanManual" type="text" autocomplete="off"></div>
-        <div class="btns"><button class="btn primary block" id="scanOk" type="button">OK</button><button class="btn ghost block" id="scanCancel" type="button"></button></div>
+        <div class="qtyrow" id="scanTyped"><input id="scanManual" type="text" autocomplete="off"></div>
+        <div class="btns"><button class="btn primary block" id="scanOk" type="button">OK</button><button class="btn primary block scan-man" id="scanManBtn" type="button" style="display:none"></button><button class="btn ghost block" id="scanCancel" type="button"></button></div>
     </div></div>
     <!-- slide-out info sidebar (same as DCP interactive's 製品情報) -->
     <div class="sidebar-backdrop" id="sbBack"></div>
