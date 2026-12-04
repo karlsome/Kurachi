@@ -29742,7 +29742,7 @@ function _ozeKensaView(k) {
 function _ozeUnitView(factory, unit) {
   const e = (_ozeInline.get(factory) || new Map()).get(unit) || { live: null, kensa: null, handover: null };
   const kensa = e.kensa && e.kensa.status === "open" ? _ozeKensaView(e.kensa) : null;
-  return { type: "oze_inline", factory, unit, live: e.live, kensa, inlineActive: !!(kensa && !kensa.stale), handover: e.handover, serverNow: Date.now() };
+  return { type: "oze_inline", factory, unit, live: e.live, ended: e.ended || null, kensa, inlineActive: !!(kensa && !kensa.stale), handover: e.handover, serverNow: Date.now() };
 }
 function _ozeBroadcast(factory, unit) {
   try { broadcastToFactory(factory, _ozeUnitView(factory, unit)); } catch (e) { console.warn("oze_inline broadcast failed:", e.message); }
@@ -29839,7 +29839,9 @@ app.get("/api/oze-kensa/unit", async (req, res) => {
 });
 
 // POST /api/oze-kensa/live  (DCP interactive cutter) { factory, machines, live:{runId,背番号,品番,worker,pieces,cutterNG,good,lots,source} | null }
-// live:null = run ended (submit / reset). Reply carries the kensa session so the cutter knows whether to hide 検査 + print.
+// live:null = run ended (submit / reset). With live:null the cutter also sends ended:{ reason:'submit'|'reset', runId } once,
+// so the kensa tablet can tell a submitted run from a reset one (kept until the next live run).
+// Reply carries the kensa session so the cutter knows whether to hide 検査 + print.
 app.post("/api/oze-kensa/live", async (req, res) => {
   try {
     const factory = _ozeFactory(req), unit = _ozeUnit(req.body && req.body.machines);
@@ -29850,8 +29852,11 @@ app.post("/api/oze-kensa/live", async (req, res) => {
     await client.connect();
     await _ozeLoadKensa(factory, unit);
     const e = _ozeUnitEntry(factory, unit);
-    const same = JSON.stringify(e.live && { ...e.live, at: 0 }) === JSON.stringify(live && { ...live, at: 0 });
+    const same = JSON.stringify(e.live && { ...e.live, at: 0 }) === JSON.stringify(live && { ...live, at: 0 }) && !(req.body && req.body.ended);
     e.live = live;
+    const en = req.body.ended;
+    if (live) e.ended = null;
+    else if (en && (en.reason === "submit" || en.reason === "reset")) e.ended = { reason: en.reason, runId: String(en.runId || "").slice(0, 80), at: Date.now() };
     if (live && e.handover && e.handover.runId && e.handover.runId !== live.runId) e.handover = null;   // a new run forgets the old handover
     if (!live) e.handover = null;
     if (!same) _ozeBroadcast(factory, unit);

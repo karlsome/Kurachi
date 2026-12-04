@@ -87,15 +87,33 @@
     try { localStorage.setItem(RUN_KEY(), JSON.stringify(run)); } catch (e) { }
     return run;
   }
-  // submit / reset clear the run: tell kensa the run ended, and do not re-create it for the same item
+  // submit / reset clear the run: tell kensa the run ended (and why), and do not re-create it for the same item.
+  // A successful /submitToDCP for this run (in the last 2 min) = 'submit'; anything else (Reset button, new item) = 'reset'.
+  var lastSubmitOkAt = 0;
+  var fetchBefore = window.fetch;
+  window.fetch = function (input, init) {
+    var p = fetchBefore.apply(this, arguments);
+    try {
+      var url = typeof input === 'string' ? input : (input && input.url) || '';
+      if (/\/submitToDCP(\?|$)/.test(url) && init && String(init.method || '').toUpperCase() === 'POST') {
+        p.then(function (r) { if (r && r.ok) lastSubmitOkAt = Date.now(); }).catch(function () { });
+      }
+    } catch (e) { }
+    return p;
+  };
   var origClear = window.clearOzeRun;
   window.clearOzeRun = function () {
     var run = readRun(), seb = sebanggo() || (run && run.背番号) || '';
+    // the submit must belong to this run (after it started) and be recent; used once
+    var started = run && run.startedAt ? Date.parse(run.startedAt) || 0 : 0;
+    var submitted = lastSubmitOkAt > 0 && lastSubmitOkAt >= started && Date.now() - lastSubmitOkAt < 120000;
+    var ended = run && run.runId ? { reason: submitted ? 'submit' : 'reset', runId: run.runId } : null;
+    if (ended) lastSubmitOkAt = 0;
     if (typeof origClear === 'function') origClear.apply(this, arguments);
     try { if (seb) localStorage.setItem(SUPPRESS_KEY(), seb); } catch (e) { }
     try { localStorage.removeItem(DK_KEY()); } catch (e) { }
     renderDefects();
-    lastSent = ''; sendLive(null);
+    lastSent = ''; sendLive(null, ended);
   };
   // Run_ID (+ the inline kensa seen in this run) in every press record
   var origPayload = window.getOzeRunPayload;
@@ -136,12 +154,14 @@
       pieces: pieces, cutterNG: ng, good: good, source: liveSource(pieces), lots: lots() };
   }
   var lastSent = '', lastSentAt = 0, sending = false;
-  function sendLive(live) {
+  function sendLive(live, ended) {
     if (!fetchNative) return;
     var key = JSON.stringify(live);
     lastSent = key; lastSentAt = Date.now();
     sending = true;
-    post('/api/oze-kensa/live', { factory: FACTORY, machines: UNIT, live: live })
+    var body = { factory: FACTORY, machines: UNIT, live: live };
+    if (!live && ended) body.ended = ended;
+    post('/api/oze-kensa/live', body)
       .then(function (v) { if (v) applyView(v); })
       .catch(function () { lastSent = ''; })               // retry on the next tick
       .then(function () { sending = false; });

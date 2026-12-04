@@ -166,7 +166,9 @@
         .tab-btn .tab-icon { display: flex; align-items: center; justify-content: center; height: 24px; position: relative; }
         .tab-btn .tab-icon svg { width: 22px; height: 22px; stroke: currentColor; stroke-width: 1.8; fill: none; stroke-linecap: round; stroke-linejoin: round; }
         .tab-btn.locked { opacity: 0.4; }
-        .tab-btn.locked .tab-icon::after { content: '🔒'; font-size: 9px; position: absolute; top: -2px; right: -12px; }
+        .tab-btn.locked .tab-icon::after { content: ''; position: absolute; top: -2px; right: -12px; width: 10px; height: 10px;
+            background: no-repeat center / contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2364748B' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M7 11V8a5 5 0 0 1 10 0v3'/%3E%3Crect x='5' y='11' width='14' height='10' rx='2'/%3E%3C/svg%3E"); }
+        .btn svg.bi { width: 20px; height: 20px; stroke: currentColor; stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
         .tab-btn.done:not(.locked) .tab-icon::after {
             content: '✓'; position: absolute; top: -4px; right: -13px; width: 14px; height: 14px; border-radius: 50%;
             background: var(--brand); color: #fff; font-size: 9px; font-weight: 900; line-height: 14px; text-align: center;
@@ -356,7 +358,8 @@
         .name .nb { font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; background: var(--amber-soft); color: var(--amber); }
         .name.recent { border-style: dashed; }
         .screen .foot, .wcard .foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 18px; }
-        .big-icon { font-size: 2.6rem; margin-bottom: 8px; }
+        .big-icon { margin-bottom: 8px; color: var(--text-soft); }
+        .big-icon svg { width: 48px; height: 48px; stroke: currentColor; stroke-width: 1.8; fill: none; stroke-linecap: round; stroke-linejoin: round; }
 
         /* ---------- modal ---------- */
         .modal { position: fixed; inset: 0; background: rgba(15, 23, 42, .55); display: none; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
@@ -400,7 +403,7 @@
     <div class="banner warn" id="bnRun"></div>
     <div class="banner info" id="bnInfo"></div>
 
-    <!-- Progressive tabs (like DCP interactive): later tabs stay locked (🔒) until the earlier step is done -->
+    <!-- Progressive tabs (like DCP interactive): later tabs stay locked until the earlier step is done -->
     <nav class="tab-bar" id="tabBar">
         <button type="button" class="tab-btn" data-tab="worker"><span class="tab-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20.5c1.2-4 4.1-6 7.5-6s6.3 2 7.5 6"/></svg></span><span class="tab-label" id="tbWorker">検査者</span></button>
         <button type="button" class="tab-btn" data-tab="box" data-modes="box"><span class="tab-icon"><svg viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.3 7 12 12 20.7 7"/><line x1="12" y1="12" x2="12" y2="21.5"/></svg></span><span class="tab-label" id="tbBox">箱</span></button>
@@ -441,7 +444,7 @@
                 <div class="card" id="boxCard">
                     <h3><span id="xTitle">箱</span><span class="sub" id="xSub"></span></h3>
                     <div class="scanrow">
-                        <button class="btn primary" id="btnScan" type="button">📷 <span id="btnScanText">箱のQRをスキャン</span></button>
+                        <button class="btn primary" id="btnScan" type="button"><svg class="bi" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> <span id="btnScanText">箱のQRをスキャン</span></button>
                         <input id="scanInput" type="text" autocomplete="off" placeholder="QR / ボックスID">
                     </div>
                     <div id="boxInfo" class="boxinfo"></div>
@@ -483,18 +486,18 @@
                     <div class="sparelist" id="spareList"></div>
                     <div class="row2">
                         <button class="btn ghost" id="btnSpareLot" type="button">＋ <span id="btnSpareLotText">ロットで追加</span></button>
-                        <button class="btn ghost" id="btnSpareBox" type="button">📷 <span id="btnSpareBoxText">予備箱をスキャン</span></button>
+                        <button class="btn ghost" id="btnSpareBox" type="button"><svg class="bi" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> <span id="btnSpareBoxText">予備箱をスキャン</span></button>
                     </div>
                 </div>
                 <!-- same action as the ラベル tab's print button, so a full box can be labelled without leaving this tab -->
-                <button class="btn print block" id="btnPrintQuick" type="button">🏷 <span id="btnPrintQuickText">ラベル印刷</span></button>
+                <button class="btn print block" id="btnPrintQuick" type="button"><svg class="bi" viewBox="0 0 24 24"><path d="M3 12V4h8l10 10-8 8L3 12z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg> <span id="btnPrintQuickText">ラベル印刷</span></button>
             </div></section>
 
             <!-- 4. labels -->
             <section class="tab-panel" id="panel-label" data-tab="label"><div class="wrap">
                 <div class="card">
                     <h3><span id="bTitle">ラベル</span><span class="sub" id="bSub"></span></h3>
-                    <button class="btn print block" id="btnPrint" type="button">🏷 <span id="btnPrintText">ラベル印刷</span></button>
+                    <button class="btn print block" id="btnPrint" type="button"><svg class="bi" viewBox="0 0 24 24"><path d="M3 12V4h8l10 10-8 8L3 12z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg> <span id="btnPrintText">ラベル印刷</span></button>
                     <div class="boxes" id="boxList"></div>
                     <div class="muted-note" id="boxEmpty"></div>
                 </div>
@@ -515,7 +518,7 @@
                             </div>
                         </div>
                         <div class="row2" style="margin-top:12px">
-                            <button class="btn primary" id="photoBtn" type="button">📷 <span id="photoBtnText">撮影</span></button>
+                            <button class="btn primary" id="photoBtn" type="button"><svg class="bi" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> <span id="photoBtnText">撮影</span></button>
                             <button class="btn alert" id="photoDel" type="button" style="display:none">✕ <span id="photoDelText">削除</span></button>
                         </div>
                         <input id="photoInput" type="file" accept="image/*" capture="environment" style="display:none">
@@ -544,7 +547,7 @@
                 </div>
                 <div class="submit-actions">
                     <button class="btn primary block" id="btnSubmit" type="button" style="height:52px;font-size:1.1rem">提出</button>
-                    <button class="btn ghost block" id="btnHandover" type="button">🤝 切断者に引き継ぐ</button>
+                    <button class="btn ghost block" id="btnHandover" type="button">切断者に引き継ぐ</button>
                     <button class="btn alert block" id="btnReset" type="button" style="height:48px">リセット</button>
                 </div>
             </div></section>
@@ -555,7 +558,7 @@
     <!-- Lock: session closed elsewhere (taken over by DCP) / another tablet / fatal -->
     <section class="screen" id="scrLock">
         <div class="box" style="text-align:center">
-            <div class="big-icon" id="lkIcon">🔒</div>
+            <div class="big-icon" id="lkIcon"></div>
             <h2 id="lkTitle"></h2>
             <p class="lead" id="lkText"></p>
             <div class="actions" style="max-width:420px;margin:0 auto" id="lkBtns"></div>

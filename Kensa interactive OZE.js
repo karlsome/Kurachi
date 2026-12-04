@@ -137,7 +137,7 @@
     confirmPost: ['ですか？', '?'],
     changeBtn: ['変更', 'Change'],
     yes: ['はい', 'Yes'],
-    slotPh: ['👤 検査者 {0} を選択...', '👤 Select inspector {0}...'],
+    slotPh: ['検査者 {0} を選択...', 'Select inspector {0}...'],
     addWorker: ['検査者を追加 (Add Inspector)', 'Add inspector'],
     start: ['次へ', 'Next'],
     pickModal: ['検査者を選択', 'Select Inspector'],
@@ -146,7 +146,7 @@
     manualName: ['手動入力', 'Manual entry'],
     manualPh: ['名前を入力', 'Type a name'],
     close: ['閉じる', 'Close'],
-    dupWorker: ['⚠️ {0} は既に選択されています', '⚠️ {0} is already selected'],
+    dupWorker: ['{0} は既に選択されています', '{0} is already selected'],
     needWorker: ['検査者を選択してください', 'Select an inspector'],
     newbie: ['新人', 'New'],
     noWorkers: ['作業者が見つかりません', 'No workers found'],
@@ -185,6 +185,7 @@
     linkBad: ['オフライン', 'Offline'],
     runChanged: ['切断機は次の製品（{0}）を始めました。先にこの検査を提出してください。', 'The cutter started the next product ({0}). Submit this inspection first.'],
     runEnded: ['切断は提出済みです。検査を終えたら提出してください。', 'The cutter has submitted. Submit when your inspection is done.'],
+    runReset: ['切断側でリセットされました（提出なし）。検査した分は提出できます。リセットする場合は、ラベルと数量を確認してください。', 'The cutter was reset without submitting. You can still submit what you inspected; if you reset too, check the labels and quantity first.'],
     noLive: ['切断機のリアルタイム数がありません。受入数を手入力してください。', 'No live count from the cutter. Type the received quantity.'],
     lockedTitle: ['切断者に引き継がれました', 'Taken over by the cutter'],
     lockedText: ['{0} にこの検査は切断機のタブレット（検査タブ）に引き継がれました。ここまでの検査は保存済みです。', 'At {0} this inspection was continued on the cutter\'s tablet (Kensa tab). Your work so far is saved.'],
@@ -258,7 +259,7 @@
     overText: ['箱の合計 {0} 個 > 良品 {1} 個。不良数と箱を確認してください。', 'Boxes {0} pcs > good {1} pcs. Check the defects and boxes.'],
     submitAnyway: ['このまま提出', 'Submit anyway'],
     sumBoxes: ['ラベル', 'Labels'],
-    handover: ['🤝 切断者に引き継ぐ', '🤝 Hand over to the cutter'],
+    handover: ['切断者に引き継ぐ', 'Hand over to the cutter'],
     hoTitle: ['切断者に引き継ぎますか？', 'Hand over to the cutter?'],
     hoText: ['ここまでの検査を記録し、残りは切断機のタブレット（検査タブ）で続けます。<br><br>受入 <b>{0}</b> · 不良 <b>{1}</b> · ラベル <b>{2}</b> 箱<br>未箱詰めの良品 <b>{3}</b> 個は切断者が箱詰めします。',
       'What you inspected so far is recorded; the rest continues on the cutter tablet (Kensa tab).<br><br>Received <b>{0}</b> · NG <b>{1}</b> · labels <b>{2}</b> boxes<br>The <b>{3}</b> good pieces not boxed yet go to the cutter.'],
@@ -299,9 +300,9 @@
     pendTitle: 'Caixas aguardando reinspeção', pendNone: 'Nenhuma caixa aguardando', pendBy: 'por {0}', sumIn: 'Total de entrada',
     noneDone: 'Nenhuma caixa concluída ainda', openBoxSubmit: 'Ainda há uma caixa aberta: ela não entra neste envio.',
     pickTitle: 'Confirmação do inspetor', pickLead: 'Selecione o(s) inspetor(es)', confirmPre: 'Continuar a inspeção como', confirmPost: '?',
-    changeBtn: 'Alterar', yes: 'Sim', slotPh: '👤 Selecione o inspetor {0}...', addWorker: 'Adicionar inspetor', start: 'Próximo',
+    changeBtn: 'Alterar', yes: 'Sim', slotPh: 'Selecione o inspetor {0}...', addWorker: 'Adicionar inspetor', start: 'Próximo',
     pickModal: 'Selecionar inspetor', recentHdr: 'Recentes', allHdr: 'Todos os trabalhadores', manualName: 'Entrada manual', manualPh: 'Digite um nome',
-    close: 'Fechar', dupWorker: '⚠️ {0} já foi selecionado', needWorker: 'Selecione um inspetor',
+    close: 'Fechar', dupWorker: '{0} já foi selecionado', needWorker: 'Selecione um inspetor',
     newbie: 'Novo', noWorkers: 'Nenhum trabalhador encontrado',
     qty: 'Quantidade', received: 'Recebido', kensaNg: 'NG da inspeção', good: 'Boas',
     srcLive: 'ao vivo do cortador', srcManual: 'digitado', srcFinal: 'do envio do cortador', srcWait: 'aguardando o cortador',
@@ -313,6 +314,7 @@
     waitingProduct: 'Aguardando o cortador começar…', model: 'Modelo {0}', capacity: 'Qtd da caixa {0}', linkOk: 'Online', linkBad: 'Offline',
     runChanged: 'O cortador começou o próximo produto ({0}). Envie esta inspeção primeiro.',
     runEnded: 'O cortador já enviou. Envie quando terminar sua inspeção.',
+    runReset: 'O cortador foi reiniciado sem enviar. Você ainda pode enviar o que inspecionou; se reiniciar também, confira as etiquetas e a quantidade antes.',
     noLive: 'Sem contagem ao vivo do cortador. Digite a quantidade recebida.',
     lockedTitle: 'Assumida pelo cortador',
     lockedText: 'Às {0} esta inspeção continuou no tablet do cortador (aba Inspeção). Seu trabalho até aqui foi salvo.',
@@ -342,7 +344,7 @@
     leftTitle: 'Peças boas fora de caixa', leftText: '{1} de {0} peças boas não estão em caixa.', leftPrint: 'Imprimir caixa parcial de {0}',
     leftKeep: 'Manter como estoque (在庫)', back: 'Voltar',
     overTitle: 'Mais etiquetado que boas', overText: 'Caixas {0} pçs > boas {1} pçs. Confira os defeitos e as caixas.', submitAnyway: 'Enviar mesmo assim',
-    sumBoxes: 'Etiquetas', handover: '🤝 Passar para o cortador', hoTitle: 'Passar para o cortador?',
+    sumBoxes: 'Etiquetas', handover: 'Passar para o cortador', hoTitle: 'Passar para o cortador?',
     hoText: 'O que você inspecionou até aqui fica registrado; o restante continua no tablet do cortador (aba Inspeção).<br><br>Recebido <b>{0}</b> · NG <b>{1}</b> · etiquetas <b>{2}</b> caixas<br>As <b>{3}</b> peças boas ainda fora de caixa vão para o cortador.',
     hoGo: 'Passar', hoFail: 'Falha ao passar: {0}'
   };
@@ -409,7 +411,7 @@
     ngAtLastBox: {},        // defect counts when the previous box was printed (per-box NG)
     keptStock: 0            // good pieces left unboxed as 在庫 at submit
   };
-  var view = { live: null, kensa: null, handover: null, machineSeb: {} };  // latest server view (not persisted)
+  var view = { live: null, ended: null, kensa: null, handover: null, machineSeb: {} };  // latest server view (not persisted)
   var defectList = [], defectListFor = '', defectListFailed = false;
   var linkOk = null, phase = 'boot', hbTimer = null, pollTimer = null, saveTimer = null, sseSrc = null;
 
@@ -514,7 +516,7 @@
   /* ---------------- live link (cutter -> kensa) ---------------- */
   function applyView(v) {
     if (!v || v.unit !== UNIT) return;
-    view.live = v.live || null; view.kensa = v.kensa || null; view.handover = v.handover || null;
+    view.live = v.live || null; view.ended = v.ended || null; view.kensa = v.kensa || null; view.handover = v.handover || null;
     // our session closed elsewhere (handover): the heartbeat answers 409 closed -> lock screen; ask now instead of in 20 s
     if (phase === 'main' && S.sessionId && v.kensa && v.kensa.sessionId !== S.sessionId) heartbeat();
     if (phase === 'main' && S.sessionId && !v.kensa && v.handover) heartbeat();
@@ -532,9 +534,11 @@
       if (ours) { S.lastLive = L; setProduct(L.背番号, L.品番); }
       save();
     }
-    if (phase === 'main' && !L && S.runId && !S.finalPress) fetchFinalPress();
+    if (phase === 'main' && !L && S.runId && !S.finalPress && !cutterReset()) fetchFinalPress();   // a reset run has no press record
     render();
   }
+  // the cutter ended our run with Reset (no press record), not Submit
+  function cutterReset() { var e = view.ended; return !!(e && e.reason === 'reset' && S.runId && e.runId === S.runId); }
   function applyMachineState(msg) {
     if (BOXMODE) return;
     (msg.machines || []).forEach(function (m) {
@@ -720,10 +724,19 @@
     $('tabView').addEventListener('scroll', function () { if (this.scrollLeft || this.scrollTop) { this.scrollLeft = 0; this.scrollTop = 0; } });
   }
   function changeWorker() { if (ngTotal() > 0 || S.boxes.length) return toast(t('changeBlocked'), 4500); showWorkerStep(); }
+
+  // line icons for the lock screen (no emojis: same stroke style as the tab icons)
+  var LOCK_ICONS = {
+    lock: '<path d="M7 11V8a5 5 0 0 1 10 0v3"/><rect x="5" y="11" width="14" height="10" rx="2"/>',
+    alert: '<path d="M12 3 2 20h20L12 3z"/><path d="M12 10v4"/><path d="M12 17.5v.01"/>',
+    block: '<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
+    pause: '<circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/>',
+    handover: '<path d="M3 12h13"/><path d="m12 7 5 5-5 5"/><path d="M21 5v14"/>'
+  };
   function lockScreen(icon, title, text, buttons) {
     phase = 'locked'; show('scrLock');
     clearInterval(hbTimer); clearInterval(pollTimer);
-    $('lkIcon').textContent = icon; $('lkTitle').textContent = title; $('lkText').textContent = text;
+    $('lkIcon').innerHTML = LOCK_ICONS[icon] ? '<svg viewBox="0 0 24 24">' + LOCK_ICONS[icon] + '</svg>' : ''; $('lkTitle').textContent = title; $('lkText').textContent = text;
     var box = $('lkBtns'); box.innerHTML = '';
     buttons.forEach(function (b) {
       var el = document.createElement('button'); el.type = 'button'; el.className = 'btn block ' + (b.kind || 'ghost');
@@ -735,20 +748,20 @@
     var restart = function () { clearRun(true); S.sessionId = ''; save(); startSession(false); };
     if (body.status === 'handedOver' && h) {
       var at = h.at ? new Date(h.at + 9 * 3600 * 1000).toISOString().slice(11, 16) : '';
-      lockScreen('🤝', t('lockedTitle'), t('lockedText', at), [{ label: t('startNew'), kind: 'primary', onClick: restart }]);
+      lockScreen('handover', t('lockedTitle'), t('lockedText', at), [{ label: t('startNew'), kind: 'primary', onClick: restart }]);
     } else {
-      lockScreen('🔒', t('closedTitle'), t('closedText', body.status || '?'), [{ label: t('startNew'), kind: 'primary', onClick: restart }]);
+      lockScreen('lock', t('closedTitle'), t('closedText', body.status || '?'), [{ label: t('startNew'), kind: 'primary', onClick: restart }]);
     }
   }
   function showBusy(sess) {
-    lockScreen('⛔', t('busyTitle'), t('busyText', (sess && sess.workers || []).join(', ') || '?'), [
+    lockScreen('block', t('busyTitle'), t('busyText', (sess && sess.workers || []).join(', ') || '?'), [
       { label: t('retry'), kind: 'primary', onClick: function () { startSession(false); } },
       { label: t('changeWorker'), kind: 'ghost', onClick: function () { showWorkerStep(); } }
     ]);
   }
   function askTakeOver(sess) {
     var s = (sess && sess.snapshot) || {};
-    lockScreen('⏸', t('staleTitle'), t('staleText', (sess && sess.workers || []).join(', ') || '?', s.good || 0), [
+    lockScreen('pause', t('staleTitle'), t('staleText', (sess && sess.workers || []).join(', ') || '?', s.good || 0), [
       { label: t('continueIt'), kind: 'primary', onClick: function () { startSession(true); } },
       { label: t('retry'), kind: 'ghost', onClick: function () { startSession(false); } }
     ]);
@@ -877,7 +890,7 @@
     sidebarButtons();
   }
 
-  /* ---------------- sidebar bottom: ⚙ 設定 (label printer) + もっと見る (same as DCP interactive) ---------------- */
+  /* ---------------- sidebar bottom: 設定 (label printer) + もっと見る (same as DCP interactive) ---------------- */
   var PSET_TEXT = {
     settings: { ja: '設定', en: 'Settings', pt: 'Configurações' },
     title: { ja: 'ラベルプリンター', en: 'Label printer', pt: 'Impressora de etiquetas' },
@@ -970,7 +983,7 @@
     var card = 'border:1px solid var(--border);border-radius:12px;padding:14px 16px;';
     ov.innerHTML =
       '<div style="background:var(--bg-surface);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow-pop);color:var(--text-main);width:min(560px,100%);max-height:92vh;overflow:auto;padding:22px;display:flex;flex-direction:column;gap:14px;">' +
-      '<div><div style="font-size:20px;font-weight:800;">🖨 ' + esc(pst('title')) + '</div>' +
+      '<div><div style="font-size:20px;font-weight:800;">' + esc(pst('title')) + '</div>' +
       '<div id="ozkSetSub" style="font-size:13px;color:var(--text-soft);margin-top:2px;"></div></div>' +
       '<div id="ozkSetCurrent" style="' + card + '"></div>' +
       '<div><div style="font-weight:700;margin-bottom:8px;">' + esc(pst('found')) + ' <span id="ozkSetCount" style="font-weight:500;color:var(--text-soft);"></span></div>' +
@@ -1011,7 +1024,7 @@
       cur.innerHTML = '<div style="font-size:13px;color:' + (ip ? '#15803D' : 'var(--text-soft)') + ';">' + (ip ? '✓ ' : '') + esc(pst('current')) + '</div>' +
         (ip ? '<div style="font-size:20px;font-weight:800;margin-top:2px;color:#15803D;">' + esc(info ? info.model : (set.printerModel || 'Brother')) + ' · ' + esc(ip) + '</div>' +
           (fromMaster ? '<div style="font-size:13px;color:var(--text-soft);">' + esc(pst('fromMaster')) + '</div>' : '') +
-          '<button type="button" id="ozkSetTestPrint" class="btn ghost block" style="margin-top:12px;min-height:46px;">🖨 ' + esc(pst('testPrint')) + '</button>' +
+          '<button type="button" id="ozkSetTestPrint" class="btn ghost block" style="margin-top:12px;min-height:46px;">' + esc(pst('testPrint')) + '</button>' +
           '<div id="ozkSetTestMsg" style="font-size:14px;margin-top:6px;">' + testMsg + '</div>'
           : '<div style="font-size:17px;font-weight:700;color:#B45309;margin-top:2px;">' + esc(pst('none')) + '</div>') +
         (set.method === 'smooth' ? '<div style="font-size:13px;color:#B45309;margin-top:4px;">' + esc(pst('smooth')) + '</div>' : '');
@@ -1028,7 +1041,7 @@
         text = ok ? pst('testOk') : (j.printerError ? pst('testPrinterErr') + ': ' + (j.error || '') : pst('testNoPrinter'));
       } catch (e) { text = e && e.status === 404 ? pst('testOld') : pst('testPcNo'); }
       testMsg = '<span style="color:' + (ok ? '#15803D' : '#DC2626') + ';font-weight:700;">' + (ok ? '✓' : '✕') + ' ' + esc(text) + '</span>';
-      btn.disabled = false; btn.innerHTML = '🖨 ' + esc(pst('testPrint'));
+      btn.disabled = false; btn.innerHTML = esc(pst('testPrint'));
       var m = $('ozkSetTestMsg'); if (m) m.innerHTML = testMsg;
     }
     function choose(p) {
@@ -1177,7 +1190,7 @@
       var b = document.createElement('button'); b.type = 'button'; b.id = 'ozkMoreInfoBtn'; b.className = 'btn ghost block';
       b.style.cssText = 'margin-top:-10px;'; b.onclick = openMoreInfo; side.appendChild(b);
     }
-    $('ozkSettingsBtn').textContent = '⚙ ' + pst('settings');
+    $('ozkSettingsBtn').textContent = pst('settings');
     $('ozkMoreInfoBtn').textContent = pst('moreBtn');
   }
 
@@ -1251,7 +1264,7 @@
      ['lDate', 'date'], ['lPhoto', 'photo'], ['lOpt', 'optional'], ['lComment', 'comment'], ['btnSubmit', 'submit'],
      ['btnReset', 'reset'], ['gTitle', 'gTitle'], ['gSub', 'gSub'], ['photoEmptyText', 'photoEmpty'], ['photoDelText', 'photoDelete'],
      ['sbTitle', 'sbTitle'], ['sbWorkerL', 'lblWorker']].forEach(function (p) { $(p[0]).textContent = t(p[1]); });
-    $('hWorker').innerHTML = S.workers.length ? '👤 ' + esc(S.workers.join(', ')) + (S.needsSai ? ' <span class="newbie">' + esc(t('newbie')) + '</span>' : '') : '—';
+    $('hWorker').innerHTML = S.workers.length ? esc(S.workers.join(', ')) + (S.needsSai ? ' <span class="newbie">' + esc(t('newbie')) + '</span>' : '') : '—';
     renderSidebar();
     if (phase === 'worker') renderWorkers();
     if (phase !== 'main') return;
@@ -1263,7 +1276,7 @@
       if ($('pBox').getAttribute('data-k') !== key) {
         $('pBox').setAttribute('data-k', key);
         var prow = function (k, v) { return '<div class="prod-info-row"><span class="prod-info-label">' + esc(t(k)) + '</span><span class="prod-info-value">' + esc(v || '—') + '</span></div>'; };
-        $('pBox').innerHTML = (S.imageURL ? '<img class="prod-info-thumb" src="' + esc(S.imageURL) + '" alt="">' : '<div class="prod-info-thumb none">📦</div>') +
+        $('pBox').innerHTML = (S.imageURL ? '<img class="prod-info-thumb" src="' + esc(S.imageURL) + '" alt="">' : '<div class="prod-info-thumb none"></div>') +
           '<div class="prod-info-text" id="pInfoText">' + prow('lblSeban', S.背番号) + prow('lblHinban', S.品番) + '</div>';
         $('pInfoText').onclick = function () { toggleSidebar(true); };
       }
@@ -1281,7 +1294,7 @@
       if (L && L.source !== 'none') { parts.push(t('cutterPieces', L.pieces)); parts.push(t('cutterNg', L.cutterNG)); }
       if (L && L.worker) parts.push(t('cutterWorker', L.worker));
       if (lotNumbers().length) parts.push(t('lots', lotNumbers().join(', ')));
-      if (S.needsSai) parts.push('⚠ ' + t('newbieNote'));
+      if (S.needsSai) parts.push(t('newbieNote'));
       $('cutterLine').textContent = parts.join('   ·   ');
       var showManual = !S.finalPress && (!L || L.source === 'none' || S.manualReceived != null);
       $('manualRow').classList.toggle('show', showManual);
@@ -1291,6 +1304,7 @@
       var live = view.live;
       if (S.runId && live && live.runId && live.runId !== S.runId) msg = t('runChanged', live.背番号 || '?');
       else if (!S.runId && live && S.背番号 && live.背番号 && live.背番号 !== S.背番号) msg = t('runChanged', live.背番号);
+      else if (S.runId && !live && S.lastLive && cutterReset()) { msg = t('runReset'); kind = 'warn'; }
       else if (S.runId && !live && S.lastLive) { msg = t('runEnded'); kind = 'ok'; }
       bn.textContent = msg;
       bn.className = 'banner ' + kind + (msg ? ' show' : '');
@@ -1463,7 +1477,7 @@
   async function sendPrint(query) {
     printState('printing');
     if (!printer.loaded) await loadPrinters();
-    var ps = pset(), pip = chosenPrinterIP();   // ⚙ 設定: tablet's printer / Smooth Print only
+    var ps = pset(), pip = chosenPrinterIP();   // 設定: tablet's printer / Smooth Print only
     var host = ps.method !== 'smooth' && IP_RE.test(pip) ? await pickHost() : '';
     if (ps.method !== 'smooth' && IP_RE.test(pip) && IP_RE.test(host)) {
       try {
@@ -1505,7 +1519,7 @@
     return new Promise(function (resolve) {
       var cap = S.収容数, left = unboxed();
       var html = '<div class="muted-note" style="margin-bottom:12px">' + esc(t('boxInfo', left, cap || '—')) + '</div>' +
-        (S.needsSai ? '<div class="warnline">⚠ ' + esc(t('newbieNote')) + '</div>' : '') +
+        (S.needsSai ? '<div class="warnline">' + esc(t('newbieNote')) + '</div>' : '') +
         (!cap ? '<div class="warnline">' + esc(t('noCapacity')) + '</div>' : '') +
         '<div class="choice">' +
         (cap ? '<button type="button" class="btn primary block" data-v="full"><span>' + esc(t('full')) + '</span><small>' + esc(t('fullSub', cap)) + '</small></button>' : '') +
@@ -1825,7 +1839,7 @@
       var meta = [b.背番号 + (b.品番 ? ' / ' + b.品番 : ''), t('boxQty', b.qtyIn)];
       if (b.lots && b.lots.length) meta.push(t('boxLots', b.lots.join(', ')));
       $('boxInfo').innerHTML = '<div class="bx-id">' + esc(b.boxId || t('layNone')) + '</div><div class="bx-meta">' + meta.map(esc).join('<br>') +
-        (b.legacy ? '<br>⚠ ' + esc(t('boxLegacy')) : '') + '</div>' +
+        (b.legacy ? '<br>' + esc(t('boxLegacy')) : '') + '</div>' +
         (b.hist && b.hist.length ? '<div class="bx-hist">' + b.hist.map(function (h) { return '<div>' + esc(h) + '</div>'; }).join('') + '</div>' : '');
     } else {
       $('boxInfo').innerHTML = '<div class="bx-empty">' + esc(t('noBox')) + '</div>';
@@ -1838,7 +1852,7 @@
     var parts = [];
     if (MODE === 'sai' && b) parts.push(n.full ? t('spareOk') : t('spareNeed', n.need));
     if (b && b.firstBy) parts.push(t('pendBy', b.firstBy));
-    if (S.needsSai && MODE === 'solo') parts.push('⚠ ' + t('newbieNote'));
+    if (S.needsSai && MODE === 'solo') parts.push(t('newbieNote'));
     $('cutterLine').textContent = parts.join('   ·   ');
     if (MODE === 'sai') {
       $('sTitle').textContent = t('spareTitle');
@@ -1988,7 +2002,7 @@
       [t('sumBoxes'), t('labelsSub', S.boxes.length, boxedQty()) + (S.keptStock ? ' · 在庫 ' + S.keptStock : '')],
       [t('sumPhoto'), S.photo ? t('photoYes') : t('photoNo')]];
     var html = '<table class="sumtable">' + rows.map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>' +
-      (S.needsSai ? '<div>⚠ ' + esc(t('newbieNote')) + '</div>' : '');
+      (S.needsSai ? '<div>' + esc(t('newbieNote')) + '</div>' : '');
     var ok = await modal(t('confirmSubmit'), html, [{ label: t('submit'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
     if (!ok) return;
 
@@ -2011,7 +2025,7 @@
     }
   }
   async function reset() {
-    var ok = await modal(t('resetTitle'), esc(t('resetText')) + (S.boxes.length ? '<br><br>⚠ ' + esc(t('resetBoxes', S.boxes.length)) : ''), [{ label: t('reset'), kind: 'danger', value: true }, { label: t('cancel'), value: false }]);
+    var ok = await modal(t('resetTitle'), esc(t('resetText')) + (S.boxes.length ? '<br><br>' + esc(t('resetBoxes', S.boxes.length)) : ''), [{ label: t('reset'), kind: 'danger', value: true }, { label: t('cancel'), value: false }]);
     if (!ok) return;
     try { if (S.sessionId) await api('POST', '/api/oze-kensa/session', { action: 'end', factory: FACTORY, machines: UNIT, sessionId: S.sessionId, reason: 'reset' }); } catch (e) { }
     clearRun(true); S.sessionId = ''; save();
@@ -2082,10 +2096,10 @@
     setupTabs();
     wire();
     if (!FACTORY || !UNIT) {
-      return lockScreen('⚠️', t('blockedTitle'), t('blockedNoMachine'), []);
+      return lockScreen('alert', t('blockedTitle'), t('blockedNoMachine'), []);
     }
     if (FACTORY.toUpperCase() === 'SCNA') {
-      return lockScreen('⚠️', t('blockedTitle'), t('blockedScna'), []);
+      return lockScreen('alert', t('blockedTitle'), t('blockedScna'), []);
     }
     document.title = t(titleKey()) + ' ' + UNIT;
     document.body.classList.toggle('mode-box', BOXMODE);
