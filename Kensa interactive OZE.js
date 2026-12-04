@@ -422,19 +422,29 @@
   }
 
   /* ---------------- number keypad (tap field -> keypad, like DCP) ---------------- */
-  var kpDone = null, kpVal = '';
-  function kpShow() { $('kpDisp').textContent = kpVal; }
-  function kpClose() { $('kp').classList.remove('show'); kpDone = null; document.removeEventListener('keydown', kpKey, true); }
+  // kpOpts.text: lot-number mode (keeps the string, "-" key in place of C); kpOpts.suggest: the shown value is replaced by the first key
+  var kpDone = null, kpVal = '', kpOpts = {}, kpCancel = null;
+  function kpShow() { $('kpDisp').textContent = kpVal; $('kpDisp').style.color = kpOpts.suggest ? 'var(--text-soft)' : ''; }
+  function kpClose() {
+    var c = kpCancel; kpCancel = null;
+    $('kp').classList.remove('show'); kpDone = null; document.removeEventListener('keydown', kpKey, true);
+    if (c) c();
+  }
   function kpPress(k) {
+    var sug = kpOpts.suggest; kpOpts.suggest = false;
     if (k === 'C') kpVal = '';
-    else if (k === 'B') kpVal = kpVal.slice(0, -1);
-    else if (/^[0-9]$/.test(k) && kpVal.length < 6) kpVal = (kpVal === '0' ? '' : kpVal) + k;
+    else if (k === 'B') kpVal = sug ? '' : kpVal.slice(0, -1);
+    else if (kpOpts.text && (/^[0-9]$/.test(k) || k === '-')) kpVal = sug ? k : kpVal.length < 24 ? kpVal + k : kpVal;
+    else if (/^[0-9]$/.test(k)) kpVal = sug ? k : kpVal.length < 6 ? (kpVal === '0' ? '' : kpVal) + k : kpVal;
     kpShow();
   }
-  function kpOk() { var cb = kpDone; kpClose(); if (cb) cb(kpVal === '' ? null : num(kpVal)); }
+  function kpOk() {
+    var cb = kpDone, v = kpVal, text = kpOpts.text; kpCancel = null; kpClose();
+    if (cb) cb(text ? (v.trim() || null) : v === '' ? null : num(v));
+  }
   function kpKey(e) {
     if (!$('kp').classList.contains('show')) return;
-    if (/^[0-9]$/.test(e.key)) kpPress(e.key);
+    if (/^[0-9]$/.test(e.key) || (kpOpts.text && e.key === '-')) kpPress(e.key);
     else if (e.key === 'Backspace') kpPress('B');
     else if (e.key === 'Delete' || e.key === 'c' || e.key === 'C') kpPress('C');
     else if (e.key === 'Enter') kpOk();
@@ -443,10 +453,15 @@
     e.preventDefault(); e.stopPropagation();
   }
   // done(value | null); null = cleared (back to the cutter's count)
-  function openKeypad(title, current, done) {
+  // opts: { text, suggest, onCancel, noLive }
+  function openKeypad(title, current, done, opts) {
+    kpOpts = Object.assign({}, opts || {}); kpCancel = kpOpts.onCancel || null;
     kpDone = done; kpVal = current != null ? String(current) : '';
+    if (kpVal === '') kpOpts.suggest = false;
+    var ck = $('kpGrid').querySelector('.kp-c');
+    ck.setAttribute('data-k', kpOpts.text ? '-' : 'C'); ck.textContent = kpOpts.text ? '-' : 'C'; ck.style.color = kpOpts.text ? 'var(--text-main)' : '';
     $('kpTitle').textContent = title; $('kpOk').textContent = t('kpOk'); $('kpLive').textContent = t('kpLive');
-    $('kpLive').style.display = current != null ? '' : 'none';
+    $('kpLive').style.display = current != null && !kpOpts.noLive ? '' : 'none';
     kpShow(); $('kp').classList.add('show');
     document.addEventListener('keydown', kpKey, true);
   }
@@ -1807,13 +1822,20 @@
     var target = MODE === 'sai' ? b.qtyIn : (b.qtyFull || S.収容数 || b.qtyIn);
     return { qtyIn: b.qtyIn, ng: ng, spare: sp, out: out, cap: target, full: out >= target, need: Math.max(0, target - out) };
   }
+  // keypad -> Promise(value | null). opts.text = lot number (string, "-" allowed)
+  function keypadAsk(title, current, opts) {
+    return new Promise(function (res) {
+      openKeypad(title, current != null && current !== '' ? current : null, res,
+        Object.assign({ suggest: true, noLive: true, onCancel: function () { res(null); } }, opts || {}));
+    });
+  }
+  function askLot(title) { return keypadAsk(title, null, { text: true }); }
+  // count on the keypad, then (withLot) the lot number on the keypad
   async function askQty(title, def, withLot) {
-    var html = (withLot ? '<div class="field"><label>' + esc(t('spareLotNo')) + '</label><input id="aqLot" type="text" autocomplete="off"></div>' : '') +
-      '<div class="field"><label>' + esc(t('spareQtyIn')) + '</label><div class="qtyrow"><input id="aqQty" type="number" inputmode="numeric" min="1" value="' + esc(def || '') + '"></div></div>';
-    var go = await modal(title, html, [{ label: t('spareAdd'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
-    if (!go) return null;
-    var q = num(($('aqQty') || {}).value), lot = withLot ? String(($('aqLot') || {}).value || '').trim() : '';
-    if (!q || (withLot && !lot)) return null;
+    var q = num(await keypadAsk(title + ' · ' + t('spareQtyIn'), def));
+    if (!(q > 0)) return null;
+    var lot = '';
+    if (withLot) { lot = String(await askLot(t('spareLotPick') + ' · ' + t('spareLotPickSub', q)) || '').trim(); if (!lot) return null; }
     return { qty: q, lotNumber: lot };
   }
   async function addSpareLot(def) {
@@ -1854,7 +1876,6 @@
     save(); render(); scheduleHeartbeat();
   }
   /* inline: 予備を追加 (QR of a new or old label, or a lot number); used up by the next printed label */
-  function keypadAsk(title) { return new Promise(function (res) { openKeypad(title, null, res); }); }
   // DCP-style manual spare: count on the keypad, then pick one of this run's lots or type another
   async function manualInlineSpare() {
     var qty = num(await keypadAsk(t('spareQtyTitle')));
@@ -1865,11 +1886,7 @@
         .concat([{ label: t('spareOtherLot'), kind: 'ghost', value: 'other' }, { label: t('cancel'), kind: 'ghost', value: '' }]));
     var lot = '';
     if (pick && pick.indexOf('lot:') === 0) lot = lots[num(pick.slice(4))];
-    else if (pick === 'other') {
-      var go = await modal(t('spareLotPick'), '<div class="field"><label>' + esc(t('spareLotNo')) + '</label><input id="aqLot" type="text" autocomplete="off"></div>',
-        [{ label: t('spareAdd'), kind: 'primary', value: true }, { label: t('cancel'), kind: 'ghost', value: false }]);
-      if (go) lot = String(($('aqLot') || {}).value || '').trim();
-    }
+    else if (pick === 'other') lot = String(await askLot(t('spareLotPick') + ' · ' + t('spareLotPickSub', qty)) || '').trim();
     if (!lot) return null;
     return { lotNumber: String(lot).slice(0, 60), sourceBoxId: null, qty: qty };
   }
