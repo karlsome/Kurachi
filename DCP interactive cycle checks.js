@@ -11,7 +11,7 @@
    - Live count (OZE add-on, window.DCPNC.runCycles): a running machine that reaches 3 cycles in this run
      without its 初物 photo gets a pop-up (with a "take it now" button) and is paused through the listener's
      pause-only command  /request?checkPause=1&reason=first_check  (no leader call, no TV alert).
-     The pause is released when that machine's 初物 photo is taken (or the run is reset).
+     The pause is released only when that machine's 初物 photo is taken (never by a reload or reset).
    - Submit: blocked until every running machine (not blocked by its checklist) has 初物 and 終物.
      The images sent carry cycleMachine / cycleKind / cycleNo / timeStamp; the server builds
        Cycle_Checks: { first: [{ machine, image, timeStamp, cycleNo }], last: [ ... ] }
@@ -197,14 +197,14 @@
     return f(url, { cache: 'no-store', signal: AbortSignal.timeout(4000) })
       .then(function (r) { return r.ok; }).catch(function () { return false; });
   }
-  var busy = {};
+  var busy = {}, pausedThisLoad = {};
   function setPause(m, on) {
     if (busy[m]) return;
     busy[m] = true;
     sendPause(m, on).then(function (ok) {
       busy[m] = false;
       if (!ok) { console.warn('[DCP cycle checks] pause ' + (on ? 'on' : 'off') + ' failed for', m, '(retry on next poll)'); return; }
-      if (on) paused[m] = true; else delete paused[m];
+      if (on) { paused[m] = true; pausedThisLoad[m] = true; } else delete paused[m];
       savePaused();
       console.log('[DCP cycle checks]', m, on ? 'paused until its 初物チェック' : 'pause released');
     });
@@ -259,16 +259,18 @@
   }
   function tick() {
     if (!enabled()) return;
-    var list = due(), act = activeMachines(), nc = NC();
-    // pause each due machine (once; again if the listener restarted and lost it)
+    var list = due(), nc = NC();
+    // pause each due machine: once per page load (a reload re-sends it), and again if the listener restarted and lost it
     list.forEach(function (m) {
       if (!canPause(m)) return;
       var st = nc.cycleStatus[m];
-      if (!paused[m] || (st && st.reachable && !st.checkPaused)) setPause(m, true);
+      if (!paused[m] || !pausedThisLoad[m] || (st && st.reachable && !st.checkPaused)) setPause(m, true);
     });
-    // release: photo taken, run reset / submitted, machine taken off by its checklist
+    // release ONLY when that machine's 初物 photo exists. Never because the page is still loading, a reload,
+    // a reset or the checklist: a reload must not resume a machine that is waiting (e.g. for the leader).
+    // A failed release stays in 'paused' and is retried on the next poll.
     Object.keys(paused).forEach(function (m) {
-      if (list.indexOf(m) < 0 || act.indexOf(m) < 0 || !counting()) setPause(m, false);
+      if (done('first', m)) setPause(m, false);
     });
     // pop-up: shown when a machine becomes due; after "close" again 2 minutes later while still due
     var key = list.join(',');
