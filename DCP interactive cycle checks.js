@@ -1,0 +1,329 @@
+/* ============================================================================
+   DCP interactive: 初物 / 終物 checks per machine (OZE 小瀬, or tablets whose machines are all
+   setsubiDB machineType "CNC"). Loaded after "DCP interactive OZE.js"; never on ?filter=SCNA.
+
+   - Grouped tablet (e.g. OZNC24,OZNC26): the two 初物 / 終物 buttons are replaced by one button per
+     machine (row 1: 初物 per machine, row 2: 終物 per machine), red until that machine's photo exists.
+     Single machine: the normal buttons stay; the photo is recorded for that machine.
+   - The photo itself is still taken by the backend's own flow (hatsumonoButton / atomonoButton);
+     cycleCheckDB.put is wrapped so the photo is ALSO stored as '<imgId>@<machine>' (same IndexedDB,
+     so the backend's reset / submit clear() removes it too).
+   - Live count (OZE add-on, window.DCPNC.runCycles): a running machine that reaches 3 cycles in this run
+     without its 初物 photo gets a pop-up (with a "take it now" button) and is paused through the listener's
+     pause-only command  /request?checkPause=1&reason=first_check  (no leader call, no TV alert).
+     The pause is released when that machine's 初物 photo is taken (or the run is reset).
+   - Submit: blocked until every running machine (not blocked by its checklist) has 初物 and 終物.
+     The images sent carry cycleMachine / cycleKind / cycleNo / timeStamp; the server builds
+       Cycle_Checks: { first: [{ machine, image, timeStamp, cycleNo }], last: [ ... ] }
+     and keeps 初物チェック画像 / 終物チェック画像 (first machine's photo) for old reports.
+   ============================================================================ */
+(function () {
+  'use strict';
+  var Q = new URLSearchParams(location.search);
+  var FACTORY = Q.get('filter') || '';
+  if (FACTORY === 'SCNA') return;
+
+  function pageMachines() {
+    try { if (typeof groupedMachines !== 'undefined' && groupedMachines.length) return groupedMachines.slice(); } catch (e) { }
+    return String(Q.get('machine') || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+  }
+  var MACHINES = pageMachines();
+  if (!MACHINES.length) return;
+  var MACHINE_KEY = MACHINES.join(',');
+  function isCncTablet() {
+    try { return localStorage.getItem('DCP_machineType_' + (typeof selectedMachine !== 'undefined' ? selectedMachine : MACHINE_KEY)) === 'CNC'; } catch (e) { return false; }
+  }
+  function enabled() { return FACTORY === '小瀬' || isCncTablet(); }
+
+  var FIRST_AT = 3;                          // cycles in this run before the 初物 check is required
+  var KINDS = { first: { imgId: 'hatsumonoPic', btn: 'hatsumonoButton', label: '初物チェック' },
+                last: { imgId: 'atomonoPic', btn: 'atomonoButton', label: '終物チェック' } };
+  var GROUPED = MACHINES.length > 1;
+
+  /* ---------- helpers ---------- */
+  function $(id) { return document.getElementById(id); }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]; }); }
+  function lang() { try { return typeof getCurrentLanguage === 'function' ? getCurrentLanguage() : 'ja'; } catch (e) { return 'ja'; } }
+  function tr(ja, en, pt) { var l = lang(); return l === 'ja' ? ja : (l === 'pt' && pt) ? pt : en; }
+  function prefix() { try { return (typeof uniquePrefix !== 'undefined' && uniquePrefix) ? uniquePrefix : 'dcp-'; } catch (e) { return 'dcp-'; } }
+  function lsGet(k, d) { try { var v = localStorage.getItem(prefix() + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }
+  function lsSet(k, v) { try { localStorage.setItem(prefix() + k, JSON.stringify(v)); } catch (e) { } }
+  function NC() { return window.DCPNC || null; }
+  function runCycles(m) { var nc = NC(); return nc && typeof nc.runCycles === 'function' ? nc.runCycles(m) : null; }
+  function counting() { var nc = NC(); return !!(nc && typeof nc.counting === 'function' && nc.counting()); }
+  function blocked() {
+    try { return GROUPED && typeof window.getChecklistBlockedMachines === 'function' ? window.getChecklistBlockedMachines() || [] : []; }
+    catch (e) { return []; }
+  }
+  function activeMachines() { var b = blocked(); return MACHINES.filter(function (m) { return b.indexOf(m) < 0; }); }
+  function db() { try { return typeof cycleCheckDB !== 'undefined' ? cycleCheckDB : null; } catch (e) { return null; } }
+
+  /* ---------- per-machine photos (IndexedDB records '<imgId>@<machine>') ---------- */
+  var have = { first: {}, last: {} };      // kind -> machine -> { timeStamp, cycleNo }
+  function refreshHave() {
+    var d = db(); if (!d) return Promise.resolve();
+    return d.getAll().then(function (recs) {
+      var h = { first: {}, last: {} };
+      (recs || []).forEach(function (r) {
+        if (!r || typeof r.id !== 'string' || r.id.indexOf('@') < 0) return;
+        var parts = r.id.split('@'), kind = parts[0] === KINDS.first.imgId ? 'first' : parts[0] === KINDS.last.imgId ? 'last' : '';
+        if (kind && r.blob) h[kind][parts[1]] = { timeStamp: r.timestamp, cycleNo: r.cycleNo == null ? null : r.cycleNo };
+      });
+      // a single-machine tablet whose photo was taken before this add-on existed: the backend's photo counts for it
+      if (!GROUPED) (recs || []).forEach(function (r) {
+        ['first', 'last'].forEach(function (k) { if (r && r.id === KINDS[k].imgId && r.blob && !h[k][MACHINES[0]]) h[k][MACHINES[0]] = { timeStamp: r.timestamp, cycleNo: null, legacy: true }; });
+      });
+      have = h;
+    }).catch(function () { });
+  }
+  function done(kind, m) { return !!have[kind][m]; }
+
+  // which machine the next backend capture belongs to
+  var pending = null;   // { kind, machine }
+  function wrapDbPut() {
+    var d = db(); if (!d || d.__ccWrapped) return;
+    var orig = d.put.bind(d);
+    d.put = function (rec) {
+      var p = orig(rec);
+      try {
+        var kind = rec && rec.id === KINDS.first.imgId ? 'first' : rec && rec.id === KINDS.last.imgId ? 'last' : '';
+        if (kind && rec.blob) {
+          var m = pending && pending.kind === kind ? pending.machine : (!GROUPED ? MACHINES[0] : null);
+          pending = null;
+          if (m) {
+            var cyc = runCycles(m);
+            p = p.then(function () {
+              return orig({ id: rec.id + '@' + m, blob: rec.blob, timestamp: rec.timestamp || new Date().toISOString(), machine: m, cycleNo: cyc });
+            }).then(function () {
+              console.log('[DCP cycle checks]', KINDS[kind].label, m, 'saved (cycle', cyc, ')');
+              return refreshHave().then(function () { renderButtons(); tick(); });
+            });
+          }
+        }
+      } catch (e) { console.warn('[DCP cycle checks] put hook', e); }
+      return p;
+    };
+    d.__ccWrapped = true;
+  }
+  function capture(kind, m) {
+    var b = $(KINDS[kind].btn);
+    if (!b) return;
+    pending = { kind: kind, machine: m };
+    b.click();     // the backend's own photo flow (option modal / camera)
+  }
+
+  /* ---------- buttons: one per machine on a grouped tablet ---------- */
+  var CHECK_SVG = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M9 12l2 2 4-4" /></svg>';
+  function injectStyles() {
+    if ($('ccStyles')) return;
+    var st = document.createElement('style'); st.id = 'ccStyles';
+    st.textContent =
+      'body.cc-grouped #hatsumonoButton, body.cc-grouped #atomonoButton { display: none !important; }' +
+      '#ccGrid { display: none; grid-template-columns: repeat(var(--cc-cols, 2), 1fr); gap: 12px; margin-top: 0; }' +
+      'body.cc-grouped #ccGrid { display: grid; }' +
+      '#ccGrid .prod-check-btn small.cc-cyc { color: var(--text-soft); }' +
+      '#ccPrompt { position: fixed; inset: 0; z-index: 2147483000; background: rgba(16,24,40,.55); display: flex; align-items: center; justify-content: center; padding: 16px; }' +
+      '#ccPrompt .cc-box { background: #fff; border-radius: 18px; max-width: 520px; width: 100%; padding: 24px; box-shadow: 0 20px 50px rgba(0,0,0,.3); text-align: center; border-top: 6px solid #E5484D; }' +
+      '#ccPrompt .cc-ico { width: 64px; height: 64px; margin: 0 auto 10px; border-radius: 50%; background: #FDECEC; color: #E5484D; display: flex; align-items: center; justify-content: center; }' +
+      '#ccPrompt .cc-ico svg { width: 34px; height: 34px; stroke: currentColor; stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; }' +
+      '#ccPrompt h3 { margin: 0 0 8px; font-size: 1.35rem; font-weight: 800; color: #111827; }' +
+      '#ccPrompt p { margin: 0 0 16px; color: #4B5563; font-weight: 600; line-height: 1.5; }' +
+      '#ccPrompt .cc-btns { display: grid; gap: 10px; }' +
+      '#ccPrompt button { min-height: 56px; border-radius: 12px; font: inherit; font-size: 1.05rem; font-weight: 800; cursor: pointer; border: 1.5px solid #D0D5DD; background: #fff; color: #344054; }' +
+      '#ccPrompt button.cc-go { background: #E5484D; border-color: #E5484D; color: #fff; }';
+    document.head.appendChild(st);
+  }
+  function ensureGrid() {
+    var grid = $('ccGrid');
+    if (grid) return grid;
+    var orig = document.querySelector('.prod-check-grid');
+    if (!orig) return null;
+    grid = document.createElement('div'); grid.id = 'ccGrid'; grid.className = 'prod-check-grid';
+    grid.style.setProperty('--cc-cols', String(Math.min(MACHINES.length, 3)));
+    orig.parentNode.insertBefore(grid, orig.nextSibling);
+    grid.addEventListener('click', function (ev) {
+      var b = ev.target.closest('[data-cc-kind]'); if (!b) return;
+      capture(b.getAttribute('data-cc-kind'), b.getAttribute('data-cc-m'));
+    });
+    return grid;
+  }
+  function renderButtons() {
+    if (!enabled() || !GROUPED) { document.body.classList.remove('cc-grouped'); return; }
+    var grid = ensureGrid(); if (!grid) return;
+    document.body.classList.add('cc-grouped');
+    var b = blocked(), html = '';
+    ['first', 'last'].forEach(function (kind) {
+      MACHINES.forEach(function (m) {
+        var off = b.indexOf(m) >= 0, d = done(kind, m), info = have[kind][m];
+        var title = kind === 'first' ? tr('初物チェック', 'First Cycle Check', 'Verificação do 1º ciclo') : tr('終物チェック', 'Last Cycle Check', 'Verificação do último ciclo');
+        var sub = off ? tr('チェックリストで停止中', 'stopped by checklist', 'parada pelo checklist')
+          : d ? (info && info.cycleNo != null ? tr('撮影済み · {0} サイクル目', 'done · cycle {0}', 'feito · ciclo {0}').replace('{0}', info.cycleNo) : tr('撮影済み', 'done', 'feito'))
+          : tr('未撮影', 'not taken', 'não feito');
+        html += '<button type="button" class="prod-check-btn' + (d || off ? ' done' : '') + '" data-cc-kind="' + kind + '" data-cc-m="' + esc(m) + '"' +
+          (off ? ' disabled style="opacity:.45"' : '') + '>' +
+          '<span class="check-ico">' + CHECK_SVG + '</span>' +
+          '<span class="check-txt">' + esc(title) + ' ' + esc(m) + '<small class="cc-cyc">' + esc(sub) + '</small></span></button>';
+      });
+    });
+    grid.innerHTML = html;
+  }
+
+  /* ---------- 3 cycles without 初物: pop-up + pause-only command ---------- */
+  var paused = lsGet('ccPaused', {});          // machine -> true while WE hold a first_check pause
+  function savePaused() { lsSet('ccPaused', paused); }
+  function listenerBase(m) {
+    var nc = NC(), st = nc && nc.cycleStatus && nc.cycleStatus[m];
+    return st && st.ip && st.port ? 'http://' + st.ip + ':' + st.port : null;
+  }
+  function canPause(m) { var nc = NC(), st = nc && nc.cycleStatus && nc.cycleStatus[m]; return !!(st && st.checkPause); }
+  function sendPause(m, on) {
+    var base = listenerBase(m);
+    if (!base) return Promise.resolve(false);
+    var url = base + '/request?checkPause=' + (on ? 1 : 0) + '&reason=first_check&machine=' + encodeURIComponent(m) +
+      '&factory=' + encodeURIComponent(FACTORY);
+    var f = window.__dcpNativeFetch || fetch;
+    return f(url, { cache: 'no-store', signal: AbortSignal.timeout(4000) })
+      .then(function (r) { return r.ok; }).catch(function () { return false; });
+  }
+  var busy = {};
+  function setPause(m, on) {
+    if (busy[m]) return;
+    busy[m] = true;
+    sendPause(m, on).then(function (ok) {
+      busy[m] = false;
+      if (!ok) { console.warn('[DCP cycle checks] pause ' + (on ? 'on' : 'off') + ' failed for', m, '(retry on next poll)'); return; }
+      if (on) paused[m] = true; else delete paused[m];
+      savePaused();
+      console.log('[DCP cycle checks]', m, on ? 'paused until its 初物チェック' : 'pause released');
+    });
+  }
+
+  var promptShownFor = '', promptClosedAt = 0;
+  function due() {
+    if (!enabled() || !counting()) return [];
+    return activeMachines().filter(function (m) { var c = runCycles(m); return c != null && c >= FIRST_AT && !done('first', m); });
+  }
+  function tick() {
+    if (!enabled()) return;
+    var list = due(), act = activeMachines(), nc = NC();
+    // pause each due machine (once; again if the listener restarted and lost it)
+    list.forEach(function (m) {
+      if (!canPause(m)) return;
+      var st = nc.cycleStatus[m];
+      if (!paused[m] || (st && st.reachable && !st.checkPaused)) setPause(m, true);
+    });
+    // release: photo taken, run reset / submitted, machine taken off by its checklist
+    Object.keys(paused).forEach(function (m) {
+      if (list.indexOf(m) < 0 || act.indexOf(m) < 0 || !counting()) setPause(m, false);
+    });
+    // pop-up: shown when a machine becomes due; after "close" again 2 minutes later while still due
+    var key = list.join(',');
+    if (!list.length) { closePrompt(); promptShownFor = ''; return; }
+    if ($('ccPrompt') && key === promptShownFor) return;
+    if (!$('ccPrompt') && key === promptShownFor && Date.now() - promptClosedAt < 120000) return;
+    showPrompt(list);
+  }
+  function closePrompt() { var el = $('ccPrompt'); if (el) el.remove(); }
+  function showPrompt(list) {
+    closePrompt();
+    var cyc = $('dcpNcCycleDone'); if (cyc) cyc.remove();
+    promptShownFor = list.join(',');
+    var anyPaused = list.some(canPause);
+    var el = document.createElement('div'); el.id = 'ccPrompt';
+    el.innerHTML = '<div class="cc-box">' +
+      '<div class="cc-ico"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></div>' +
+      '<h3>' + esc(tr('初物チェックをしてください', 'Please do the first cycle check now', 'Faça agora a verificação do 1º ciclo')) + '</h3>' +
+      '<p>' + esc(tr('{0} は {1} サイクルに達しました。初物チェックの写真を撮ってください。',
+        '{0} reached {1} cycles. Take the first cycle check photo.',
+        '{0} chegou a {1} ciclos. Tire a foto da verificação do 1º ciclo.').replace('{0}', list.join(', ')).replace('{1}', FIRST_AT)) +
+      (anyPaused ? '<br>' + esc(tr('写真を撮るまで機械は一時停止します。', 'The machine stays paused until the photo is taken.', 'A máquina fica pausada até a foto ser tirada.')) : '') + '</p>' +
+      '<div class="cc-btns">' + list.map(function (m) {
+        return '<button type="button" class="cc-go" data-cc-now="' + esc(m) + '">' + esc(tr('今すぐ初物チェック', 'First cycle check now', 'Verificar 1º ciclo agora')) + (GROUPED ? ' ' + esc(m) : '') + '</button>';
+      }).join('') +
+      '<button type="button" data-cc-close="1">' + esc(tr('閉じる', 'Close', 'Fechar')) + '</button></div></div>';
+    el.addEventListener('click', function (ev) {
+      var now = ev.target.closest('[data-cc-now]');
+      if (now) { closePrompt(); promptClosedAt = Date.now(); capture('first', now.getAttribute('data-cc-now')); return; }
+      if (ev.target.closest('[data-cc-close]')) { closePrompt(); promptClosedAt = Date.now(); }
+    });
+    document.body.appendChild(el);
+    try { var snd = $('alert-sound'); if (snd) { snd.muted = false; snd.volume = 1; snd.currentTime = 0; snd.play().catch(function () { }); setTimeout(function () { try { snd.pause(); } catch (e) { } }, 1500); } } catch (e) { }
+  }
+
+  /* ---------- submit: every running machine needs 初物 and 終物 ---------- */
+  function missing() {
+    var out = [];
+    activeMachines().forEach(function (m) {
+      if (!done('first', m)) out.push(tr('初物チェック', 'First cycle check', 'Verificação do 1º ciclo') + ' ' + m);
+      if (!done('last', m)) out.push(tr('終物チェック', 'Last cycle check', 'Verificação do último ciclo') + ' ' + m);
+    });
+    return out;
+  }
+  document.addEventListener('click', function (ev) {
+    if (!enabled() || !ev.target.closest || !ev.target.closest('#submit')) return;
+    var miss = missing();
+    if (!miss.length) return;
+    ev.preventDefault(); ev.stopImmediatePropagation();
+    var msg = tr('写真がありません: ', 'Photos missing: ', 'Fotos faltando: ') + miss.join(' / ');
+    if (typeof showAlert === 'function') showAlert(msg); else alert(msg);
+  }, true);
+
+  // the images of the submit: one per machine and kind, with machine / cycle number / time
+  function blobToB64(blob) {
+    return new Promise(function (res, rej) { var r = new FileReader(); r.onloadend = function () { res(String(r.result).split(',')[1]); }; r.onerror = rej; r.readAsDataURL(blob); });
+  }
+  async function patchImages(bodyStr) {
+    var d = db(); if (!d) return bodyStr;
+    var recs = await d.getAll();
+    var per = (recs || []).filter(function (r) { return r && typeof r.id === 'string' && r.id.indexOf('@') > 0 && r.blob; });
+    var body = JSON.parse(bodyStr);
+    var imgs = Array.isArray(body.images) ? body.images : [];
+    var base = imgs.find(function (x) { return x && (x.label === KINDS.first.label || x.label === KINDS.last.label); }) || {};
+    var act = activeMachines(), out = [], i = 0;
+    for (var k = 0; k < 2; k++) {
+      var kind = k ? 'last' : 'first';
+      for (var j = 0; j < MACHINES.length; j++) {
+        var m = MACHINES[j];
+        if (act.indexOf(m) < 0) continue;
+        var r = per.find(function (x) { return x.id === KINDS[kind].imgId + '@' + m; });
+        if (!r) continue;
+        out.push({
+          base64: await blobToB64(r.blob), label: KINDS[kind].label, id: KINDS[kind].imgId + '-' + m + '-' + Date.now() + '-' + (i++),
+          imgId: KINDS[kind].imgId, factory: base.factory || body.工場 || FACTORY, machine: base.machine || body.設備 || MACHINE_KEY,
+          worker: base.worker || body.Worker_Name || '', date: base.date || body.Date || '', sebanggo: base.sebanggo || body.背番号 || '',
+          timestamp: Date.now() + i,
+          cycleMachine: m, cycleKind: kind, cycleNo: r.cycleNo == null ? null : r.cycleNo, timeStamp: r.timestamp || null
+        });
+      }
+    }
+    if (!out.length) return bodyStr;   // nothing per machine (old photos only): leave the backend's images
+    body.images = imgs.filter(function (x) { return !(x && (x.label === KINDS.first.label || x.label === KINDS.last.label)); }).concat(out);
+    return JSON.stringify(body);
+  }
+  var prevFetch = window.fetch;
+  window.fetch = async function (input, init) {
+    try {
+      var url = (typeof input === 'string') ? input : (input && input.url) || '';
+      if (enabled() && /\/submitToDCP(\?|$)/.test(url) && init && String(init.method || '').toUpperCase() === 'POST' && typeof init.body === 'string') {
+        init = Object.assign({}, init, { body: await patchImages(init.body) });
+      }
+    } catch (e) { console.error('[DCP cycle checks] submit patch failed (sending original):', e); }
+    return prevFetch.apply(this, arguments.length > 1 ? [input, init] : [input]);
+  };
+
+  /* ---------- start ---------- */
+  function start() {
+    if (!enabled()) { setTimeout(start, 3000); return; }   // the setsubiDB machine type may arrive a moment later
+    injectStyles(); wrapDbPut();
+    // a capture started from the normal buttons on a single-machine tablet belongs to that machine
+    ['first', 'last'].forEach(function (kind) {
+      var b = $(KINDS[kind].btn);
+      if (b) b.addEventListener('click', function () { if (!pending || pending.kind !== kind) pending = GROUPED ? null : { kind: kind, machine: MACHINES[0] }; }, true);
+    });
+    refreshHave().then(function () { renderButtons(); tick(); });
+    document.addEventListener('dcp-nc-poll', function () { renderButtons(); tick(); });
+    setInterval(function () { refreshHave().then(function () { renderButtons(); tick(); }); }, 5000);
+    window.__dcpCycleChecks = { have: function () { return have; }, due: due, paused: function () { return paused; }, missing: missing, capture: capture };
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+})();

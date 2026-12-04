@@ -105,6 +105,7 @@
         return {
           reachable: true, auto: auto, total: auto ? st.cycles_total : null,
           log: auto && caps.indexOf('cycle_log_v1') >= 0, json: caps.indexOf('nc_json_upload_v1') >= 0,
+          checkPause: caps.indexOf('check_pause_v1') >= 0, checkPaused: st.check_pause_active === true,
           ip: ip, port: ports[i]
         };
       } catch (e) { /* try the mirror port */ }
@@ -487,6 +488,7 @@
     return null;
   }
   function showCycleRecorded(m, count) {
+    if (document.getElementById('ccPrompt')) return;   // the 初物チェック request (cycle checks add-on) stays in front
     var old = document.getElementById('dcpNcCycleDone');
     if (old) old.remove();
     if (cycleTimer) clearTimeout(cycleTimer);
@@ -559,9 +561,27 @@
     });
     if (!done.length) return;   // listener not reachable yet: try again on the next poll
     lsSet(MARKS_KEY, all);
-    lsSet(COUNT_FROM_KEY, { product: product, at: nowIso });
+    var totals = {};
+    NC.machines.forEach(function (m) { if (states[m] && states[m].auto) totals[m] = states[m].total; });
+    lsSet(COUNT_FROM_KEY, { product: product, at: nowIso, totals: totals });
     console.log('[DCP NC] params finished: counting cycles from', done.join(', '));
   }
+
+  // a machine whose listener answered only after Params was finished counts from its first reading
+  function fillCountBase(states) {
+    var flag = lsGet(COUNT_FROM_KEY, null), changed = false;
+    if (!flag || flag.product !== scannedProduct()) return;
+    flag.totals = flag.totals || {};
+    NC.machines.forEach(function (m) { if (flag.totals[m] == null && states[m] && states[m].auto) { flag.totals[m] = states[m].total; changed = true; } });
+    if (changed) lsSet(COUNT_FROM_KEY, flag);
+  }
+  // cycles of machine m in this run (since the Params tab was finished); null = no live count / not counting yet
+  NC.runCycles = function (m) {
+    var flag = lsGet(COUNT_FROM_KEY, null), st = NC.cycleStatus[m];
+    if (!flag || !flag.totals || flag.totals[m] == null || !st || !st.auto || st.total == null) return null;
+    return Math.max(0, st.total - flag.totals[m]);
+  };
+  NC.counting = function () { var f = lsGet(COUNT_FROM_KEY, null); return !!(f && f.product && f.product === scannedProduct()); };
 
   function poll() {
     var states = {};
@@ -569,10 +589,12 @@
       return fetchListenerState(m).then(function (st) {
         states[m] = st;
         try { noticeCycles(m, st); } catch (e) { }
-        NC.cycleStatus[m] = { auto: st.auto, total: st.total, at: Date.now() };
+        NC.cycleStatus[m] = { auto: st.auto, total: st.total, at: Date.now(), reachable: st.reachable,
+          ip: st.ip || null, port: st.port || null, checkPause: !!st.checkPause, checkPaused: !!st.checkPaused };
         return healStartReadings(m, st);
       });
-    })).then(function () { try { startCountingIfReady(states); } catch (e) { } }).then(updateLiveQty).catch(function () { });
+    })).then(function () { try { startCountingIfReady(states); fillCountBase(states); } catch (e) { } }).then(updateLiveQty)
+      .then(function () { try { document.dispatchEvent(new CustomEvent('dcp-nc-poll')); } catch (e) { } }).catch(function () { });
   }
 
   /* ====================================================================== */

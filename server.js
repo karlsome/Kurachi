@@ -4607,6 +4607,9 @@ app.post('/submitToDCP', async (req, res) => {
         const bucket = admin.storage().bucket();
         let uploadedImageURLs = {};
         let maintenancePhotosUrls = [];
+        // 初物 / 終物 per machine (DCP "cycle checks" add-on: images carry cycleMachine / cycleKind / cycleNo / timeStamp)
+        const cycleChecks = { first: [], last: [] };
+        let hasPerMachineChecks = false;
 
         // Upload cycle check images (existing logic)
         for (const img of cycleCheckImages) {
@@ -4614,7 +4617,8 @@ app.post('/submitToDCP', async (req, res) => {
 
             try {
                 const buffer = Buffer.from(img.base64, 'base64');
-                const fileName = `${img.sebanggo}_${img.date}_${img.worker}_${img.factory}_${img.machine}_${img.label}.jpg`;
+                const cycleMachine = img.cycleMachine ? String(img.cycleMachine).replace(/[\/\\]/g, '_').slice(0, 40) : '';
+                const fileName = `${img.sebanggo}_${img.date}_${img.worker}_${img.factory}_${img.machine}_${img.label}${cycleMachine ? '_' + cycleMachine : ''}.jpg`;
                 const filePath = `CycleCheck/${img.factory}/${fileName}`;
                 const file = bucket.file(filePath);
                 const downloadToken = "masterDBToken69";
@@ -4630,8 +4634,22 @@ app.post('/submitToDCP', async (req, res) => {
                 const publicUrl = `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/${encodeURIComponent(file.name)}?alt=media&token=${downloadToken}`;
                 
                 // Map to specific fields (removed 材料ラベル - now handled separately)
-                if (img.label === "初物チェック") uploadedImageURLs["初物チェック画像"] = publicUrl;
-                else if (img.label === "終物チェック") uploadedImageURLs["終物チェック画像"] = publicUrl;
+                const kind = img.label === "初物チェック" ? 'first' : img.label === "終物チェック" ? 'last' : '';
+                const legacyField = kind === 'first' ? "初物チェック画像" : kind === 'last' ? "終物チェック画像" : '';
+                if (kind && cycleMachine) {
+                    hasPerMachineChecks = true;
+                    const n = Number(img.cycleNo);
+                    cycleChecks[kind].push({
+                        machine: cycleMachine,
+                        image: publicUrl,
+                        timeStamp: img.timeStamp || null,
+                        cycleNo: img.cycleNo === null || img.cycleNo === undefined || !Number.isFinite(n) ? null : n
+                    });
+                    // old reports read one URL: the first machine's photo
+                    if (!uploadedImageURLs[legacyField]) uploadedImageURLs[legacyField] = publicUrl;
+                } else if (legacyField) {
+                    uploadedImageURLs[legacyField] = publicUrl;
+                }
                 // 材料ラベル is now handled by the new multi-photo system below
                 
                 console.log(`✅ Cycle check image uploaded: ${img.label} -> ${publicUrl}`);
@@ -4780,6 +4798,7 @@ app.post('/submitToDCP', async (req, res) => {
             });
         }
 
+        if (hasPerMachineChecks) uploadedImageURLs["Cycle_Checks"] = cycleChecks;
         console.log(`🔍 Final uploadedImageURLs object:`, uploadedImageURLs);
 
         // 3. Prepare pressDB data (exclude inspection fields and other kensaDB-specific data)
