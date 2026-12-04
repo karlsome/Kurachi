@@ -1379,7 +1379,7 @@
         var c = num(S.defects[d.id]);
         var el = document.createElement('div'); el.className = 'dtile' + (c ? ' has' : ''); el.dataset.id = d.id;
         el.innerHTML = '<button class="dminus" type="button" aria-label="-1">−</button><div class="dcount">' + c + '</div><div class="dname">' +
-          esc(lang() !== 'ja' ? (d.en || d.jp) : d.jp) + '</div>';
+          esc(lang() !== 'ja' ? (d.en || d.jp) : d.jp).replace(/\//g, '/<wbr>') + '</div>';
         el.onclick = function (ev) {
           if (ev.target.classList.contains('dminus')) { S.defects[d.id] = Math.max(0, c - 1); if (!S.defects[d.id]) delete S.defects[d.id]; }
           else S.defects[d.id] = c + 1;
