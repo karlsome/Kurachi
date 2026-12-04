@@ -229,14 +229,19 @@
     var cyc = $('dcpNcCycleDone'); if (cyc) cyc.remove();
     promptShownFor = list.join(',');
     var anyPaused = list.some(canPause);
+    var names = list.length > 1 ? list.slice(0, -1).join(', ') + tr(' と ', ' and ', ' e ') + list[list.length - 1] : list[0];
     var el = document.createElement('div'); el.id = 'ccPrompt';
     el.innerHTML = '<div class="cc-box">' +
       '<div class="cc-ico"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></div>' +
       '<h3>' + esc(tr('初物チェックをしてください', 'Please do the first cycle check now', 'Faça agora a verificação do 1º ciclo')) + '</h3>' +
-      '<p>' + esc(tr('{0} は {1} サイクルに達しました。初物チェックの写真を撮ってください。',
-        '{0} reached {1} cycles. Take the first cycle check photo.',
-        '{0} chegou a {1} ciclos. Tire a foto da verificação do 1º ciclo.').replace('{0}', list.join(', ')).replace('{1}', FIRST_AT)) +
-      (anyPaused ? '<br>' + esc(tr('写真を撮るまで機械は一時停止します。', 'The machine stays paused until the photo is taken.', 'A máquina fica pausada até a foto ser tirada.')) : '') + '</p>' +
+      '<p>' + esc((anyPaused
+        ? tr('{0} は初物チェックが未実施のため停止しています。{0} の初物チェックを実施してください。',
+          '{0} {has} been stopped because the first cycle check has not been done yet. Please complete the first cycle check for {0}.',
+          '{0} {foi} porque a verificação do 1º ciclo ainda não foi feita. Faça a verificação do 1º ciclo de {0}.')
+        : tr('{0} は {1} サイクルに達しましたが、初物チェックが未実施です。{0} の初物チェックを実施してください。',
+          '{0} {has} reached {1} cycles, but the first cycle check has not been done yet. Please complete the first cycle check for {0}.',
+          '{0} chegou a {1} ciclos, mas a verificação do 1º ciclo ainda não foi feita. Faça a verificação do 1º ciclo de {0}.'))
+        .split('{0}').join(names).replace('{1}', FIRST_AT).replace('{has}', list.length > 1 ? 'have' : 'has').replace('{foi}', list.length > 1 ? 'foram paradas' : 'foi parada')) + '</p>' +
       '<div class="cc-btns">' + list.map(function (m) {
         return '<button type="button" class="cc-go" data-cc-now="' + esc(m) + '">' + esc(tr('今すぐ初物チェック', 'First cycle check now', 'Verificar 1º ciclo agora')) + (GROUPED ? ' ' + esc(m) : '') + '</button>';
       }).join('') +
