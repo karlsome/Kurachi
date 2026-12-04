@@ -285,18 +285,20 @@
 
         .defects { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
         .dtile {
-            position: relative; min-height: 96px; border-radius: 12px; border: 1.5px solid var(--border-strong); background: var(--bg-surface);
-            display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 10px 8px; text-align: center;
-            transition: transform .08s ease, background .15s ease;
+            position: relative; min-height: 96px; border-radius: 12px; border: 1.5px solid #F4C9CB; border-left: 5px solid #F09A9E; background: #FFF8F8;
+            display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 10px 8px; text-align: center; cursor: pointer;
+            box-shadow: 0 1px 2px rgba(229, 72, 77, 0.08);
+            transition: transform .08s ease, background .15s ease, border-color .15s ease, box-shadow .15s ease;
         }
-        .dtile:active { transform: scale(0.97); }
-        .dtile .dname { font-size: 0.92rem; font-weight: 800; line-height: 1.25; }
-        .dtile .dcount { font-size: 1.7rem; font-weight: 900; color: var(--text-soft); font-variant-numeric: tabular-nums; }
-        .dtile.has { border-color: #f1a7aa; background: var(--red-soft); }
+        .dtile:active { transform: scale(0.97); background: #FDE7E8; }
+        .dtile .dname { font-size: 0.92rem; font-weight: 800; line-height: 1.25; color: #7A2E31; overflow-wrap: anywhere; }
+        .dtile .dcount { font-size: 1.7rem; font-weight: 900; color: #EBA9AC; font-variant-numeric: tabular-nums; }
+        .dtile.has { border-color: var(--red); border-left-color: var(--red); background: var(--red-soft); box-shadow: 0 2px 8px rgba(229, 72, 77, 0.18); }
         .dtile.has .dcount { color: var(--red); }
+        .dtile.has .dname { color: #B42318; }
         .dtile .dminus {
             position: absolute; top: 6px; right: 6px; width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--border);
-            background: var(--bg-surface); font-size: 1.1rem; font-weight: 900; color: var(--text-muted); display: none;
+            background: var(--bg-surface); font-size: 1.1rem; font-weight: 900; color: var(--red); border-color: #F4C9CB; display: none;
         }
         .dtile.has .dminus { display: block; }
         .muted-note { color: var(--text-soft); font-weight: 700; font-size: 0.85rem; }
