@@ -452,8 +452,8 @@
   function updateLiveQty() {
     var pq = $('ProcessQuantity');
     if (!pq || document.activeElement === pq) return;
-    if (!lsGet('ncCountFrom', null)) return;   // not counting before the Params tab is finished
-    var all = marks(), lots = readLots(), openPieces = 0, any = false;
+    if (!lsGet('ncCountFrom', null)) { NC.liveBasis = null; return; }   // not counting before the Params tab is finished
+    var all = marks(), lots = readLots(), openPieces = 0, any = false, basis = [];
     NC.machines.forEach(function (m) {
       var ms = all[m] || [];
       var cur = ms[ms.length - 1];
@@ -466,7 +466,11 @@
       var cycles = st.total - cur.start;
       if (!(cycles >= 0)) return;
       openPieces += cycles * pc; any = true;
+      basis.push({ machine: m, total: st.total, pc: pc, ip: st.ip || null, port: st.port || null });
     });
+    // The listener readings this count was made from: the inline kensa tablet keeps counting from them
+    // (reading the same listeners) while this tablet sleeps. Set before the "unchanged" return below.
+    NC.liveBasis = any ? basis : null;
     if (!any) return;
     var closed = 0;
     Object.keys(lots).forEach(function (m) {

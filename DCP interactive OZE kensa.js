@@ -9,6 +9,7 @@
       label was printed), so the kensa tablet can read the cutter's final numbers. A cleared run (submit / reset)
       is not re-created for the same 背番号 until the item changes.
    2. Live count -> POST /api/oze-kensa/live on every change (checked every 2 s) and every 30 s:
+      (+ cycles: the listener readings the count was made from, so kensa can count on while this tablet sleeps)
       pieces = Process Quantity, cutterNG = Total_NG, good = Final Quantity, lots, worker; null at submit / reset.
    3. Inline kensa in session for this machine (SSE 'oze_inline' on /sse/factory/<factory>, + the live reply, + a 30 s poll):
       the 検査 checkbox card and the print buttons are hidden, a note 「ラベルは検査が印刷します」 takes the print
@@ -150,8 +151,12 @@
     var run = ensureRun();
     if (!run) return null;
     var pieces = int(($('ProcessQuantity') || {}).value), ng = int(($('Total_NG') || {}).value), good = int(($('total') || {}).value);
-    return { runId: run.runId, 背番号: run.背番号, 品番: hinban(), worker: ($('Machine Operator') || {}).value || '',
+    var live = { runId: run.runId, 背番号: run.背番号, 品番: hinban(), worker: ($('Machine Operator') || {}).value || '',
       pieces: pieces, cutterNG: ng, good: good, source: liveSource(pieces), lots: lots() };
+    // listener readings behind this count (DCP interactive OZE.js): kensa counts on from them while this tablet sleeps
+    var basis = window.DCPNC && window.DCPNC.liveBasis;
+    if (live.source === 'listener' && Array.isArray(basis) && basis.length) live.cycles = basis.map(function (b) { return { machine: b.machine, total: b.total, pc: b.pc, ip: b.ip, port: b.port }; });
+    return live;
   }
   var lastSent = '', lastSentAt = 0, sending = false;
   function sendLive(live, ended) {

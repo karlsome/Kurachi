@@ -29744,6 +29744,14 @@ function _ozeSanitizeLive(raw) {
     lots: (Array.isArray(raw.lots) ? raw.lots : []).slice(0, 20).map(l => ({
       machine: _ozeStr(l && l.machine, 20), lotNumber: _ozeStr(l && l.lotNumber, 60), pieces: _ozeNum(l && l.pieces)
     })),
+    // listener readings (cycles_total per machine) behind this count: the kensa tablet counts on from them while the cutter tablet sleeps
+    cycles: (Array.isArray(raw.cycles) ? raw.cycles : []).slice(0, 4).map(c => ({
+      machine: _ozeStr(c && c.machine, 20),
+      total: Number.isFinite(Number(c && c.total)) && Number(c.total) >= 0 ? Math.floor(Number(c.total)) : null,
+      pc: Number.isFinite(Number(c && c.pc)) && Number(c.pc) > 0 && Number(c.pc) <= 1000 ? Number(c.pc) : null,
+      ip: /^[A-Za-z0-9.-]{1,64}$/.test(String((c && c.ip) || "")) ? String(c.ip) : null,
+      port: Number.isInteger(Number(c && c.port)) && Number(c.port) > 0 && Number(c.port) < 65536 ? Number(c.port) : null
+    })).filter(c => c.machine && c.total != null && c.pc != null && c.ip),
     at: Date.now()
   };
 }

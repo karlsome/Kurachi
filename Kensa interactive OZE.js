@@ -190,6 +190,7 @@
     srcDcp: ['DCPで入力', 'entered on DCP'],
     srcFinal: ['切断の提出データ', 'from the cutter\'s submit'],
     srcWait: ['切断機の数待ち', 'waiting for the cutter'],
+    srcMachine: ['機械から（カッターのタブレット休止中）', 'from the machine (cutter tablet asleep)'],
     kpOk: ['確認', 'OK'],
     kpLive: ['クリア', 'Clear'],
     cutterPieces: ['切断 {0} 個', 'Cut {0}'],
@@ -346,7 +347,7 @@
     close: 'Fechar', dupWorker: '{0} já foi selecionado', needWorker: 'Selecione um inspetor',
     newbie: 'Novo', noWorkers: 'Nenhum trabalhador encontrado',
     qty: 'Quantidade', received: 'Recebido', kensaNg: 'NG da inspeção', good: 'Boas',
-    srcLive: 'ao vivo do cortador', srcDcp: 'digitado no DCP', srcFinal: 'do envio do cortador', srcWait: 'aguardando o cortador',
+    srcLive: 'ao vivo do cortador', srcDcp: 'digitado no DCP', srcFinal: 'do envio do cortador', srcWait: 'aguardando o cortador', srcMachine: 'da máquina (tablet do cortador inativo)',
     kpOk: 'Confirmar', kpLive: 'Limpar', cutterPieces: 'Cortadas {0}', cutterNg: 'NG do cortador {0}', cutterWorker: 'Cortador {0}', lots: 'Lotes {0}',
     defects: 'Defeitos', defectsSub: 'toque = +1', defectsNone: 'A lista de defeitos aparece quando o produto é conhecido',
     defectsFail: 'Não foi possível carregar a lista de defeitos (tentando de novo)',
@@ -543,8 +544,51 @@
     var off = runOffset();
     if (S.finalPress && S.finalPress.total != null) return { qty: Math.max(0, S.finalPress.total - off), src: 'final' };
     // the DCP tablet is the only count source (machine count, or 加工数 typed on DCP); kensa never types it
+    if (S.lastLive && S.lastLive.source === 'listener' && mc.extra > 0 && mcBasis()) return { qty: Math.max(0, num(S.lastLive.good) + mc.extra - off), src: 'machine' };
     if (S.lastLive && S.lastLive.source !== 'none') return { qty: Math.max(0, num(S.lastLive.good) - off), src: S.lastLive.source === 'manual' ? 'dcp' : 'live' };
     return { qty: 0, src: 'wait' };
+  }
+  /* ---------------- counting on while the cutter tablet sleeps ----------------
+     DCP sends, with each count, the listener readings (cycles_total per machine) it made that count from. While that
+     tablet sleeps nothing new comes, but the machines keep cutting: this tablet reads the same listeners and adds
+     (reading now - DCP's reading) x pcPerCycle. Only after a machine has been ahead of DCP's reading for MC_WAIT_MS
+     without a new count from DCP (an awake DCP sends within a few seconds). DCP's next count replaces it (same math). */
+  var MC_WAIT_MS = 10000, MC_POLL_MS = 3000;
+  var mc = { key: '', extra: 0, aheadSince: 0, busy: false };
+  // only while DCP's run is still the live one (after its submit / reset the machines already cut the next product)
+  function mcBasis() {
+    var L = S.lastLive, V = view.live;
+    if (!V || !L || V.runId !== L.runId) return null;
+    return L.source === 'listener' && Array.isArray(L.cycles) && L.cycles.length ? L.cycles : null;
+  }
+  // a new count from DCP already holds every cycle up to its readings: start over
+  function mcSync() {
+    var b = mcBasis(), key = b ? JSON.stringify(b) : '';
+    if (key !== mc.key) { mc.key = key; mc.extra = 0; mc.aheadSince = 0; }
+  }
+  async function mcReadTotal(c) {
+    try {
+      var res = await fetch('http://' + c.ip + ':' + (c.port || 5000) + '/state', { cache: 'no-store', signal: AbortSignal.timeout(2000) });
+      if (!res.ok) return null;
+      var st = await res.json(), caps = Array.isArray(st.capabilities) ? st.capabilities : [];
+      return caps.indexOf('live_cycle_count_v1') >= 0 && st.cnc_online === true && typeof st.cycles_total === 'number' && isFinite(st.cycles_total) ? st.cycles_total : null;
+    } catch (e) { return null; }
+  }
+  async function mcPoll() {
+    if (mc.busy) return;
+    mcSync();
+    var b = mcBasis();
+    if (BOXMODE || phase !== 'main' || S.finalPress || !b) { if (mc.extra) { mc.extra = 0; render(); } mc.aheadSince = 0; return; }
+    mc.busy = true;
+    try {
+      var key = mc.key, totals = await Promise.all(b.map(mcReadTotal));
+      if (key !== mc.key) return;                      // DCP sent a new count meanwhile
+      var extra = 0;
+      b.forEach(function (c, i) { var d = totals[i] == null ? 0 : totals[i] - c.total; if (d > 0) extra += d * c.pc; });   // unreachable / went backwards: nothing added
+      if (!extra) mc.aheadSince = 0; else if (!mc.aheadSince) mc.aheadSince = Date.now();
+      var use = extra && Date.now() - mc.aheadSince >= MC_WAIT_MS ? extra : 0;
+      if (use !== mc.extra) { mc.extra = use; save(); render(); scheduleHeartbeat(); }
+    } finally { mc.busy = false; }
   }
   function goodQty() { return Math.max(0, receivedInfo().qty - ngTotal()); }
   function defectsPayload() {
@@ -611,6 +655,7 @@
   function applyView(v) {
     if (!v || v.unit !== UNIT) return;
     view.live = v.live || null; view.ended = v.ended || null; view.kensa = v.kensa || null; view.handover = v.handover || null;
+    if (!view.live) mcSync();
     // our session closed elsewhere (handover): the heartbeat answers 409 closed -> lock screen; ask now instead of in 20 s
     if (phase === 'main' && S.sessionId && v.kensa && v.kensa.sessionId !== S.sessionId) heartbeat();
     if (phase === 'main' && S.sessionId && !v.kensa && v.handover) heartbeat();
@@ -618,14 +663,14 @@
     var L = view.live;
     // nothing left of the old run (all of it submitted, no defects, no labels): just follow the cutter to its next run
     if (phase === 'main' && L && S.runId && L.runId && L.runId !== S.runId && ngTotal() === 0 && !(S.boxes || []).length && receivedInfo().qty === 0) {
-      S.runId = ''; S.lastLive = null; S.finalPress = null;
+      S.runId = ''; S.lastLive = null; S.finalPress = null; mcSync();
       if (S.背番号 !== L.背番号) { S.背番号 = ''; S.品番 = ''; S.label = null; defectList = []; defectListFor = ''; }
     }
     if (phase === 'main' && L) {
       // adopt the cutter's run, unless we already count another product
       if (!S.runId && L.runId && (!S.背番号 || S.背番号 === L.背番号 || ngTotal() === 0)) S.runId = L.runId;
       var ours = S.runId ? L.runId === S.runId : (!S.背番号 || S.背番号 === L.背番号);
-      if (ours) { S.lastLive = L; setProduct(L.背番号, L.品番); }
+      if (ours) { S.lastLive = L; mcSync(); setProduct(L.背番号, L.品番); }
       save();
     }
     if (phase === 'main' && !L && S.runId && !S.finalPress && !cutterReset()) fetchFinalPress();   // a reset run has no press record
@@ -1366,7 +1411,7 @@
       if (S.box) issues.push({ text: t('openBoxSubmit'), tab: 'kensa', warn: true });
     } else {
       var rc = receivedInfo(), ng = ngTotal();
-      html += row('received', rc.qty + ' <small>(' + esc(t(rc.src === 'live' ? 'srcLive' : rc.src === 'dcp' ? 'srcDcp' : rc.src === 'final' ? 'srcFinal' : 'srcWait')) + ')</small>', '') +
+      html += row('received', rc.qty + ' <small>(' + esc(t(rc.src === 'machine' ? 'srcMachine' : rc.src === 'live' ? 'srcLive' : rc.src === 'dcp' ? 'srcDcp' : rc.src === 'final' ? 'srcFinal' : 'srcWait')) + ')</small>', '') +
         defectsBlock(ng, counted(S.defects), edit('kensa')) +
         row('lblGood', '<span style="color:var(--brand)">' + goodQty() + '</span>') +
         (spareTotal() || num(S.spareUsed) ? row('spareKpi', esc(t('spareUsedN', num(S.spareUsed))) + (spareTotal() ? ' · ' + esc(t('spareWillUse')) + ' ' + spareTotal() : ''), edit('kensa')) : '') +
@@ -1430,7 +1475,8 @@
       var rc = receivedInfo(), ng = ngTotal();
       $('vReceived').textContent = rc.qty; $('vNg').textContent = ng; $('vGood').textContent = goodQty();
       renderInlineSpare();
-      $('vSrc').textContent = t(rc.src === 'live' ? 'srcLive' : rc.src === 'dcp' ? 'srcDcp' : rc.src === 'final' ? 'srcFinal' : 'srcWait');
+      $('vSrc').textContent = t(rc.src === 'machine' ? 'srcMachine' : rc.src === 'live' ? 'srcLive' : rc.src === 'dcp' ? 'srcDcp' : rc.src === 'final' ? 'srcFinal' : 'srcWait');
+      $('vSrc').classList.toggle('est', rc.src === 'machine');
       var L = S.lastLive, parts = [];
       if (L && L.source !== 'none') { parts.push(t('cutterPieces', L.pieces)); parts.push(t('cutterNg', L.cutterNG)); }
       if (L && L.worker) parts.push(t('cutterWorker', L.worker));
@@ -2333,7 +2379,8 @@
       try { S.photo = await readPhoto(f); save(); render(); } catch (e) { toast('photo error'); }
     };
     window.addEventListener('online', function () { heartbeat(); poll(); });
-    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') { heartbeat(); poll(); } });
+    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') { heartbeat(); poll(); mcPoll(); } });
+    setInterval(mcPoll, MC_POLL_MS);
   }
 
   function init() {
