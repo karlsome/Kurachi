@@ -6691,8 +6691,39 @@ function saveOzePrintSettings(v) {
 }
 function ozeSetsubiPrinterIP() { try { return localStorage.getItem(`DCP_labelPrinterIP_${selectedMachine}`) || ''; } catch (e) { return ''; } }
 function ozePrinterIP() { return ozePrintSettings().printerIP || ozeSetsubiPrinterIP(); }
-async function ozePrintServerIP() {
-  try { return await resolveEquipmentPrinterIP(document.getElementById('process')?.value || selectedMachine); } catch (e) { return ''; }
+// Print PC = a miniPC of this tablet's machines. Grouped tablet (OZNC04,OZNC06): the first machine's miniPC whose
+// print server answers /health (in ?machine= order), else the next one; the one that answered is tried first for 30 s.
+// Nobody answers: the first machine (the print then falls back to Smooth Print as before).
+let ozePrintHostOk = '', ozePrintHostOkAt = 0;
+async function ozePrintServerIPs() {
+  const names = String(document.getElementById('process')?.value || selectedMachine || '').split(',').map(s => s.trim()).filter(Boolean);
+  const ipInfo = String(document.getElementById('ipInfo')?.value || '').split(',').map(s => s.replace(/"/g, '').trim());
+  const ips = [];
+  for (let i = 0; i < names.length; i++) {
+    let ip = '';
+    try {
+      if (i === 0) ip = await resolveEquipmentPrinterIP(names[0]);
+      else if (typeof groupedMachineIPs !== 'undefined' && groupedMachineIPs[names[i]]) ip = groupedMachineIPs[names[i]];
+      else if (ipInfo[i]) ip = ipInfo[i];
+      else ip = ((await (await fetch(`${ipURL}?filter=${encodeURIComponent(names[i])}`)).text()) || '').replace(/"/g, '').trim();
+    } catch (e) { ip = ''; }
+    if (OZE_IP_RE.test(ip) && ips.indexOf(ip) < 0) ips.push(ip);
+  }
+  return ips;
+}
+async function ozePrintServerIP(fresh, skip) {
+  const ips = (await ozePrintServerIPs()).filter(ip => ip !== skip);   // skip = the miniPC that just failed
+  if (ips.length <= 1) return ips[0] || '';
+  if (!fresh && ozePrintHostOk && ips.indexOf(ozePrintHostOk) >= 0 && Date.now() - ozePrintHostOkAt < 30000) return ozePrintHostOk;
+  const order = ozePrintHostOk && ips.indexOf(ozePrintHostOk) >= 0 ? [ozePrintHostOk].concat(ips.filter(x => x !== ozePrintHostOk)) : ips;
+  for (const ip of order) {
+    try {
+      const r = await fetch(`http://${ip}:${OZE_PRINT_PORT}/health`, { cache: 'no-store', signal: AbortSignal.timeout(2500) });
+      if (r.ok) { ozePrintHostOk = ip; ozePrintHostOkAt = Date.now(); return ip; }
+    } catch (e) { /* this miniPC's print server is down: try the next machine's */ }
+  }
+  ozePrintHostOk = ''; ozePrintHostOkAt = 0;
+  return ips[0];
 }
 // IPv4 with every part 0-255 (an object with .test() so the callers stay the same)
 const OZE_IP_RE = { test: v => /^\d{1,3}(\.\d{1,3}){3}$/.test(String(v || '')) && String(v).split('.').every(n => +n <= 255) };
@@ -6709,10 +6740,22 @@ async function ozeRoutePrint(query) {
     setPrintBtnState('printing');
     let reason = '';
     try {
-      const host = await ozePrintServerIP();
+      let host = await ozePrintServerIP();
       if (!OZE_IP_RE.test(host)) throw new Error('no print PC IP');
-      const res = await fetch(`http://${host}:${OZE_PRINT_PORT}/print?${query}&printer=${encodeURIComponent(printer)}`,
+      const send = h => fetch(`http://${h}:${OZE_PRINT_PORT}/print?${query}&printer=${encodeURIComponent(printer)}`,
         { cache: 'no-store', signal: AbortSignal.timeout(20000) });
+      let res;
+      try { res = await send(host); }
+      catch (e) {
+        // Connection failed (not a timeout: that one may have printed): check again, use the other machine's miniPC
+        if (e && e.name === 'TimeoutError') throw e;
+        ozePrintHostOkAt = 0;
+        const other = await ozePrintServerIP(true, host);
+        if (!OZE_IP_RE.test(other) || other === host) throw e;
+        host = other;
+        res = await send(host);
+        ozePrintHostOk = host; ozePrintHostOkAt = Date.now();   // this one worked: use it first next time
+      }
       const j = await res.json().catch(() => ({}));
       if (res.ok && j.ok) {
         setPrintBtnState('success');

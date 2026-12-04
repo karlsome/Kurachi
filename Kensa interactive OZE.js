@@ -926,9 +926,9 @@
   function savePset(v) { try { localStorage.setItem(PSET_KEY, JSON.stringify(v)); } catch (e) { } }
   function chosenPrinterIP() { return pset().printerIP || printer.ip; }
   async function printPCFetch(path, ms) {
-    if (!printer.loaded) await loadPrinters();
-    if (!IP_RE.test(printer.host)) throw new Error('no print PC');
-    var res = await fetch('http://' + printer.host + ':' + PRINT_PORT + path, { cache: 'no-store', signal: AbortSignal.timeout(ms) });
+    var host = await pickHost();
+    if (!IP_RE.test(host)) throw new Error('no print PC');
+    var res = await fetch('http://' + host + ':' + PRINT_PORT + path, { cache: 'no-store', signal: AbortSignal.timeout(ms) });
     if (res.status === 404) { var e404 = new Error('404'); e404.status = 404; throw e404; }
     return res.json();
   }
@@ -1000,8 +1000,8 @@
     var found = [], testMsg = '';
 
     function renderSub() {
-      // grouped unit: the print PC is the miniPC of the unit's first machine (sorted), e.g. OZNC24 of OZNC24,OZNC26
-      $('ozkSetSub').textContent = (UNIT || '—') + ' · ' + pst('printPC') + ': ' + (UNIT_MACHINES[0] || '—') + (printer.host ? ' (' + printer.host + ')' : '');
+      // grouped unit: the print PC is the first machine's miniPC that answers (see pickHost)
+      $('ozkSetSub').textContent = (UNIT || '—') + ' · ' + pst('printPC') + ': ' + (hostMachine() || '—') + (printer.host ? ' (' + printer.host + ')' : '');
     }
     function renderCurrent() {
       var set = pset(), ip = chosenPrinterIP(), fromMaster = !set.printerIP && ip;
@@ -1412,14 +1412,44 @@
       var hit = list.filter(function (x) { return x && !x._archived && x.labelPrinterIP; })[0];
       if (hit) printer.ip = String(hit.labelPrinterIP).trim();
     } catch (e) { console.warn('[OZE kensa] setsubiDB lookup failed', e); }
-    var cacheKey = 'ozeKensaPrintHost:' + UNIT_MACHINES[0];
-    try { printer.host = localStorage.getItem(cacheKey) || ''; } catch (e) { }
-    try {
-      var res = await fetch(IP_URL + '?filter=' + encodeURIComponent(UNIT_MACHINES[0]), { signal: AbortSignal.timeout(10000) });
-      var ip = (await res.text()).replace(/"/g, '').trim();
-      if (IP_RE.test(ip)) { printer.host = ip; try { localStorage.setItem(cacheKey, ip); } catch (e) { } }
-    } catch (e) { console.warn('[OZE kensa] print PC lookup failed (cached: ' + (printer.host || 'none') + ')', e); }
+    // every machine of the unit can be the print PC (its miniPC): IPs in unit order, cached per machine
+    var hosts = [];
+    for (var i = 0; i < UNIT_MACHINES.length; i++) {
+      var m = UNIT_MACHINES[i], cacheKey = 'ozeKensaPrintHost:' + m, ip = '';
+      try { ip = localStorage.getItem(cacheKey) || ''; } catch (e) { }
+      try {
+        var res = await fetch(IP_URL + '?filter=' + encodeURIComponent(m), { signal: AbortSignal.timeout(10000) });
+        var got = (await res.text()).replace(/"/g, '').trim();
+        if (IP_RE.test(got)) { ip = got; try { localStorage.setItem(cacheKey, got); } catch (e) { } }
+      } catch (e) { console.warn('[OZE kensa] print PC lookup failed for ' + m + ' (cached: ' + (ip || 'none') + ')', e); }
+      if (IP_RE.test(ip) && !hosts.some(function (h) { return h.ip === ip; })) hosts.push({ machine: m, ip: ip });
+    }
+    printer.hosts = hosts;
+    printer.host = hosts.length ? hosts[0].ip : '';
     printer.loaded = true;
+  }
+  // Grouped unit: the first machine's miniPC whose print server answers /health, else the next one; the one that
+  // answered is used for 30 s without asking again. Nobody answers: the first one (print falls back to Smooth Print).
+  var hostOkAt = 0;
+  async function pickHost(fresh, skip) {
+    if (!printer.loaded) await loadPrinters();
+    var hosts = (printer.hosts || []).filter(function (h) { return h.ip !== skip; });   // skip = the miniPC that just failed
+    if (hosts.length <= 1) return hosts.length ? hosts[0].ip : printer.host;
+    if (!fresh && hostOkAt && Date.now() - hostOkAt < 30000) return printer.host;
+    var order = hosts.map(function (h) { return h.ip; });
+    if (printer.host && order.indexOf(printer.host) > 0) order = [printer.host].concat(order.filter(function (x) { return x !== printer.host; }));
+    for (var i = 0; i < order.length; i++) {
+      try {
+        var r = await fetch('http://' + order[i] + ':' + PRINT_PORT + '/health', { cache: 'no-store', signal: AbortSignal.timeout(2500) });
+        if (r.ok) { printer.host = order[i]; hostOkAt = Date.now(); return printer.host; }
+      } catch (e) { /* that miniPC's print server is down: try the next machine's */ }
+    }
+    hostOkAt = 0; printer.host = hosts[0].ip;
+    return printer.host;
+  }
+  function hostMachine() {
+    var h = (printer.hosts || []).filter(function (x) { return x.ip === printer.host; })[0];
+    return h ? h.machine : (UNIT_MACHINES[0] || '');
   }
   function printState(state, msg) {
     var b = $('btnPrint'); b.classList.remove('printing', 'ok', 'err');
@@ -1434,10 +1464,22 @@
     printState('printing');
     if (!printer.loaded) await loadPrinters();
     var ps = pset(), pip = chosenPrinterIP();   // ⚙ 設定: tablet's printer / Smooth Print only
-    if (ps.method !== 'smooth' && IP_RE.test(pip) && IP_RE.test(printer.host)) {
+    var host = ps.method !== 'smooth' && IP_RE.test(pip) ? await pickHost() : '';
+    if (ps.method !== 'smooth' && IP_RE.test(pip) && IP_RE.test(host)) {
       try {
-        var res = await fetch('http://' + printer.host + ':' + PRINT_PORT + '/print?' + query + '&printer=' + encodeURIComponent(pip),
-          { cache: 'no-store', signal: AbortSignal.timeout(20000) });
+        var send = function (h) {
+          return fetch('http://' + h + ':' + PRINT_PORT + '/print?' + query + '&printer=' + encodeURIComponent(pip), { cache: 'no-store', signal: AbortSignal.timeout(20000) });
+        };
+        var res;
+        try { res = await send(host); }
+        catch (e1) {
+          // connection failed (not a timeout: that one may have printed): ask again, use the other machine's miniPC
+          if (e1 && e1.name === 'TimeoutError') throw e1;
+          var other = await pickHost(true, host);
+          if (!IP_RE.test(other) || other === host) throw e1;
+          res = await send(other);
+          printer.host = other; hostOkAt = Date.now();   // this one worked: use it first next time
+        }
         var j = {}; try { j = await res.json(); } catch (e) { }
         if (res.ok && j.ok) { printState('ok'); return true; }
         if (j.printerError) { printState('err', j.error || ''); toast(t('printerError', j.error || '?'), 6000); return false; }
