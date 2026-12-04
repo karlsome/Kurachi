@@ -289,7 +289,7 @@
   var origRemoveItem = Storage.prototype.removeItem;
   Storage.prototype.removeItem = function (k) {
     origRemoveItem.apply(this, arguments);
-    try { if (this === window.localStorage && k === lotsKey()) { knownLotTs = {}; lsSet(MARKS_KEY, {}); } } catch (e) { }
+    try { if (this === window.localStorage && k === lotsKey()) { knownLotTs = {}; lsSet(MARKS_KEY, {}); lsSet('ncCountFrom', null); } } catch (e) { }
   };
   var origSetItem = Storage.prototype.setItem;
   Storage.prototype.setItem = function (k, v) {
@@ -297,7 +297,7 @@
     try {
       if (this === window.localStorage && k === lotsKey()) {
         var parsed = JSON.parse(v || '{}');
-        if (!parsed || !Object.keys(parsed).length) { knownLotTs = {}; lsSet(MARKS_KEY, {}); }   // reset / submit
+        if (!parsed || !Object.keys(parsed).length) { knownLotTs = {}; lsSet(MARKS_KEY, {}); lsSet('ncCountFrom', null); }   // reset / submit
         else scanLots(parsed);
       }
     } catch (e) { }
@@ -451,6 +451,7 @@
   function updateLiveQty() {
     var pq = $('ProcessQuantity');
     if (!pq || document.activeElement === pq) return;
+    if (!lsGet('ncCountFrom', null)) return;   // not counting before the Params tab is finished
     var all = marks(), lots = readLots(), openPieces = 0, any = false;
     NC.machines.forEach(function (m) {
       var ms = all[m] || [];
@@ -528,20 +529,50 @@
     var product = paramsFinished() ? scannedProduct() : '';
     if (product !== sessionProduct) { sessionProduct = product; sessionCycles = {}; }   // new run (or reset): count from 0
     if (!product || machineBlocked(m)) return;
+    var from = lsGet('ncCountFrom', null);
+    if (!from || from.product !== product) return;   // params just finished: counting starts at this reading
     sessionCycles[m] = (sessionCycles[m] || 0) + (st.total - prev.total);
     var c = lotCycles(m, st.total);
     showCycleRecorded(m, c != null ? c : sessionCycles[m]);
   }
   window.__dcpShowCycleRecorded = showCycleRecorded;   // test hook
 
+  // Counting starts when the Params tab is finished: at that moment every open lot's start reading moves to the
+  // counter value then, so cycles made before (setup / params) are not counted and the first pop-up shows 1.
+  // Done once per run (flag in localStorage, so a page reload does not restart the count); the flag is cleared
+  // only with the lots (reset / submit), and a new product starts a new count.
+  var COUNT_FROM_KEY = 'ncCountFrom';
+  function startCountingIfReady(states) {
+    var pf = paramsFinished(), flag = lsGet(COUNT_FROM_KEY, null);
+    if (!pf) return;   // may be false for a moment while the page restores itself: keep the flag
+    var product = scannedProduct();
+    if (flag && flag.product === product) return;
+    var all = marks(), nowIso = new Date().toISOString(), done = [];
+    NC.machines.forEach(function (m) {
+      var st = states[m];
+      if (!st || !st.auto) return;
+      (all[m] || []).forEach(function (mk) {
+        if (mk.end != null) return;
+        mk.start = st.total; mk.at = nowIso;
+      });
+      done.push(m + '=' + st.total);
+    });
+    if (!done.length) return;   // listener not reachable yet: try again on the next poll
+    lsSet(MARKS_KEY, all);
+    lsSet(COUNT_FROM_KEY, { product: product, at: nowIso });
+    console.log('[DCP NC] params finished: counting cycles from', done.join(', '));
+  }
+
   function poll() {
+    var states = {};
     Promise.all(NC.machines.map(function (m) {
       return fetchListenerState(m).then(function (st) {
+        states[m] = st;
         try { noticeCycles(m, st); } catch (e) { }
         NC.cycleStatus[m] = { auto: st.auto, total: st.total, at: Date.now() };
         return healStartReadings(m, st);
       });
-    })).then(updateLiveQty).catch(function () { });
+    })).then(function () { try { startCountingIfReady(states); } catch (e) { } }).then(updateLiveQty).catch(function () { });
   }
 
   /* ====================================================================== */
