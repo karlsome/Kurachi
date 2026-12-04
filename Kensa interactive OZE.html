@@ -260,7 +260,25 @@
         .cutter-line { margin-top: 10px; font-size: 0.82rem; font-weight: 700; color: var(--text-soft); display: flex; gap: 16px; flex-wrap: wrap; }
         .manual { margin-top: 12px; display: none; align-items: center; gap: 10px; }
         .manual.show { display: flex; }
-        .manual input { width: 140px; font-size: 1.2rem; font-weight: 800; padding: 8px 10px; border: 1.5px solid var(--border-strong); border-radius: 8px; text-align: right; }
+        /* tap field -> number keypad (same idea as DCP's tap-field + 数字キーパッド) */
+        .tap-num { min-width: 170px; min-height: 52px; font: inherit; font-size: 1.2rem; font-weight: 800; color: var(--text-main); background: var(--bg-surface); border: 1.5px solid var(--border-strong); border-radius: 10px; padding: 8px 44px 8px 14px; text-align: right; cursor: pointer;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='22' fill='none' stroke='%23E0900E' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 14px center; background-size: 20px; }
+        .tap-num.empty { color: var(--text-muted); font-size: 0.95rem; font-weight: 700; }
+        .tap-num:active { background-color: var(--bg-subtle); }
+        .kp { position: fixed; inset: 0; background: rgba(16, 24, 40, .45); display: none; align-items: center; justify-content: center; z-index: 60; padding: 16px; }
+        .kp.show { display: flex; }
+        .kp .kp-box { background: var(--bg-surface); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow-pop); width: 340px; max-width: 100%; padding: 20px; }
+        .kp .kp-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+        .kp h4 { font-size: 1.15rem; font-weight: 900; margin: 0; }
+        .kp .kp-x { border: 0; background: none; font-size: 1.8rem; line-height: 1; color: var(--text-muted); cursor: pointer; padding: 0 4px; }
+        .kp .kp-disp { background: var(--bg-subtle); border: 2px solid var(--kensa); border-radius: 10px; padding: 12px 14px; text-align: right; font-size: 1.9rem; font-weight: 800; font-variant-numeric: tabular-nums; min-height: 62px; margin-bottom: 14px; }
+        .kp .kp-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+        .kp .kp-grid button { min-height: 58px; font: inherit; font-size: 1.5rem; font-weight: 800; color: var(--text-main); background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 10px; cursor: pointer; }
+        .kp .kp-grid button:active { background: var(--bg-inset); }
+        .kp .kp-grid button.kp-c { color: var(--red); }
+        .kp .kp-ok { width: 100%; margin-top: 14px; min-height: 56px; font: inherit; font-size: 1.15rem; font-weight: 900; color: #fff; background: var(--kensa); border: 0; border-radius: 10px; cursor: pointer; }
+        .kp .kp-ok:active { background: var(--kensa-hover); }
+        .kp .kp-live { width: 100%; margin-top: 10px; min-height: 46px; font: inherit; font-weight: 800; color: var(--text-muted); background: none; border: 1.5px solid var(--border); border-radius: 10px; cursor: pointer; }
         .manual span { font-weight: 800; color: var(--text-muted); font-size: 0.85rem; }
 
         .defects { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
@@ -476,7 +494,7 @@
                     <div class="cutter-line" id="cutterLine"></div>
                     <div class="manual" id="manualRow">
                         <span id="lManual">受入数（手入力）</span>
-                        <input id="manualInput" type="number" inputmode="numeric" min="0">
+                        <button type="button" class="tap-num" id="manualInput"></button>
                     </div>
                 </div>
                 <div class="card">
@@ -600,11 +618,23 @@
         <button type="button" class="btn alert block" id="wClose" style="margin-top:10px">閉じる</button>
     </div></div>
     <div class="modal" id="mdl"><div class="dlg"><h4 id="mdlTitle"></h4><div id="mdlBody" class="body"></div><div class="btns" id="mdlBtns"></div></div></div>
+    <div class="kp" id="kp"><div class="kp-box">
+        <div class="kp-head"><h4 id="kpTitle"></h4><button type="button" class="kp-x" id="kpX" aria-label="close">&times;</button></div>
+        <div class="kp-disp" id="kpDisp"></div>
+        <div class="kp-grid" id="kpGrid">
+            <button type="button" data-k="7">7</button><button type="button" data-k="8">8</button><button type="button" data-k="9">9</button>
+            <button type="button" data-k="4">4</button><button type="button" data-k="5">5</button><button type="button" data-k="6">6</button>
+            <button type="button" data-k="1">1</button><button type="button" data-k="2">2</button><button type="button" data-k="3">3</button>
+            <button type="button" data-k="C" class="kp-c">C</button><button type="button" data-k="0">0</button><button type="button" data-k="B" aria-label="backspace">&#9003;</button>
+        </div>
+        <button type="button" class="kp-ok" id="kpOk"></button>
+        <button type="button" class="kp-live" id="kpLive"></button>
+    </div></div>
     <div class="toast" id="toast"></div>
     <div class="busy" id="busy"><span id="busyText">…</span></div>
 
     <script src="html5-qrcode.min.js"></script>
-    <script src="Kensa interactive OZE.js?v=4"></script>
+    <script src="Kensa interactive OZE.js?v=5"></script>
 </body>
 
 </html>

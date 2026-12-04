@@ -158,7 +158,11 @@
     srcManual: ['手入力', 'typed'],
     srcFinal: ['切断の提出データ', 'from the cutter\'s submit'],
     srcWait: ['切断機の数待ち', 'waiting for the cutter'],
-    manual: ['受入数（手入力）', 'Received (typed)'],
+    manual: ['受入数（手入力）', 'Received (manual)'],
+    manualTap: ['タップして入力', 'Tap to enter'],
+    kpTitle: ['受入数を入力', 'Enter received quantity'],
+    kpOk: ['確認', 'OK'],
+    kpLive: ['手入力をやめて切断機の数に戻す', 'Clear and use the cutter count'],
     cutterPieces: ['切断 {0} 個', 'Cut {0}'],
     cutterNg: ['切断不良 {0}', 'Cutter NG {0}'],
     cutterWorker: ['切断者 {0}', 'Cutter {0}'],
@@ -306,7 +310,7 @@
     newbie: 'Novo', noWorkers: 'Nenhum trabalhador encontrado',
     qty: 'Quantidade', received: 'Recebido', kensaNg: 'NG da inspeção', good: 'Boas',
     srcLive: 'ao vivo do cortador', srcManual: 'digitado', srcFinal: 'do envio do cortador', srcWait: 'aguardando o cortador',
-    manual: 'Recebido (digitado)', cutterPieces: 'Cortadas {0}', cutterNg: 'NG do cortador {0}', cutterWorker: 'Cortador {0}', lots: 'Lotes {0}',
+    manual: 'Recebido (manual)', manualTap: 'Toque para digitar', kpTitle: 'Digite a quantidade recebida', kpOk: 'Confirmar', kpLive: 'Limpar e usar a contagem do cortador', cutterPieces: 'Cortadas {0}', cutterNg: 'NG do cortador {0}', cutterWorker: 'Cortador {0}', lots: 'Lotes {0}',
     defects: 'Defeitos', defectsSub: 'toque = +1', defectsNone: 'A lista de defeitos aparece quando o produto é conhecido',
     defectsFail: 'Não foi possível carregar a lista de defeitos (tentando de novo)',
     info: 'Inspeção', startTime: 'Hora de início', date: 'Data', photo: 'Foto da primeira peça', optional: 'opcional',
@@ -391,6 +395,43 @@
       });
       $('mdl').classList.add('show');
     });
+  }
+
+  /* ---------------- number keypad (tap field -> keypad, like DCP) ---------------- */
+  var kpDone = null, kpVal = '';
+  function kpShow() { $('kpDisp').textContent = kpVal; }
+  function kpClose() { $('kp').classList.remove('show'); kpDone = null; document.removeEventListener('keydown', kpKey, true); }
+  function kpPress(k) {
+    if (k === 'C') kpVal = '';
+    else if (k === 'B') kpVal = kpVal.slice(0, -1);
+    else if (/^[0-9]$/.test(k) && kpVal.length < 6) kpVal = (kpVal === '0' ? '' : kpVal) + k;
+    kpShow();
+  }
+  function kpOk() { var cb = kpDone; kpClose(); if (cb) cb(kpVal === '' ? null : num(kpVal)); }
+  function kpKey(e) {
+    if (!$('kp').classList.contains('show')) return;
+    if (/^[0-9]$/.test(e.key)) kpPress(e.key);
+    else if (e.key === 'Backspace') kpPress('B');
+    else if (e.key === 'Delete' || e.key === 'c' || e.key === 'C') kpPress('C');
+    else if (e.key === 'Enter') kpOk();
+    else if (e.key === 'Escape') kpClose();
+    else return;
+    e.preventDefault(); e.stopPropagation();
+  }
+  // done(value | null); null = cleared (back to the cutter's count)
+  function openKeypad(title, current, done) {
+    kpDone = done; kpVal = current != null ? String(current) : '';
+    $('kpTitle').textContent = title; $('kpOk').textContent = t('kpOk'); $('kpLive').textContent = t('kpLive');
+    $('kpLive').style.display = current != null ? '' : 'none';
+    kpShow(); $('kp').classList.add('show');
+    document.addEventListener('keydown', kpKey, true);
+  }
+  function wireKeypad() {
+    $('kpGrid').onclick = function (ev) { var b = ev.target.closest('[data-k]'); if (b) kpPress(b.getAttribute('data-k')); };
+    $('kpOk').onclick = kpOk;
+    $('kpX').onclick = kpClose;
+    $('kpLive').onclick = function () { kpVal = ''; kpOk(); };
+    $('kp').onclick = function (ev) { if (ev.target === this) kpClose(); };
   }
 
   /* ---------------- state ---------------- */
@@ -1298,7 +1339,8 @@
       $('cutterLine').textContent = parts.join('   ·   ');
       var showManual = !S.finalPress && (!L || L.source === 'none' || S.manualReceived != null);
       $('manualRow').classList.toggle('show', showManual);
-      var mi = $('manualInput'); if (document.activeElement !== mi) mi.value = S.manualReceived != null ? S.manualReceived : '';
+      var mi = $('manualInput'), hasM = S.manualReceived != null;
+      mi.textContent = hasM ? String(S.manualReceived) : t('manualTap'); mi.classList.toggle('empty', !hasM);
       // banners
       var bn = $('bnRun'), msg = '', kind = 'warn';
       var live = view.live;
@@ -2077,8 +2119,9 @@
     $('boxList').onclick = function (ev) { var x = ev.target.closest('[data-rp]'); if (x && BOXMODE) reprintDone(+x.getAttribute('data-rp')); };
     $('btnHandover').onclick = handover;
     $('btnReset').onclick = reset;
-    $('manualInput').oninput = function () {
-      var v = this.value.trim(); S.manualReceived = v === '' ? null : num(v); save(); render(); scheduleHeartbeat();
+    wireKeypad();
+    $('manualInput').onclick = function () {
+      openKeypad(t('kpTitle'), S.manualReceived, function (v) { S.manualReceived = v; save(); render(); scheduleHeartbeat(); });
     };
     $('fStart').onchange = function () { S.timeStart = this.value; save(); scheduleHeartbeat(); };
     $('fDate').onchange = function () { S.date = this.value; save(); scheduleHeartbeat(); };
