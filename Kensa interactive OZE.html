@@ -90,8 +90,54 @@
         .tab-panels { display: flex; height: 100%; transition: transform .35s cubic-bezier(0.4, 0, 0.2, 1); transform: translate3d(0, 0, 0); }
         .tab-panel { height: 100%; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 18px 18px calc(64px + env(safe-area-inset-bottom, 0px)); }
         .tab-panel .wrap { max-width: 980px; margin: 0 auto; }
-        .wcard h2 { font-size: 1.35rem; font-weight: 900; margin-bottom: 6px; }
-        .wcard p.lead { color: var(--text-muted); font-weight: 700; margin-bottom: 18px; }
+        /* inspector step: DCP interactive step 0 card + worker modal */
+        .step-card { max-width: 640px; margin: 0 auto 20px; border-radius: 12px; padding: 20px; }
+        .step-title { font-size: 1.15rem; font-weight: 700; text-align: center; margin-bottom: 20px; color: var(--brand); }
+        .step-state { display: none; flex-direction: column; align-items: center; gap: 15px; width: 100%; }
+        .step-state.show { display: flex; }
+        .step-confirm { font-size: 1.1rem; margin: 0; text-align: center; line-height: 1.5; }
+        .step-confirm strong { color: var(--brand); font-size: 1.4rem; display: block; margin: 8px 0; white-space: pre-line; line-height: 1.6; }
+        .step-prompt { font-size: 1rem; margin: 0; text-align: center; }
+        .step-row { display: flex; gap: 10px; width: 100%; margin-top: 10px; }
+        .wslots { width: 100%; display: flex; flex-direction: column; gap: 10px; }
+        .wslot { display: flex; gap: 8px; align-items: center; width: 100%; }
+        .wslot .tap-field {
+            flex: 1; margin: 0; background: #f8f9fa; cursor: pointer; font-weight: 700; border: 1px solid #e6e8ef; border-radius: 10px;
+            padding: 12px; font-size: 1rem; text-align: left; color: var(--text-main); min-height: 48px; display: flex; align-items: center; gap: 8px;
+        }
+        .wslot .tap-field.empty { color: var(--text-soft); font-weight: 600; }
+        .wslot .tap-field .nb { font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; background: var(--amber-soft); color: var(--amber); }
+        .wslot .rm { padding: 8px 14px; font-weight: 800; font-size: 1.1rem; border-radius: 10px; min-width: 44px; min-height: 48px; background: var(--red); color: #fff; border: 0; }
+        .plus { font-size: 1.2rem; font-weight: 800; }
+        .btn.alert { background: var(--red); color: #fff; }
+        .btn.ghost.block { justify-content: center; }
+        #wModal { z-index: 55; }
+        #wModal .wpick {
+            background: var(--bg-surface); border: 1px solid var(--border); border-radius: 12px; padding: 24px; box-shadow: var(--shadow-pop);
+            width: 100%; max-width: 580px; max-height: 86vh; overflow-y: auto; display: flex; flex-direction: column;
+        }
+        #wModal h2 { font-size: 1.25rem; font-weight: 800; text-align: center; margin-bottom: 20px; }
+        .wpick-list { max-height: 50vh; overflow-y: auto; padding-top: 8px; }
+        .worker-section { margin-bottom: 18px; }
+        .worker-section-header { font-size: 0.78rem; font-weight: 800; letter-spacing: 0.03em; padding: 6px 14px; border-radius: 999px; display: inline-block; margin-bottom: 12px; background: var(--blue); color: #fff; }
+        .recent-section .worker-section-header { background: var(--amber); }
+        .worker-names-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+        .worker-name-btn {
+            width: 100%; min-height: 58px; padding: 12px 14px; font-size: 1rem; font-weight: 700; display: flex; flex-direction: column; align-items: center;
+            justify-content: center; text-align: center; gap: 4px; background: var(--bg-surface); border: 1px solid var(--border-strong); color: var(--text-main);
+            border-radius: var(--btn-radius); position: relative;
+        }
+        .worker-name-btn:active { transform: scale(0.97); }
+        .recent-section .worker-name-btn { background: var(--amber-soft); border-color: #EAD2A0; color: #8A5A00; }
+        .worker-name-btn.is-disabled-selected { opacity: 0.42; background: #f1f5f9; border-color: #cbd5e1; color: #94a3b8; pointer-events: none; }
+        .worker-name-btn .nb { font-size: 0.68rem; padding: 1px 7px; border-radius: 999px; background: var(--amber-soft); color: var(--amber); border: 1px solid #EAD2A0; }
+        .wcell { position: relative; }
+        .delete-recent-btn {
+            position: absolute; top: -7px; right: -7px; width: 26px; height: 26px; border-radius: 50%; background: var(--red); color: #fff;
+            border: 2px solid var(--bg-surface); font-size: 0.9rem; font-weight: 700; line-height: 1; z-index: 1;
+        }
+        .wmanual { display: flex; gap: 8px; margin-top: 12px; }
+        .wmanual input { flex: 1; font-size: 1rem; padding: 10px 12px; border: 1.5px solid var(--border-strong); border-radius: 10px; }
         .boxacts { margin-top: 12px; }
         .boxacts .btn:only-child { grid-column: 1 / -1; }
         .card { background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; box-shadow: var(--shadow-card); margin-bottom: 16px; }
@@ -158,7 +204,6 @@
         body.mode-box .boxmode-only { display: block; }
         body.mode-sai .sai-only { display: block; }
         body.mode-box #btnHandover, body.mode-box #manualRow, body.mode-box #bnRun, body.mode-box #bnInfo { display: none !important; }
-        .tab-panel .names { max-height: none; }
         .scanrow { display: flex; gap: 10px; align-items: stretch; }
         .scanrow .btn { flex: 0 0 auto; }
         .scanrow input { flex: 1; min-width: 0; font-size: 1rem; padding: 10px 12px; border: 1.5px solid var(--border-strong); border-radius: 10px; }
@@ -261,16 +306,24 @@
     <div class="tab-viewport" id="tabView">
         <div class="tab-panels" id="tabPanels">
 
-            <!-- 1. inspector -->
+            <!-- 1. inspector: same step card as DCP interactive's step 0 (作業者確認) -->
             <section class="tab-panel" id="panel-worker" data-tab="worker"><div class="wrap">
-                <div class="card wcard">
-                    <h2 id="wTitle">検査者を選んでください</h2>
-                    <p class="lead" id="wLead">名前をタップ（2人まで）</p>
-                    <input class="search" id="wSearch" type="search" autocomplete="off">
-                    <div class="names" id="wNames"></div>
-                    <div class="foot">
-                        <span class="muted-note" id="wSel"></span>
-                        <button class="btn primary" id="wStart" type="button" disabled>開始</button>
+                <div class="card step-card">
+                    <h2 class="step-title" id="wTitle">検査者確認</h2>
+                    <!-- confirm: inspectors already chosen -->
+                    <div class="step-state" id="wConfirm">
+                        <p class="step-confirm"><span id="wConfirmPre">検査を続ける検査者は</span><strong id="wCurrent"></strong><span id="wConfirmPost">ですか？</span></p>
+                        <div class="step-row">
+                            <button type="button" class="btn ghost" id="wChange" style="flex:1">変更</button>
+                            <button type="button" class="btn primary" id="wYes" style="flex:2">はい</button>
+                        </div>
+                    </div>
+                    <!-- select: one tap field per inspector -->
+                    <div class="step-state" id="wSelect">
+                        <p class="step-prompt" id="wLead">検査者を選択してください / Select Inspector(s)</p>
+                        <div class="wslots" id="wSlots"></div>
+                        <button type="button" class="btn ghost block" id="wAdd"><b class="plus">+</b> <span id="wAddText">検査者を追加</span></button>
+                        <button type="button" class="btn primary block" id="wStart">次へ</button>
                     </div>
                 </div>
             </div></section>
@@ -384,6 +437,17 @@
         <div class="muted-note" id="scanMsg" style="color:var(--red);min-height:18px;margin-top:8px;"></div>
         <div class="qtyrow"><input id="scanManual" type="text" autocomplete="off"></div>
         <div class="btns"><button class="btn primary block" id="scanOk" type="button">OK</button><button class="btn ghost block" id="scanCancel" type="button"></button></div>
+    </div></div>
+    <!-- inspector picker (same look as DCP interactive #workerNameModal) -->
+    <div class="modal" id="wModal"><div class="wpick">
+        <h2 id="wPickTitle">検査者を選択</h2>
+        <div class="wpick-list" id="wNames"></div>
+        <div class="wmanual" id="wManualRow" style="display:none">
+            <input id="wManualInput" type="text" autocomplete="off">
+            <button type="button" class="btn primary" id="wManualOk">OK</button>
+        </div>
+        <button type="button" class="btn ghost block" id="wManualBtn" style="margin-top:15px">手動入力</button>
+        <button type="button" class="btn alert block" id="wClose" style="margin-top:10px">閉じる</button>
     </div></div>
     <div class="modal" id="mdl"><div class="dlg"><h4 id="mdlTitle"></h4><div id="mdlBody" class="body"></div><div class="btns" id="mdlBtns"></div></div></div>
     <div class="toast" id="toast"></div>

@@ -56,7 +56,7 @@
     titleSai: ['再検査', 'Re-inspection (sai)'],
     boxCardTitle: ['箱', 'Box'],
     tabWorker: ['検査者', 'Inspector'], tabBox: ['箱', 'Box'], tabKensa: ['検査', 'Inspect'], tabLabel: ['ラベル', 'Labels'], tabSubmit: ['提出', 'Submit'],
-    lockWorker: ['先に検査者を選んで「開始」を押してください', 'Choose the inspector and press Start first'],
+    lockWorker: ['先に検査者を選んで「次へ」を押してください', 'Choose the inspector and press Next first'],
     lockBox: ['先に箱をスキャンしてください', 'Scan a box first'],
     lockProduct: ['切断機の製品を待っています', 'Waiting for the cutter\'s product'],
     toKensa: ['検査へ →', 'Inspect →'],
@@ -115,11 +115,23 @@
     sumIn: ['受入合計', 'Total in'],
     noneDone: ['完了した箱がありません', 'No finished box yet'],
     openBoxSubmit: ['作業中の箱があります。この箱は提出に含まれません。', 'A box is still open: it is not part of this submit.'],
-    pickTitle: ['検査者を選んでください', 'Choose the inspector'],
-    pickLead: ['名前をタップ（2人まで）', 'Tap your name (up to 2)'],
-    search: ['名前で検索', 'Search name'],
-    start: ['開始', 'Start'],
-    selected: ['選択: {0}', 'Selected: {0}'],
+    pickTitle: ['検査者確認', 'Inspector check'],
+    pickLead: ['検査者を選択してください / Select Inspector(s)', 'Select inspector(s)'],
+    confirmPre: ['検査を続ける検査者は', 'Continue inspecting as'],
+    confirmPost: ['ですか？', '?'],
+    changeBtn: ['変更', 'Change'],
+    yes: ['はい', 'Yes'],
+    slotPh: ['👤 検査者 {0} を選択...', '👤 Select inspector {0}...'],
+    addWorker: ['検査者を追加 (Add Inspector)', 'Add inspector'],
+    start: ['次へ', 'Next'],
+    pickModal: ['検査者を選択', 'Select Inspector'],
+    recentHdr: ['最近使用 / Recent', 'Recent'],
+    allHdr: ['すべての作業者 / All Workers', 'All workers'],
+    manualName: ['手動入力', 'Manual entry'],
+    manualPh: ['名前を入力', 'Type a name'],
+    close: ['閉じる', 'Close'],
+    dupWorker: ['⚠️ {0} は既に選択されています', '⚠️ {0} is already selected'],
+    needWorker: ['検査者を選択してください', 'Select an inspector'],
     newbie: ['新人', 'New'],
     noWorkers: ['作業者が見つかりません', 'No workers found'],
     qty: ['数量', 'Quantity'],
@@ -640,49 +652,94 @@
     ]);
   }
 
-  /* ---------------- worker step ---------------- */
-  var allWorkers = [], pick = [];
+  /* ---------------- worker step (same flow + look as DCP interactive step 0) ---------------- */
+  // confirm state (inspectors known: はい / 変更) or select state (one tap field per inspector, + add, 次へ);
+  // names come from a picker modal with 最近使用 and すべての作業者 sections, 手動入力 and 閉じる.
+  var allWorkers = [], pick = [], slotIdx = 0, wState = 'select';
   function recent() { try { return JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); } catch (e) { return []; } }
   function addRecent(names) {
     var r = names.concat(recent().filter(function (n) { return names.indexOf(n) < 0; })).slice(0, 8);
     try { localStorage.setItem(RECENT_KEY, JSON.stringify(r)); } catch (e) { }
   }
+  function removeRecent(name) {
+    try { localStorage.setItem(RECENT_KEY, JSON.stringify(recent().filter(function (n) { return n !== name; }))); } catch (e) { }
+  }
+  function isNewbie(name) { return allWorkers.some(function (w) { return w.name === name && w.needsSaiKensa; }); }
+  async function loadWorkers() {
+    if (allWorkers.length) return;
+    try {
+      var r = await api('GET', '/api/oze-kensa/workers?factory=' + encodeURIComponent(FACTORY));
+      if (r.ok && Array.isArray(r.body)) allWorkers = r.body;
+      setLink(r.ok);
+    } catch (e) { setLink(false); }
+  }
   async function showWorkerStep() {
-    phase = 'worker'; show('scrWorker'); pick = S.workers.slice(); renderWorkers();
-    if (!allWorkers.length) {
-      try {
-        var r = await api('GET', '/api/oze-kensa/workers?factory=' + encodeURIComponent(FACTORY));
-        if (r.ok && Array.isArray(r.body)) allWorkers = r.body;
-        setLink(r.ok);
-      } catch (e) { setLink(false); }
-      renderWorkers();
-    }
+    phase = 'worker'; show('scrWorker');
+    pick = S.workers.length ? S.workers.slice() : [''];
+    wState = S.workers.length ? 'confirm' : 'select';
+    render();
+    await loadWorkers();
+    renderWorkers();
   }
   function renderWorkers() {
-    var term = ($('wSearch').value || '').trim().toLowerCase();
-    var rec = recent();
-    var list = allWorkers.slice().sort(function (a, b) {
-      var ra = rec.indexOf(a.name), rb = rec.indexOf(b.name);
-      if (ra >= 0 || rb >= 0) return (ra < 0 ? 99 : ra) - (rb < 0 ? 99 : rb);
-      return a.name.localeCompare(b.name, 'ja');
-    }).filter(function (w) { return !term || w.name.toLowerCase().indexOf(term) >= 0; });
-    var box = $('wNames');
-    box.innerHTML = list.length ? '' : '<div class="muted-note">' + esc(t('noWorkers')) + '</div>';
-    list.forEach(function (w) {
-      var el = document.createElement('button'); el.type = 'button';
-      el.className = 'name' + (pick.indexOf(w.name) >= 0 ? ' sel' : '') + (rec.indexOf(w.name) >= 0 ? ' recent' : '');
-      el.innerHTML = '<span>' + esc(w.name) + '</span>' + (w.needsSaiKensa ? '<span class="nb">' + esc(t('newbie')) + '</span>' : '');
-      el.onclick = function () {
-        var i = pick.indexOf(w.name);
-        if (i >= 0) pick.splice(i, 1); else { if (pick.length >= MAX_WORKERS) pick.shift(); pick.push(w.name); }
-        renderWorkers();
-      };
-      box.appendChild(el);
+    $('wTitle').textContent = t('pickTitle');
+    $('wConfirm').classList.toggle('show', wState === 'confirm');
+    $('wSelect').classList.toggle('show', wState === 'select');
+    $('wConfirmPre').textContent = t('confirmPre'); $('wConfirmPost').textContent = t('confirmPost');
+    $('wCurrent').textContent = S.workers.join('\n');
+    $('wChange').textContent = t('changeBtn'); $('wYes').textContent = t('yes');
+    $('wLead').textContent = t('pickLead'); $('wAddText').textContent = t('addWorker'); $('wStart').textContent = t('start');
+    if (!pick.length) pick = [''];
+    var box = $('wSlots'); box.innerHTML = '';
+    pick.forEach(function (name, i) {
+      var row = document.createElement('div'); row.className = 'wslot';
+      var f = document.createElement('button'); f.type = 'button'; f.className = 'tap-field' + (name ? '' : ' empty');
+      f.innerHTML = name ? esc(name) + (isNewbie(name) ? ' <span class="nb">' + esc(t('newbie')) + '</span>' : '') : esc(t('slotPh', i + 1));
+      f.onclick = function () { openPicker(i); };
+      row.appendChild(f);
+      if (pick.length > 1) {
+        var rm = document.createElement('button'); rm.type = 'button'; rm.className = 'rm'; rm.textContent = '✕';
+        rm.onclick = function () { pick.splice(i, 1); renderWorkers(); };
+        row.appendChild(rm);
+      }
+      box.appendChild(row);
     });
-    $('wSel').textContent = pick.length ? t('selected', pick.join(', ')) : '';
-    $('wStart').disabled = !pick.length;
+    $('wAdd').style.display = pick.length >= MAX_WORKERS ? 'none' : '';
+    if ($('wModal').classList.contains('show')) renderPicker();
+  }
+  function openPicker(i) {
+    slotIdx = i; $('wManualRow').style.display = 'none'; $('wManualInput').value = '';
+    $('wModal').classList.add('show'); renderPicker();
+    loadWorkers().then(renderPicker);
+  }
+  function closePicker() { $('wModal').classList.remove('show'); }
+  function choose(name) {
+    name = String(name || '').trim(); if (!name) return;
+    var dup = pick.some(function (n, j) { return j !== slotIdx && n && n.toLowerCase() === name.toLowerCase(); });
+    if (dup) return toast(t('dupWorker', name), 3000);
+    pick[slotIdx] = name; closePicker(); renderWorkers();
+  }
+  function renderPicker() {
+    $('wPickTitle').textContent = t('pickModal'); $('wManualBtn').textContent = t('manualName'); $('wClose').textContent = t('close');
+    $('wManualInput').placeholder = t('manualPh');
+    var taken = pick.filter(function (n, j) { return n && j !== slotIdx; });
+    var cell = function (name, withDelete) {
+      var b = '<button type="button" class="worker-name-btn' + (taken.indexOf(name) >= 0 ? ' is-disabled-selected' : '') + '" data-name="' + esc(name) + '"><span>' + esc(name) + '</span>' +
+        (isNewbie(name) ? '<span class="nb">' + esc(t('newbie')) + '</span>' : '') + '</button>';
+      return '<div class="wcell">' + b + (withDelete ? '<button type="button" class="delete-recent-btn" data-del="' + esc(name) + '">×</button>' : '') + '</div>';
+    };
+    var names = allWorkers.map(function (w) { return w.name; }).sort(function (a, b) { return a.localeCompare(b, 'ja'); });
+    var rec = recent().filter(function (n) { return !allWorkers.length || names.indexOf(n) >= 0; });
+    var html = '';
+    if (rec.length) html += '<div class="worker-section recent-section"><div class="worker-section-header">' + esc(t('recentHdr')) + '</div><div class="worker-names-grid">' + rec.map(function (n) { return cell(n, true); }).join('') + '</div></div>';
+    html += '<div class="worker-section"><div class="worker-section-header">' + esc(t('allHdr')) + '</div><div class="worker-names-grid">' +
+      (names.length ? names.map(function (n) { return cell(n, false); }).join('') : '<div class="muted-note">' + esc(allWorkers.length ? t('noWorkers') : '…') + '</div>') + '</div></div>';
+    $('wNames').innerHTML = html;
   }
   async function confirmWorkers() {
+    var names = pick.map(function (n) { return String(n || '').trim(); }).filter(Boolean);
+    if (!names.length) return toast(t('needWorker'), 3000);
+    pick = names;
     var changed = S.workers.join('|') !== pick.join('|');
     if (changed && S.sessionId) {
       // a session is tied to its inspectors (new-staff rule): end the old empty one, start a new one
@@ -712,11 +769,10 @@
     $('hMachine').textContent = UNIT || '—';
     if (linkOk !== null) $('hLinkText').textContent = linkOk ? t('linkOk') : t('linkBad');
     // static labels
-    [['wTitle', 'pickTitle'], ['wLead', 'pickLead'], ['wStart', 'start'], ['nTitle', 'qty'], ['lReceived', 'received'], ['lNg', 'kensaNg'],
+    [['nTitle', 'qty'], ['lReceived', 'received'], ['lNg', 'kensaNg'],
      ['lGood', 'good'], ['lManual', 'manual'], ['dTitle', 'defects'], ['dSub', 'defectsSub'], ['iTitle', 'info'], ['lStart', 'startTime'],
      ['lDate', 'date'], ['lPhoto', 'photo'], ['lOpt', 'optional'], ['lComment', 'comment'], ['btnSubmit', 'submit'], ['btnWorker', 'changeWorker'],
      ['btnReset', 'reset']].forEach(function (p) { $(p[0]).textContent = t(p[1]); });
-    $('wSearch').placeholder = t('search');
     var wc = $('hWorker');
     if (S.workers.length && phase === 'main') {
       wc.style.display = ''; wc.innerHTML = '👤 ' + esc(S.workers.join(', ')) + (S.needsSai ? ' <span class="newbie">' + esc(t('newbie')) + '</span>' : '');
@@ -1437,8 +1493,24 @@
   /* ---------------- wiring ---------------- */
   function wire() {
     $('hLang').onclick = function () { try { localStorage.setItem('appLanguage', lang() === 'en' ? 'ja' : 'en'); } catch (e) { } render(); };
-    $('wSearch').oninput = renderWorkers;
     $('wStart').onclick = confirmWorkers;
+    $('wYes').onclick = function () { pick = S.workers.slice(); confirmWorkers(); };
+    $('wChange').onclick = function () { wState = 'select'; pick = S.workers.length ? S.workers.slice() : ['']; renderWorkers(); };
+    $('wAdd').onclick = function () {
+      pick = pick.filter(function (n) { return n; });
+      if (pick.length >= MAX_WORKERS) return;
+      pick.push(''); renderWorkers(); openPicker(pick.length - 1);
+    };
+    $('wClose').onclick = closePicker;
+    $('wModal').onclick = function (ev) { if (ev.target === this) closePicker(); };
+    $('wNames').onclick = function (ev) {
+      var d = ev.target.closest('[data-del]');
+      if (d) { removeRecent(d.getAttribute('data-del')); return renderPicker(); }
+      var b = ev.target.closest('[data-name]'); if (b) choose(b.getAttribute('data-name'));
+    };
+    $('wManualBtn').onclick = function () { $('wManualRow').style.display = 'flex'; $('wManualInput').focus(); };
+    $('wManualOk').onclick = function () { choose($('wManualInput').value); };
+    $('wManualInput').onkeydown = function (e) { if (e.key === 'Enter') choose(this.value); };
     $('btnSubmit').onclick = function () { if (BOXMODE) submitBoxes(); else submit(); };
     $('btnPrint').onclick = function () { if (BOXMODE) finishBox(); else printBox(); };
     $('btnPrintQuick').onclick = function () { $('btnPrint').click(); };
