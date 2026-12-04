@@ -185,7 +185,7 @@
       '#ozeInlineKensaNote { display:none; border-radius:14px; border:1.5px solid #bfe6d4; background:#E7F5EF; color:#136b49;' +
       ' padding:12px 14px; font-weight:800; align-items:center; gap:10px; line-height:1.35; }' +
       'body.oze-inline-kensa #ozeInlineKensaNote { display:flex; }' +
-      '#ozeInlineKensaNote .ik-ico { font-size:1.6rem; }' +
+      '#ozeInlineKensaNote .ik-ico { display:flex; } #ozeInlineKensaNote .ik-ico svg { width:26px; height:26px; stroke:currentColor; stroke-width:1.8; fill:none; stroke-linecap:round; stroke-linejoin:round; }' +
       '#ozeInlineKensaNote small { display:block; font-weight:700; color:#3f7a62; font-size:.8rem; }' +
       '#ozeInlineKensaNote.stale { border-color:#f2cd8b; background:#FBF0DC; color:#8a5a06; }' +
       '#ozeInlineKensaNote.stale small { color:#8a5a06; }';
@@ -206,7 +206,9 @@
     if (!note || !k) return;
     var who = (k.workers || []).join(', ');
     note.classList.toggle('stale', !!k.stale);
-    note.innerHTML = '<span class="ik-ico">' + (k.stale ? '⏸' : '🔍') + '</span><span>' +
+    note.innerHTML = '<span class="ik-ico"><svg viewBox="0 0 24 24">' + (k.stale
+      ? '<circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/>'
+      : '<path d="M9 3h6"/><path d="M10 3v6L5 18a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3L14 9V3"/>') + '</svg></span><span>' +
       (k.stale ? esc(tr('検査タブレットが止まっています', 'The kensa tablet has stopped'))
         : esc(tr('ラベルは検査が印刷します', 'Kensa prints the labels'))) +
       '<small>' + esc(tr('インライン検査', 'Inline kensa')) + (who ? ': ' + esc(who) : '') + '</small></span>';
@@ -373,7 +375,7 @@
     }
     var c = dkState().counts || {}, h = dkState().handover;
     box.innerHTML = '<div class="dk-head"><span>' + esc(tr('検査不良', 'Kensa defects')) + '</span><b>' + dkTotal() + '</b></div>' +
-      (h ? '<div class="dk-ho">🤝 ' + esc(tr('インライン検査から引き継ぎ', 'Taken over from inline kensa')) + ' · ' +
+      (h ? '<div class="dk-ho">' + esc(tr('インライン検査から引き継ぎ', 'Taken over from inline kensa')) + ' · ' +
         esc(tr('検査済み', 'already inspected')) + ' ' + int(h.qtyTaken) + ' · ' + esc(tr('不良', 'NG')) + ' ' + int(h.ngTaken) + '</div>' : '') +
       '<div class="dk-grid">' + dkList.map(function (d) {
         var n = int(c[d.id]);
