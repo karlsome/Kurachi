@@ -301,6 +301,13 @@
             background: var(--bg-surface); font-size: 1.1rem; font-weight: 900; color: var(--red); border-color: #F4C9CB; display: none;
         }
         .dtile.has .dminus { display: block; }
+        /* image preview (same as DCP interactive) */
+        .img-preview-modal { position: fixed; inset: 0; z-index: 1000; display: none; flex-direction: column; align-items: center; justify-content: center; background: rgba(16, 24, 40, 0.88); padding: 20px; box-sizing: border-box; overflow: hidden; }
+        .img-preview-modal.open { display: flex; }
+        .img-preview-modal img { max-width: 90vw; max-height: 72vh; object-fit: contain; border-radius: 14px; box-shadow: 0 20px 40px rgba(0,0,0,0.3); background: #fff; }
+        .img-preview-modal .img-preview-close { position: absolute; top: 18px; right: 20px; width: 44px; height: 44px; border-radius: 50%; border: none; background: rgba(255, 255, 255, 0.2); color: #fff; font-size: 1.6rem; cursor: pointer; line-height: 1; z-index: 2; }
+        #imgPreviewTitle { position: absolute; top: 20px; left: 50%; transform: translateX(-50%); color: #fff; font-size: 1.1rem; font-weight: 800; text-align: center; max-width: 70vw; word-break: break-word; line-height: 1.35; background: rgba(0,0,0,0.72); padding: 8px 20px; border-radius: 12px; pointer-events: none; border: 1px solid rgba(255,255,255,0.2); }
+        #sbImage, #photoImg, img.prod-info-thumb { cursor: zoom-in; }
         .muted-note { color: var(--text-soft); font-weight: 700; font-size: 0.85rem; }
 
         .field { margin-bottom: 12px; }
@@ -638,6 +645,12 @@
         <button type="button" class="kp-ok" id="kpOk"></button>
         <button type="button" class="kp-live" id="kpLive"></button>
     </div></div>
+    <!-- image preview (same as DCP interactive) -->
+    <div id="imgPreviewModal" class="img-preview-modal">
+        <button type="button" class="img-preview-close" id="imgPreviewClose">&times;</button>
+        <div id="imgPreviewTitle" style="display:none"></div>
+        <img id="imgPreviewTarget" src="" alt="preview">
+    </div>
     <div class="toast" id="toast"></div>
     <div class="busy" id="busy"><span id="busyText">…</span></div>
 

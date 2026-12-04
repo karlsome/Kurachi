@@ -1007,7 +1007,9 @@
     moreTitle: { ja: '品目情報', en: 'Product info', pt: 'Informações do produto' },
     moreLoading: { ja: '読み込み中…', en: 'Loading…', pt: 'Carregando…' },
     moreNone: { ja: '品目が選択されていません', en: 'No product selected', pt: 'Nenhum produto selecionado' },
-    moreFail: { ja: '読み込み失敗: ', en: 'Failed to load: ', pt: 'Falha ao carregar: ' }
+    moreFail: { ja: '読み込み失敗: ', en: 'Failed to load: ', pt: 'Falha ao carregar: ' },
+    moreShowEmpty: { ja: '空欄の項目を表示 ({0})', en: 'Show empty fields ({0})', pt: 'Mostrar campos vazios ({0})' },
+    moreHideEmpty: { ja: '空欄の項目を隠す', en: 'Hide empty fields', pt: 'Ocultar campos vazios' }
   };
   function pst(k) { var e = PSET_TEXT[k] || {}; return e[lang()] || e.en || k; }
   // tablet's own printer choice (survives Reset); else setsubiDB labelPrinterIP of the unit
@@ -1045,12 +1047,24 @@
       '@keyframes ozeShimmer{0%{background-position:200% 0;}100%{background-position:-200% 0;}}' +
       '.oze-spin{display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;vertical-align:-2px;margin-right:6px;animation:ozeSpin .8s linear infinite;}' +
       '@keyframes ozeSpin{to{transform:rotate(360deg);}}' +
-      '.ozk-mi-row{display:flex;justify-content:space-between;gap:14px;padding:9px 0;border-bottom:1px solid #E5E7EB;font-size:.875rem}' +
-      '.ozk-mi-row .k{color:#6B7280;font-weight:600;flex:0 0 38%}.ozk-mi-row .v{font-weight:700;text-align:right;word-break:break-all;white-space:pre-wrap;flex:1}' +
-      '.ozk-mi-row.empty .v{color:#9CA3AF;font-weight:600}' +
-      '.ozk-mi-sec{display:flex;align-items:baseline;gap:10px;margin:6px 0 4px;padding:8px 12px;border-left:4px solid #2563EB;background:#EFF6FF;border-radius:6px;font-weight:800;font-size:.95rem}' +
-      '.ozk-mi-sec small{font-weight:700;color:#6B7280;font-size:.78rem;word-break:break-all}.ozk-mi-sub{font-weight:800;font-size:.8rem;color:#2563EB;margin:8px 0 2px}' +
-      '.ozk-mi-img{display:block;margin:0 auto 10px;max-width:100%;max-height:200px;object-fit:contain;border:1px solid #E5E7EB;border-radius:10px;background:#fff}';
+      '#ozkMoreInfo .mi-card{background:var(--bg-surface,#fff);border-radius:16px;width:100%;max-width:720px;max-height:90vh;display:flex;flex-direction:column;box-sizing:border-box;box-shadow:var(--shadow-pop,0 20px 50px rgba(0,0,0,.25));overflow:hidden}' +
+      '#ozkMoreInfo .mi-top{display:flex;align-items:flex-start;gap:12px;padding:18px 18px 14px 22px;border-bottom:1px solid var(--border,#E4E7EC)}' +
+      '#ozkMoreInfo .mi-top h3{margin:0;font-size:1.15rem;font-weight:900;color:var(--text-main,#101828)}' +
+      '#ozkMoreInfo .mi-subt{margin-top:3px;font-size:.85rem;font-weight:700;color:var(--text-muted,#475467);overflow-wrap:anywhere}' +
+      '#ozkMoreInfo .mi-x{margin-left:auto;flex:0 0 44px;width:44px;height:44px;border-radius:12px;border:1px solid var(--border,#E4E7EC);background:var(--bg-surface,#fff);font-size:1.5rem;line-height:1;color:var(--text-muted,#475467);cursor:pointer}' +
+      '#ozkMiBody{overflow:auto;flex:1;padding:16px 22px 6px;-webkit-overflow-scrolling:touch}' +
+      '#ozkMoreInfo .mi-foot{padding:12px 22px 18px;border-top:1px solid var(--border,#E4E7EC)}' +
+      '.ozk-mi-img{position:relative;display:flex;align-items:center;justify-content:center;margin:0 0 14px;padding:8px;border:1px solid var(--border,#E4E7EC);border-radius:12px;background:var(--bg-subtle,#F8F9FB);cursor:zoom-in}' +
+      '.ozk-mi-img img{display:block;max-width:100%;max-height:220px;object-fit:contain;border-radius:8px}' +
+      '.ozk-zoom{position:absolute;right:8px;bottom:8px;width:34px;height:34px;border-radius:10px;background:rgba(16,24,40,.6);display:flex;align-items:center;justify-content:center;pointer-events:none}' +
+      '.ozk-zoom svg{width:18px;height:18px;stroke:#fff;fill:none;stroke-width:2;stroke-linecap:round}' +
+      '.ozk-mi-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));column-gap:22px}' +
+      '.ozk-mi-f{display:flex;flex-direction:column;gap:2px;padding:10px 0;border-bottom:1px solid var(--border,#EEF0F3);min-width:0}' +
+      '.ozk-mi-f .k{font-size:.72rem;font-weight:800;color:var(--text-soft,#98A2B3);letter-spacing:.03em;overflow-wrap:anywhere}' +
+      '.ozk-mi-f .v{font-size:.98rem;font-weight:800;color:var(--text-main,#101828);overflow-wrap:anywhere;white-space:pre-wrap}' +
+      '.ozk-mi-f.is-empty{display:none}.ozk-mi-grid.show-empty .ozk-mi-f.is-empty{display:flex}.ozk-mi-f.is-empty .v{color:var(--text-soft,#98A2B3);font-weight:700}' +
+      '.ozk-mi-head{grid-column:1/-1;margin:14px 0 2px;padding-left:10px;border-left:3px solid var(--kensa,#E0900E);font-size:.85rem;font-weight:900;color:var(--text-main,#101828)}' +
+      '.ozk-mi-empty-btn{margin:12px 0 4px;padding:10px 14px;border-radius:10px;border:1px dashed var(--border-strong,#D0D5DD);background:none;font:inherit;font-weight:800;font-size:.85rem;color:var(--text-muted,#475467);cursor:pointer;width:100%}';
     document.head.appendChild(st);
   }
 
@@ -1212,25 +1226,23 @@
   }
 
   // もっと見る: every masterDB field of the current product (DCP's "More info")
-  function miRows(obj, depth) {
-    var html = '';
+  function miFields(obj) {
+    var html = '', empty = 0;
     Object.keys(obj).filter(function (k) { return k !== '_id'; }).forEach(function (k) {
-      var v = obj[k], pad = depth ? ' style="padding-left:' + depth * 14 + 'px"' : '';
-      if (v !== null && typeof v === 'object') {
-        if (Array.isArray(v) && !v.some(function (x) { return x !== null && typeof x === 'object'; })) {
-          html += '<div class="ozk-mi-row' + (v.length ? '' : ' empty') + '"' + pad + '><span class="k">' + esc(k) + '</span><span class="v">' + esc(v.length ? v.join(', ') : '---') + '</span></div>';
-        } else {
-          (Array.isArray(v) ? v : [v]).forEach(function (x, i) {
-            html += '<div class="ozk-mi-sub"' + pad + '>' + esc(k) + (Array.isArray(v) ? ' [' + (i + 1) + ']' : '') + '</div>' +
-              (x !== null && typeof x === 'object' ? miRows(x, depth + 1) : '<div class="ozk-mi-row"' + pad + '><span class="v">' + esc(x) + '</span></div>');
-          });
-        }
-      } else {
-        var txt = v === null || v === undefined ? '' : String(v);
-        html += '<div class="ozk-mi-row' + (txt === '' ? ' empty' : '') + '"' + pad + '><span class="k">' + esc(k) + '</span><span class="v">' + esc(txt === '' ? '---' : txt) + '</span></div>';
+      var v = obj[k];
+      if (v !== null && typeof v === 'object' && !(Array.isArray(v) && !v.some(function (x) { return x !== null && typeof x === 'object'; }))) {
+        (Array.isArray(v) ? v : [v]).forEach(function (x, i) {
+          var head = k + (Array.isArray(v) ? ' ' + (i + 1) : '');
+          if (x !== null && typeof x === 'object') { var sub = miFields(x); html += '<div class="ozk-mi-head">' + esc(head) + '</div>' + sub.html; empty += sub.empty; }
+          else html += '<div class="ozk-mi-f"><span class="k">' + esc(head) + '</span><span class="v">' + esc(x) + '</span></div>';
+        });
+        return;
       }
+      var txt = Array.isArray(v) ? v.join(', ') : v === null || v === undefined ? '' : String(v);
+      if (txt.trim() === '') { empty++; html += '<div class="ozk-mi-f is-empty"><span class="k">' + esc(k) + '</span><span class="v">—</span></div>'; }
+      else html += '<div class="ozk-mi-f"><span class="k">' + esc(k) + '</span><span class="v">' + esc(txt) + '</span></div>';
     });
-    return html;
+    return { html: html, empty: empty };
   }
   async function openMoreInfo() {
     scanStyles();
@@ -1238,15 +1250,15 @@
     if (!ov) {
       ov = document.createElement('div'); ov.id = 'ozkMoreInfo';
       ov.style.cssText = 'position:fixed;inset:0;background:rgba(16,24,40,.45);display:flex;align-items:center;justify-content:center;z-index:200;padding:16px;';
-      ov.innerHTML = '<div style="background:#fff;border-radius:14px;width:100%;max-width:640px;max-height:88vh;display:flex;flex-direction:column;padding:20px;box-sizing:border-box;">' +
-        '<h3 id="ozkMiTitle" style="margin:0 0 4px;"></h3><div id="ozkMiBody" style="overflow:auto;margin-top:8px;flex:1;-webkit-overflow-scrolling:touch;"></div>' +
-        '<button type="button" id="ozkMiClose" class="btn primary block" style="margin-top:12px;"></button></div>';
+      ov.innerHTML = '<div class="mi-card"><div class="mi-top"><div style="min-width:0"><h3 id="ozkMiTitle"></h3><div class="mi-subt" id="ozkMiSub"></div></div>' +
+        '<button type="button" class="mi-x" id="ozkMiX" aria-label="close">&times;</button></div>' +
+        '<div id="ozkMiBody"></div><div class="mi-foot"><button type="button" id="ozkMiClose" class="btn primary block"></button></div></div>';
       document.body.appendChild(ov);
-      $('ozkMiClose').onclick = function () { ov.style.display = 'none'; };
+      $('ozkMiClose').onclick = $('ozkMiX').onclick = function () { ov.style.display = 'none'; };
       ov.addEventListener('click', function (e) { if (e.target === ov) ov.style.display = 'none'; });
     }
     ov.style.display = 'flex';
-    $('ozkMiTitle').textContent = pst('moreTitle'); $('ozkMiClose').textContent = pst('close');
+    $('ozkMiTitle').textContent = pst('moreTitle'); $('ozkMiClose').textContent = pst('close'); $('ozkMiSub').textContent = '';
     var body = $('ozkMiBody');
     var note = function (text, color) { return '<p style="text-align:center;color:' + (color || '#6B7280') + ';margin:20px 0">' + esc(text) + '</p>'; };
     if (!S.背番号) { body.innerHTML = note(pst('moreNone')); return; }
@@ -1256,10 +1268,43 @@
       var rec = Array.isArray(r.body) ? r.body[0] : null;
       if (!r.ok) throw new Error('HTTP ' + r.status);
       if (!rec) { body.innerHTML = note(pst('moreNone')); return; }
-      var html = rec.imageURL ? '<img class="ozk-mi-img" src="' + esc(rec.imageURL) + '" alt="">' : '';
+      if (rec.品名) $('ozkMiTitle').textContent = rec.品名;
+      $('ozkMiSub').textContent = [rec.背番号, rec.品番].filter(Boolean).join('  ·  ');
       var copy = Object.assign({}, rec); delete copy.imageURL;
-      body.innerHTML = html + '<div class="ozk-mi-sec"><span>masterDB</span><small>' + esc(rec.背番号 || '') + '</small></div>' + miRows(copy, 0);
+      var f = miFields(copy);
+      body.innerHTML = (rec.imageURL ? '<div class="ozk-mi-img"><img src="' + esc(rec.imageURL) + '" alt="">' + ZOOM_ICON + '</div>' : '') +
+        '<div class="ozk-mi-grid">' + f.html + '</div>' +
+        (f.empty ? '<button type="button" class="ozk-mi-empty-btn">' + esc(pst('moreShowEmpty').replace('{0}', f.empty)) + '</button>' : '');
+      body.scrollTop = 0;
+      var box = body.querySelector('.ozk-mi-img');
+      if (box) box.onclick = function () { openPreview(rec.imageURL, rec.品番 || rec.背番号 || ''); };
+      var eb = body.querySelector('.ozk-mi-empty-btn');
+      if (eb) eb.onclick = function () {
+        var on = body.querySelector('.ozk-mi-grid').classList.toggle('show-empty');
+        eb.textContent = on ? pst('moreHideEmpty') : pst('moreShowEmpty').replace('{0}', f.empty);
+      };
     } catch (e) { body.innerHTML = note(pst('moreFail') + (e && e.message), '#DC2626'); }
+  }
+  var ZOOM_ICON = '<span class="ozk-zoom"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5M11 8v6M8 11h6"/></svg></span>';
+  // full-screen image preview (same as DCP interactive's #imgPreviewModal)
+  function openPreview(src, title) {
+    if (!src) return;
+    $('imgPreviewTarget').src = src;
+    var tl = $('imgPreviewTitle'); tl.textContent = title || ''; tl.style.display = title ? '' : 'none';
+    $('imgPreviewModal').classList.add('open');
+  }
+  function wirePreview() {
+    var m = $('imgPreviewModal');
+    $('imgPreviewClose').onclick = function () { m.classList.remove('open'); };
+    m.addEventListener('click', function (e) { if (e.target === m) m.classList.remove('open'); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && m.classList.contains('open')) m.classList.remove('open'); });
+    // tap to preview: sidebar product image, product thumbnail, 初物 photo
+    $('sbImage').onclick = function () { openPreview(this.getAttribute('src'), S.品番 || S.背番号 || ''); };
+    $('photoImg').onclick = function () { openPreview(this.getAttribute('src'), S.背番号 || ''); };
+    document.addEventListener('click', function (e) {
+      var th = e.target.closest && e.target.closest('img.prod-info-thumb');
+      if (th) openPreview(th.getAttribute('src'), S.品番 || S.背番号 || '');
+    });
   }
   // the two buttons sit together at the bottom of the sidebar
   function sidebarButtons() {
@@ -2236,7 +2281,7 @@
     $('btnReset').onclick = reset;
     $('btnAddSpare').onclick = addInlineSpare;
     $('spareList').onclick = function (ev) { var b = ev.target.closest('[data-sp]'); if (b) removeInlineSpare(+b.getAttribute('data-sp')); };
-    wireKeypad();
+    wireKeypad(); wirePreview();
     $('fStart').onchange = function () { S.timeStart = this.value; save(); scheduleHeartbeat(); };
     $('fDate').onchange = function () { S.date = this.value; save(); scheduleHeartbeat(); };
     $('fComment').oninput = function () { S.comment = this.value; save(); scheduleHeartbeat(); };
