@@ -251,6 +251,11 @@
         .product .empty { color: var(--text-soft); font-weight: 800; }
 
         .nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+        .nums.four { grid-template-columns: repeat(4, 1fr); }
+        .num.spare { background: #EEF4FF; border-color: #C7D7FE; } .num.spare .val { color: #2E6FF2; }
+        .inline-spare { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+        .inline-spare .splist { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+        .inline-spare .sprow .x { margin-left: auto; }
         .num { border-radius: 12px; padding: 14px 12px; background: var(--bg-surface); border: 1px solid var(--border); text-align: center; }
         .num .lbl { font-size: 0.8rem; font-weight: 800; color: var(--text-muted); }
         .num .val { font-size: 2.6rem; font-weight: 900; font-variant-numeric: tabular-nums; line-height: 1.15; }
@@ -258,8 +263,6 @@
         .num.ng { background: var(--red-soft); border-color: #f4c7c9; } .num.ng .val { color: var(--red); }
         .num .src { font-size: 0.72rem; font-weight: 700; color: var(--text-soft); margin-top: 2px; }
         .cutter-line { margin-top: 10px; font-size: 0.82rem; font-weight: 700; color: var(--text-soft); display: flex; gap: 16px; flex-wrap: wrap; }
-        .manual { margin-top: 12px; display: none; align-items: center; gap: 10px; }
-        .manual.show { display: flex; }
         /* tap field -> number keypad (same idea as DCP's tap-field + 数字キーパッド) */
         .tap-num { min-width: 170px; min-height: 52px; font: inherit; font-size: 1.2rem; font-weight: 800; color: var(--text-main); background: var(--bg-surface); border: 1.5px solid var(--border-strong); border-radius: 10px; padding: 8px 44px 8px 14px; text-align: right; cursor: pointer;
             background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='22' fill='none' stroke='%23E0900E' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 14px center; background-size: 20px; }
@@ -279,7 +282,6 @@
         .kp .kp-ok { width: 100%; margin-top: 14px; min-height: 56px; font: inherit; font-size: 1.15rem; font-weight: 900; color: #fff; background: var(--kensa); border: 0; border-radius: 10px; cursor: pointer; }
         .kp .kp-ok:active { background: var(--kensa-hover); }
         .kp .kp-live { width: 100%; margin-top: 10px; min-height: 46px; font: inherit; font-weight: 800; color: var(--text-muted); background: none; border: 1.5px solid var(--border); border-radius: 10px; cursor: pointer; }
-        .manual span { font-weight: 800; color: var(--text-muted); font-size: 0.85rem; }
 
         .defects { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
         .dtile {
@@ -323,7 +325,7 @@
         .boxmode-only, .sai-only { display: none; }
         body.mode-box .boxmode-only { display: block; }
         body.mode-sai .sai-only { display: block; }
-        body.mode-box #btnHandover, body.mode-box #manualRow, body.mode-box #bnRun, body.mode-box #bnInfo { display: none !important; }
+        body.mode-box #btnHandover, body.mode-box .inline-spare, body.mode-box #numSpare, body.mode-box #bnRun, body.mode-box #bnInfo { display: none !important; }
         .scanrow { display: flex; gap: 10px; align-items: stretch; }
         .scanrow .btn { flex: 0 0 auto; }
         .scanrow input { flex: 1; min-width: 0; font-size: 1rem; padding: 10px 12px; border: 1.5px solid var(--border-strong); border-radius: 10px; }
@@ -486,16 +488,17 @@
                 </div>
                 <div class="card">
                     <h3><span id="nTitle">数量</span><span class="sub" id="nSub"></span></h3>
-                    <div class="nums">
+                    <div class="nums" id="numsRow">
                         <div class="num"><div class="lbl" id="lReceived">受入数</div><div class="val" id="vReceived">0</div><div class="src" id="vSrc"></div></div>
                         <div class="num ng"><div class="lbl" id="lNg">検査不良</div><div class="val" id="vNg">0</div></div>
                         <div class="num good"><div class="lbl" id="lGood">良品</div><div class="val" id="vGood">0</div></div>
+                        <div class="num spare" id="numSpare" style="display:none"><div class="lbl" id="lSpare">予備</div><div class="val" id="vSpare">0</div><div class="src" id="vSpareSub"></div></div>
+                    </div>
+                    <div class="inline-spare">
+                        <button class="btn ghost" id="btnAddSpare" type="button"><svg class="bi" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg> <span id="btnAddSpareText">予備を追加</span></button>
+                        <div class="splist" id="spareList"></div>
                     </div>
                     <div class="cutter-line" id="cutterLine"></div>
-                    <div class="manual" id="manualRow">
-                        <span id="lManual">受入数（手入力）</span>
-                        <button type="button" class="tap-num" id="manualInput"></button>
-                    </div>
                 </div>
                 <div class="card">
                     <h3><span id="dTitle">不良</span><span class="sub" id="dSub"></span></h3>
@@ -634,7 +637,7 @@
     <div class="busy" id="busy"><span id="busyText">…</span></div>
 
     <script src="html5-qrcode.min.js"></script>
-    <script src="Kensa interactive OZE.js?v=5"></script>
+    <script src="Kensa interactive OZE.js?v=7"></script>
 </body>
 
 </html>

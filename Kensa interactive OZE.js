@@ -125,6 +125,21 @@
     spareSelf: ['同じ箱は予備にできません', 'The same box cannot be its own spare'],
     spareTake: ['この箱から使う数', 'Pieces taken from this box'],
     spareNone: ['予備はまだありません', 'No spare added'],
+    spareAddBtn: ['予備を追加', 'Add spare'],
+    spareHow: ['予備を追加', 'Add spare'],
+    spareScanQr: ['ラベルのQRをスキャン', 'Scan the label QR'],
+    spareScanSub: ['新しいラベル（ボックスID付き）も旧ラベルも使えます', 'New label (with box ID) or old label'],
+    spareByLot: ['ロット番号で追加', 'Add by lot number'],
+    spareByLotSub: ['ロット番号をスキャンまたは入力', 'Scan or type the lot number'],
+    spareLegacyTitle: ['旧ラベル {0} 個: ロット番号を入力', 'Old label, {0} pcs: enter the lot number'],
+    spareOtherProduct: ['別の品番です（{0}）。予備には使えません。', 'Different product ({0}): cannot be used as spare.'],
+    spareKpi: ['予備', 'Spare'],
+    spareWillUse: ['次のラベル印刷で使用', 'used on the next label'],
+    spareUsedN: ['使用済み {0}', '{0} used'],
+    spareRow: ['ロット {0} · {1} 個', 'Lot {0} · {1} pcs'],
+    spareRowBox: ['{0}（ロット {1}）· {2} 個', '{0} (lot {1}) · {2} pcs'],
+    spareRemove: ['この予備を取り消しますか？', 'Remove this spare?'],
+    spareNotPrinted: ['予備 {0} 個がまだラベルに入っていません', '{0} spare pcs are not on a label yet'],
     pendTitle: ['再検査待ちの箱', 'Boxes waiting for sai'],
     pendNone: ['再検査待ちの箱はありません', 'No box is waiting'],
     pendBy: ['検査: {0}', 'by {0}'],
@@ -155,14 +170,11 @@
     kensaNg: ['検査不良', 'Kensa NG'],
     good: ['良品', 'Good'],
     srcLive: ['切断機からリアルタイム', 'live from the cutter'],
-    srcManual: ['手入力', 'typed'],
+    srcDcp: ['DCPで入力', 'entered on DCP'],
     srcFinal: ['切断の提出データ', 'from the cutter\'s submit'],
     srcWait: ['切断機の数待ち', 'waiting for the cutter'],
-    manual: ['受入数（手入力）', 'Received (manual)'],
-    manualTap: ['タップして入力', 'Tap to enter'],
-    kpTitle: ['受入数を入力', 'Enter received quantity'],
     kpOk: ['確認', 'OK'],
-    kpLive: ['手入力をやめて切断機の数に戻す', 'Clear and use the cutter count'],
+    kpLive: ['クリア', 'Clear'],
     cutterPieces: ['切断 {0} 個', 'Cut {0}'],
     cutterNg: ['切断不良 {0}', 'Cutter NG {0}'],
     cutterWorker: ['切断者 {0}', 'Cutter {0}'],
@@ -190,7 +202,7 @@
     runChanged: ['切断機は次の製品（{0}）を始めました。先にこの検査を提出してください。', 'The cutter started the next product ({0}). Submit this inspection first.'],
     runEnded: ['切断は提出済みです。検査を終えたら提出してください。', 'The cutter has submitted. Submit when your inspection is done.'],
     runReset: ['切断側でリセットされました（提出なし）。検査した分は提出できます。リセットする場合は、ラベルと数量を確認してください。', 'The cutter was reset without submitting. You can still submit what you inspected; if you reset too, check the labels and quantity first.'],
-    noLive: ['切断機のリアルタイム数がありません。受入数を手入力してください。', 'No live count from the cutter. Type the received quantity.'],
+    noLive: ['DCPタブレットの数を待っています。受入数はDCPから自動で入ります。', 'Waiting for the count from the DCP tablet. Received comes from DCP automatically.'],
     lockedTitle: ['切断者に引き継がれました', 'Taken over by the cutter'],
     lockedText: ['{0} にこの検査は切断機のタブレット（検査タブ）に引き継がれました。ここまでの検査は保存済みです。', 'At {0} this inspection was continued on the cutter\'s tablet (Kensa tab). Your work so far is saved.'],
     closedTitle: ['この検査は終了しています', 'This inspection is closed'],
@@ -301,6 +313,10 @@
     spareTitle: 'Completar com reserva', spareNeed: 'Faltam {0} pçs', spareOk: 'Completa', spareLot: 'Adicionar por lote', spareBox: 'Ler uma caixa reserva',
     spareLotTitle: 'Adicionar reserva (lote)', spareLotNo: 'Número do lote', spareQtyIn: 'Quantidade', spareAdd: 'Adicionar',
     spareSelf: 'A mesma caixa não pode ser sua própria reserva', spareTake: 'Peças tiradas desta caixa', spareNone: 'Nenhuma reserva adicionada',
+    spareAddBtn: 'Adicionar reserva', spareHow: 'Adicionar reserva', spareScanQr: 'Ler o QR da etiqueta', spareScanSub: 'Etiqueta nova (com ID da caixa) ou antiga',
+    spareByLot: 'Adicionar por número de lote', spareByLotSub: 'Leia ou digite o número do lote', spareLegacyTitle: 'Etiqueta antiga, {0} pçs: digite o lote',
+    spareOtherProduct: 'Produto diferente ({0}): não pode ser usado como reserva.', spareKpi: 'Reserva', spareWillUse: 'usada na próxima etiqueta',
+    spareUsedN: '{0} usadas', spareRow: 'Lote {0} · {1} pçs', spareRowBox: '{0} (lote {1}) · {2} pçs', spareRemove: 'Remover esta reserva?', spareNotPrinted: '{0} pçs de reserva ainda sem etiqueta',
     pendTitle: 'Caixas aguardando reinspeção', pendNone: 'Nenhuma caixa aguardando', pendBy: 'por {0}', sumIn: 'Total de entrada',
     noneDone: 'Nenhuma caixa concluída ainda', openBoxSubmit: 'Ainda há uma caixa aberta: ela não entra neste envio.',
     pickTitle: 'Confirmação do inspetor', pickLead: 'Selecione o(s) inspetor(es)', confirmPre: 'Continuar a inspeção como', confirmPost: '?',
@@ -309,8 +325,8 @@
     close: 'Fechar', dupWorker: '{0} já foi selecionado', needWorker: 'Selecione um inspetor',
     newbie: 'Novo', noWorkers: 'Nenhum trabalhador encontrado',
     qty: 'Quantidade', received: 'Recebido', kensaNg: 'NG da inspeção', good: 'Boas',
-    srcLive: 'ao vivo do cortador', srcManual: 'digitado', srcFinal: 'do envio do cortador', srcWait: 'aguardando o cortador',
-    manual: 'Recebido (manual)', manualTap: 'Toque para digitar', kpTitle: 'Digite a quantidade recebida', kpOk: 'Confirmar', kpLive: 'Limpar e usar a contagem do cortador', cutterPieces: 'Cortadas {0}', cutterNg: 'NG do cortador {0}', cutterWorker: 'Cortador {0}', lots: 'Lotes {0}',
+    srcLive: 'ao vivo do cortador', srcDcp: 'digitado no DCP', srcFinal: 'do envio do cortador', srcWait: 'aguardando o cortador',
+    kpOk: 'Confirmar', kpLive: 'Limpar', cutterPieces: 'Cortadas {0}', cutterNg: 'NG do cortador {0}', cutterWorker: 'Cortador {0}', lots: 'Lotes {0}',
     defects: 'Defeitos', defectsSub: 'toque = +1', defectsNone: 'A lista de defeitos aparece quando o produto é conhecido',
     defectsFail: 'Não foi possível carregar a lista de defeitos (tentando de novo)',
     info: 'Inspeção', startTime: 'Hora de início', date: 'Data', photo: 'Foto da primeira peça', optional: 'opcional',
@@ -319,7 +335,7 @@
     runChanged: 'O cortador começou o próximo produto ({0}). Envie esta inspeção primeiro.',
     runEnded: 'O cortador já enviou. Envie quando terminar sua inspeção.',
     runReset: 'O cortador foi reiniciado sem enviar. Você ainda pode enviar o que inspecionou; se reiniciar também, confira as etiquetas e a quantidade antes.',
-    noLive: 'Sem contagem ao vivo do cortador. Digite a quantidade recebida.',
+    noLive: 'Aguardando a contagem do tablet DCP. O recebido vem do DCP automaticamente.',
     lockedTitle: 'Assumida pelo cortador',
     lockedText: 'Às {0} esta inspeção continuou no tablet do cortador (aba Inspeção). Seu trabalho até aqui foi salvo.',
     closedTitle: 'Esta inspeção está encerrada', closedText: 'Situação: {0}. Comece de novo.', startNew: 'Começar de novo',
@@ -441,7 +457,6 @@
     runId: '', 背番号: '', 品番: '', モデル: '', 収容数: 0, productName: '',
     timeStart: '', date: '', comment: '',
     defects: {},            // id -> count
-    manualReceived: null,   // typed 受入数 (null = use live)
     lastLive: null,         // last live block of OUR run (kept when the cutter moves on)
     finalPress: null,       // { id, total, ng, pieces } from the cutter's submitted press record
     photo: '',              // base64 jpeg (no data: prefix)
@@ -450,7 +465,9 @@
     boxes: [],              // printed boxes: { boxId, qty, partial, layout, query, at, reprints } (+ box modes: qtyIn, ng, defects, spare)
     box: null,              // box modes: the box being inspected
     ngAtLastBox: {},        // defect counts when the previous box was printed (per-box NG)
-    keptStock: 0            // good pieces left unboxed as 在庫 at submit
+    keptStock: 0,           // good pieces left unboxed as 在庫 at submit
+    spare: [],              // inline: spare added, not yet on a label { lotNumber, sourceBoxId, qty, at }
+    spareUsed: 0            // inline: spare pieces already put on printed labels
   };
   var view = { live: null, ended: null, kensa: null, handover: null, machineSeb: {} };  // latest server view (not persisted)
   var defectList = [], defectListFor = '', defectListFailed = false;
@@ -467,8 +484,8 @@
     S = {
       sessionId: '', workers: keepWorkers ? w : [], needsSai: keepWorkers ? n : false,
       runId: '', 背番号: '', 品番: '', モデル: '', 収容数: 0, productName: '', timeStart: '', date: '', comment: '',
-      defects: {}, manualReceived: null, lastLive: null, finalPress: null, photo: '', submitUid: '',
-      label: null, boxes: [], ngAtLastBox: {}, keptStock: 0, box: null
+      defects: {}, lastLive: null, finalPress: null, photo: '', submitUid: '',
+      label: null, boxes: [], ngAtLastBox: {}, keptStock: 0, box: null, spare: [], spareUsed: 0
     };
     defectList = []; defectListFor = '';
     save();
@@ -489,8 +506,8 @@
   function receivedInfo() {
     var off = runOffset();
     if (S.finalPress && S.finalPress.total != null) return { qty: Math.max(0, S.finalPress.total - off), src: 'final' };
-    if (S.manualReceived != null) return { qty: num(S.manualReceived), src: 'manual' };
-    if (S.lastLive && S.lastLive.source !== 'none') return { qty: Math.max(0, num(S.lastLive.good) - off), src: 'live' };
+    // the DCP tablet is the only count source (machine count, or 加工数 typed on DCP); kensa never types it
+    if (S.lastLive && S.lastLive.source !== 'none') return { qty: Math.max(0, num(S.lastLive.good) - off), src: S.lastLive.source === 'manual' ? 'dcp' : 'live' };
     return { qty: 0, src: 'wait' };
   }
   function goodQty() { return Math.max(0, receivedInfo().qty - ngTotal()); }
@@ -565,7 +582,7 @@
     var L = view.live;
     // nothing left of the old run (all of it submitted, no defects, no labels): just follow the cutter to its next run
     if (phase === 'main' && L && S.runId && L.runId && L.runId !== S.runId && ngTotal() === 0 && !(S.boxes || []).length && receivedInfo().qty === 0) {
-      S.runId = ''; S.lastLive = null; S.finalPress = null; S.manualReceived = null;
+      S.runId = ''; S.lastLive = null; S.finalPress = null;
       if (S.背番号 !== L.背番号) { S.背番号 = ''; S.品番 = ''; S.label = null; defectList = []; defectListFor = ''; }
     }
     if (phase === 'main' && L) {
@@ -667,7 +684,6 @@
     if (s.背番号) { S.背番号 = s.背番号; S.品番 = s.品番 || ''; S.モデル = s.モデル || ''; defectListFor = ''; loadProduct(S.背番号).then(loadDefects); }
     S.defects = {}; S._defectNames = {};
     (s.defects || []).forEach(function (d) { S.defects[d.id] = num(d.count); S._defectNames[d.id] = { jp: d.jp, en: d.en }; });
-    if (s.received && (!view.live || view.live.source === 'none')) S.manualReceived = s.received;
     save();
   }
   function startHeartbeat() {
@@ -1269,12 +1285,14 @@
       if (S.box) issues.push({ text: t('openBoxSubmit'), tab: 'kensa', warn: true });
     } else {
       var rc = receivedInfo(), ng = ngTotal();
-      html += row('received', rc.qty + ' <small>(' + esc(t(rc.src === 'live' ? 'srcLive' : rc.src === 'manual' ? 'srcManual' : rc.src === 'final' ? 'srcFinal' : 'srcWait')) + ')</small>', edit('kensa')) +
+      html += row('received', rc.qty + ' <small>(' + esc(t(rc.src === 'live' ? 'srcLive' : rc.src === 'dcp' ? 'srcDcp' : rc.src === 'final' ? 'srcFinal' : 'srcWait')) + ')</small>', '') +
         defectsBlock(ng, counted(S.defects), edit('kensa')) +
         row('lblGood', '<span style="color:var(--brand)">' + goodQty() + '</span>') +
+        (spareTotal() || num(S.spareUsed) ? row('spareKpi', esc(t('spareUsedN', num(S.spareUsed))) + (spareTotal() ? ' · ' + esc(t('spareWillUse')) + ' ' + spareTotal() : ''), edit('kensa')) : '') +
         row('sumBoxes', esc(S.boxes.length ? t('labelsSub', S.boxes.length, boxedQty()) : t('noBoxes')), edit('label'));
       if (!S.背番号) issues.push({ text: t('noProduct'), tab: 'kensa' });
       else if (ng > rc.qty) issues.push({ text: t('ngOver'), tab: 'kensa' });
+      if (spareTotal()) issues.push({ text: t('spareNotPrinted', spareTotal()), tab: 'label', warn: true });
     }
     html += row('sumPhoto', esc(S.photo ? t('photoYes') : t('photoNo')), edit('images'));
     $('sumRows').innerHTML = html;
@@ -1301,7 +1319,7 @@
     if (linkOk !== null) $('hLinkText').textContent = linkOk ? t('linkOk') : t('linkBad');
     // static labels
     [['nTitle', 'qty'], ['lReceived', 'received'], ['lNg', 'kensaNg'],
-     ['lGood', 'good'], ['lManual', 'manual'], ['dTitle', 'defects'], ['dSub', 'defectsSub'], ['iTitle', 'sumTitle'], ['lStart', 'startTime'],
+     ['lGood', 'good'], ['dTitle', 'defects'], ['dSub', 'defectsSub'], ['iTitle', 'sumTitle'], ['lStart', 'startTime'],
      ['lDate', 'date'], ['lPhoto', 'photo'], ['lOpt', 'optional'], ['lComment', 'comment'], ['btnSubmit', 'submit'],
      ['btnReset', 'reset'], ['gTitle', 'gTitle'], ['gSub', 'gSub'], ['photoEmptyText', 'photoEmpty'], ['photoDelText', 'photoDelete'],
      ['sbTitle', 'sbTitle'], ['sbWorkerL', 'lblWorker']].forEach(function (p) { $(p[0]).textContent = t(p[1]); });
@@ -1330,17 +1348,14 @@
       // numbers
       var rc = receivedInfo(), ng = ngTotal();
       $('vReceived').textContent = rc.qty; $('vNg').textContent = ng; $('vGood').textContent = goodQty();
-      $('vSrc').textContent = t(rc.src === 'live' ? 'srcLive' : rc.src === 'manual' ? 'srcManual' : rc.src === 'final' ? 'srcFinal' : 'srcWait');
+      renderInlineSpare();
+      $('vSrc').textContent = t(rc.src === 'live' ? 'srcLive' : rc.src === 'dcp' ? 'srcDcp' : rc.src === 'final' ? 'srcFinal' : 'srcWait');
       var L = S.lastLive, parts = [];
       if (L && L.source !== 'none') { parts.push(t('cutterPieces', L.pieces)); parts.push(t('cutterNg', L.cutterNG)); }
       if (L && L.worker) parts.push(t('cutterWorker', L.worker));
       if (lotNumbers().length) parts.push(t('lots', lotNumbers().join(', ')));
       if (S.needsSai) parts.push(t('newbieNote'));
       $('cutterLine').textContent = parts.join('   ·   ');
-      var showManual = !S.finalPress && (!L || L.source === 'none' || S.manualReceived != null);
-      $('manualRow').classList.toggle('show', showManual);
-      var mi = $('manualInput'), hasM = S.manualReceived != null;
-      mi.textContent = hasM ? String(S.manualReceived) : t('manualTap'); mi.classList.toggle('empty', !hasM);
       // banners
       var bn = $('bnRun'), msg = '', kind = 'warn';
       var live = view.live;
@@ -1350,7 +1365,7 @@
       else if (S.runId && !live && S.lastLive) { msg = t('runEnded'); kind = 'ok'; }
       bn.textContent = msg;
       bn.className = 'banner ' + kind + (msg ? ' show' : '');
-      var bi = $('bnInfo'), info = (S.背番号 && !S.finalPress && (!L || L.source === 'none') && S.manualReceived == null) ? t('noLive') : '';
+      var bi = $('bnInfo'), info = (S.背番号 && !S.finalPress && (!L || L.source === 'none')) ? t('noLive') : '';
       bi.textContent = info; bi.classList.toggle('show', !!info);
     }
     // defects
@@ -1427,7 +1442,10 @@
 
   /* ---------------- labels (P5) ---------------- */
   function boxedQty() { return (S.boxes || []).reduce(function (n, b) { return n + num(b.qty); }, 0); }
-  function unboxed() { return Math.max(0, goodQty() - boxedQty()); }
+  function spareTotal() { return (S.spare || []).reduce(function (n, x) { return n + num(x.qty); }, 0); }
+  // pieces that can still go into boxes: good + spare (used or waiting) - already boxed
+  function boxable() { return goodQty() + num(S.spareUsed) + spareTotal(); }
+  function unboxed() { return Math.max(0, boxable() - boxedQty()); }
   function layoutText(l) { return t(l === 'final' ? 'layFinal' : l === 'saiPending' ? 'laySai' : l === 'spare' ? 'laySpare' : 'layNone'); }
   // NG counted since the previous box (per-box defects for the box's kensa stage)
   function defectsSinceLastBox() {
@@ -1623,20 +1641,24 @@
         return;
       }
       var qty = num(d.qty), partial = d.kind === 'partial';
-      if (boxedQty() + qty > goodQty()) {
-        var go = await modal(t('overGood', boxedQty() + qty - goodQty()), '', [{ label: t('printLabel'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
+      if (boxedQty() + qty > boxable()) {
+        var go = await modal(t('overGood', boxedQty() + qty - boxable()), '', [{ label: t('printLabel'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
         if (!go) return;
       }
       printState('printing');
       var sinceNg = defectsSinceLastBox(), ngBox = sinceNg.reduce(function (n, x) { return n + x.count; }, 0);
       var L = S.lastLive || {};
+      // every spare waiting goes into this box (then the spare card shows it as used)
+      var useSpare = (S.spare || []).slice(), usePcs = useSpare.reduce(function (n, x) { return n + num(x.qty); }, 0);
       var body = {
         boxUid: uid('kbox'), runId: S.runId || null, 背番号: S.背番号, 品番: S.品番, モデル: S.モデル,
         machines: UNIT_MACHINES, factory: FACTORY, worker: L.worker || '', printedAt: new Date().toISOString(),
-        qtyLabel: qty, qtyFull: S.収容数 || null, partial: partial, sparePieces: 0, productionLot: S.date || jstDate(),
-        lots: ((L.lots) || []).map(function (l) { return { source: 'material', lotNumber: l.lotNumber, machine: l.machine || null }; }),
+        qtyLabel: qty, qtyFull: S.収容数 || null, partial: partial, sparePieces: usePcs, productionLot: S.date || jstDate(),
+        lots: ((L.lots) || []).map(function (l) { return { source: 'material', lotNumber: l.lotNumber, machine: l.machine || null }; })
+          .concat(useSpare.map(function (x) { return { source: 'spare', lotNumber: x.lotNumber || null, sourceBoxId: x.sourceBoxId || null, qty: x.qty }; })),
         stage: { stageUid: uid('kst'), process: 'kensa', kind: 'inline', workers: S.workers, sessionId: S.sessionId, machine: UNIT,
-          qtyIn: qty + ngBox, ngTotal: ngBox, defects: sinceNg, qtyOut: qty }
+          qtyIn: qty + ngBox - usePcs, ngTotal: ngBox, defects: sinceNg, qtyOut: qty,
+          spareAdded: useSpare.map(function (x) { return { lotNumber: x.lotNumber || null, sourceBoxId: x.sourceBoxId || null, qty: x.qty }; }) }
       };
       var boxId = null, layout = 'none';
       try {
@@ -1646,7 +1668,8 @@
       } catch (e) { console.warn('[OZE kensa] box ID not issued', e); }
       if (!boxId) toast(t('noIdPrinted'), 5000);
       var query = buildQuery(qty, boxId, layout);
-      S.boxes.push({ boxId: boxId, qty: qty, partial: partial, layout: layout, query: query, at: body.printedAt, reprints: 0 });
+      S.boxes.push({ boxId: boxId, qty: qty, partial: partial, layout: layout, query: query, at: body.printedAt, reprints: 0, spare: useSpare });
+      S.spareUsed = num(S.spareUsed) + usePcs; S.spare = (S.spare || []).slice(useSpare.length);
       S.ngAtLastBox = {}; defectsPayload().forEach(function (x) { S.ngAtLastBox[x.id] = x.count; });
       save(); render(); scheduleHeartbeat();
       await sendPrint(query);
@@ -1786,23 +1809,74 @@
     S.box.spare.push({ lotNumber: v.lotNumber.slice(0, 60), sourceBoxId: null, qty: v.qty });
     save(); render(); scheduleHeartbeat();
   }
+  function sameHinban(a, b) { return String(a || '').replace(/\s+/g, '').toUpperCase() === String(b || '').replace(/\s+/g, '').toUpperCase(); }
+  // one spare entry from a scanned label: new QR "品番,qty,boxID" (lots come from that box) or old QR "品番,qty" (lot typed)
+  async function spareFromScan(txt, prod, need) {
+    var p = parseScan(txt);
+    if (!p) { toast(t('notQr'), 4000); return null; }
+    if (p.hinban && prod.品番 && !sameHinban(p.hinban, prod.品番)) { toast(t('spareOtherProduct', p.hinban), 5000); return null; }
+    if (!p.boxId) {
+      var lv = await askQty(t('spareLegacyTitle', p.qty || '?'), (need ? Math.min(p.qty || need, need) : p.qty) || '', true);
+      return lv ? { lotNumber: lv.lotNumber.slice(0, 60), sourceBoxId: null, qty: lv.qty } : null;
+    }
+    if (prod.boxId && p.boxId === prod.boxId) { toast(t('spareSelf'), 4000); return null; }
+    var b;
+    try { b = await fetchBox(p.boxId); } catch (e) { toast(t('stageFail', e.message || e), 5000); return null; }
+    if (!b) { toast(t('notFound', p.boxId), 5000); return null; }
+    if (b.背番号 !== prod.背番号) { toast(t('spareOtherProduct', b.背番号), 5000); return null; }
+    var have = num(b.qtyLabel) || p.qty || 0;
+    var v = await askQty(t('spareTake') + ' · ' + b.boxId, (need ? Math.min(have, need) : have) || '', false);
+    if (!v) return null;
+    var lots = (b.lots || []).map(function (l) { return l && l.lotNumber; }).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
+    return { lotNumber: lots.join(', ').slice(0, 60), sourceBoxId: b.boxId, qty: v.qty };
+  }
   async function addSpareBox() {
     if (!S.box) return toast(t('noBox'));
     var txt = await scanDialog(t('scanSpareTitle'));
     if (!txt) return;
-    var p = parseScan(txt);
-    if (!p) return toast(t('notQr'), 4000);
-    if (!p.boxId) return addSpareLot(Math.min(p.qty || 0, boxNums().need) || '');
-    if (p.boxId === S.box.boxId) return toast(t('spareSelf'), 4000);
-    var b;
-    try { b = await fetchBox(p.boxId); } catch (e) { return toast(t('stageFail', e.message || e), 5000); }
-    if (!b) return toast(t('notFound', p.boxId), 5000);
-    if (b.背番号 !== S.box.背番号) return toast(t('otherProduct', b.背番号), 5000);
-    var v = await askQty(t('spareTake') + ' · ' + b.boxId, Math.min(num(b.qtyLabel) || 0, boxNums().need) || '', false);
-    if (!v) return;
-    var lots = (b.lots || []).map(function (l) { return l && l.lotNumber; }).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
-    S.box.spare.push({ lotNumber: lots.join(', ').slice(0, 60), sourceBoxId: b.boxId, qty: v.qty });
+    var e = await spareFromScan(txt, { 背番号: S.box.背番号, 品番: S.box.品番 || S.品番, boxId: S.box.boxId }, boxNums().need);
+    if (!e) return;
+    S.box.spare.push(e);
     save(); render(); scheduleHeartbeat();
+  }
+  /* inline: 予備を追加 (QR of a new or old label, or a lot number); used up by the next printed label */
+  async function addInlineSpare() {
+    if (!S.背番号) return toast(t('noProduct'));
+    var how = await modal(t('spareHow'), '', [
+      { label: t('spareScanQr') + ' — ' + t('spareScanSub'), kind: 'primary', value: 'qr' },
+      { label: t('spareByLot') + ' — ' + t('spareByLotSub'), kind: 'ghost', value: 'lot' },
+      { label: t('cancel'), value: '' }]);
+    var e = null;
+    if (how === 'qr') {
+      var txt = await scanDialog(t('scanSpareTitle'));
+      if (!txt) return;
+      e = await spareFromScan(txt, { 背番号: S.背番号, 品番: S.品番 }, 0);
+    } else if (how === 'lot') {
+      var v = await askQty(t('spareLotTitle'), '', true);
+      if (v) e = { lotNumber: v.lotNumber.slice(0, 60), sourceBoxId: null, qty: v.qty };
+    }
+    if (!e) return;
+    e.at = new Date().toISOString();
+    S.spare = (S.spare || []).concat([e]);
+    save(); render(); scheduleHeartbeat();
+  }
+  async function removeInlineSpare(i) {
+    if (!(S.spare || [])[i]) return;
+    var ok = await modal(t('spareRemove'), '', [{ label: t('reset'), kind: 'danger', value: true }, { label: t('cancel'), value: false }]);
+    if (!ok) return;
+    S.spare.splice(i, 1); save(); render(); scheduleHeartbeat();
+  }
+  function renderInlineSpare() {
+    var pend = spareTotal(), used = num(S.spareUsed), show = pend > 0 || used > 0;
+    $('numSpare').style.display = show ? '' : 'none';
+    $('numsRow').classList.toggle('four', show);
+    $('lSpare').textContent = t('spareKpi'); $('vSpare').textContent = pend;
+    $('vSpareSub').textContent = pend > 0 ? t('spareWillUse') : t('spareUsedN', used);
+    $('btnAddSpareText').textContent = t('spareAddBtn');
+    $('spareList').innerHTML = (S.spare || []).map(function (x, i) {
+      var txt = x.sourceBoxId ? t('spareRowBox', x.sourceBoxId, x.lotNumber || '—', x.qty) : t('spareRow', x.lotNumber || '—', x.qty);
+      return '<div class="sprow"><span>' + esc(txt) + '</span><button type="button" class="x" data-sp="' + i + '" aria-label="remove">&times;</button></div>';
+    }).join('');
   }
   function removeSpare(i) { if (S.box && S.box.spare[i]) { S.box.spare.splice(i, 1); save(); render(); scheduleHeartbeat(); } }
 
@@ -2119,10 +2193,9 @@
     $('boxList').onclick = function (ev) { var x = ev.target.closest('[data-rp]'); if (x && BOXMODE) reprintDone(+x.getAttribute('data-rp')); };
     $('btnHandover').onclick = handover;
     $('btnReset').onclick = reset;
+    $('btnAddSpare').onclick = addInlineSpare;
+    $('spareList').onclick = function (ev) { var b = ev.target.closest('[data-sp]'); if (b) removeInlineSpare(+b.getAttribute('data-sp')); };
     wireKeypad();
-    $('manualInput').onclick = function () {
-      openKeypad(t('kpTitle'), S.manualReceived, function (v) { S.manualReceived = v; save(); render(); scheduleHeartbeat(); });
-    };
     $('fStart').onchange = function () { S.timeStart = this.value; save(); scheduleHeartbeat(); };
     $('fDate').onchange = function () { S.date = this.value; save(); scheduleHeartbeat(); };
     $('fComment').oninput = function () { S.comment = this.value; save(); scheduleHeartbeat(); };
