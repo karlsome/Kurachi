@@ -504,9 +504,19 @@
     requestAnimationFrame(function () { requestAnimationFrame(function () { var b = document.getElementById('dcpNcCycleBar'); if (b) b.style.width = '0%'; }); });
     cycleTimer = setTimeout(function () { if (el.parentNode) el.remove(); }, 5000);
   }
-  // Cycles count only while a product (背番号) is scanned and the machine is not blocked by its checklist
-  // (crossed out on a grouped tablet). Cycles before that are ignored: no pop-up, not added to the count.
+  // Cycles count only once the Params tab is finished (scan complete + params confirmed, i.e. Production and the
+  // other tabs are unlocked) and the machine is not blocked by its checklist (crossed out on a grouped tablet).
+  // Cycles before that are ignored: no pop-up, not added to the count.
   function scannedProduct() { return String((($('sub-dropdown') || {}).value) || '').trim(); }
+  function paramsFinished() {
+    try {
+      if (!scannedProduct()) return false;
+      if (typeof window.isScanComplete === 'function' && !window.isScanComplete()) return false;
+      if (typeof window.isChecklistLocked === 'function' && window.isChecklistLocked()) return false;
+      if (typeof window.getParamsConfirmedKey !== 'function') return false;
+      return localStorage.getItem(window.getParamsConfirmedKey()) === 'true';
+    } catch (e) { return false; }
+  }
   function machineBlocked(m) {
     try { return NC.machines.length > 1 && typeof window.getChecklistBlockedMachines === 'function' && window.getChecklistBlockedMachines().indexOf(m) >= 0; }
     catch (e) { return false; }
@@ -515,8 +525,8 @@
   function noticeCycles(m, st) {
     var prev = NC.cycleStatus[m];
     if (!st.auto || !prev || !prev.auto || prev.total == null || !(st.total > prev.total)) return;
-    var product = scannedProduct();
-    if (product !== sessionProduct) { sessionProduct = product; sessionCycles = {}; }   // new product (or reset): count from 0
+    var product = paramsFinished() ? scannedProduct() : '';
+    if (product !== sessionProduct) { sessionProduct = product; sessionCycles = {}; }   // new run (or reset): count from 0
     if (!product || machineBlocked(m)) return;
     sessionCycles[m] = (sessionCycles[m] || 0) + (st.total - prev.total);
     var c = lotCycles(m, st.total);
