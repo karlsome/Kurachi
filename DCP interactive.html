@@ -1090,6 +1090,32 @@
             object-fit: contain;
         }
 
+        /* sidebar values: one font/size for inputs and text, long values wrap, empty = soft dash */
+        .info-sidebar-grid > div { min-width: 0; }
+        .info-sidebar-grid label { display: block; margin-bottom: 2px; }
+        .info-sidebar-grid input[readonly],
+        .info-sidebar-grid p {
+            display: block;
+            width: 100%;
+            min-width: 0;
+            font-family: inherit !important;
+            font-size: 0.98rem !important;
+            font-weight: 800 !important;
+            line-height: 1.4;
+            color: var(--text-main) !important;
+            background: transparent !important;
+            border: 0 !important;
+            padding: 0 !important;
+            margin: 2px 0 0;
+            outline: none;
+        }
+        .info-sidebar-grid p { white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
+        .info-sidebar-grid input[readonly] { text-overflow: ellipsis; }
+        .info-sidebar-grid input[readonly]::placeholder { color: var(--text-soft); font-weight: 700; opacity: 1; }
+        .info-sidebar-grid > div[style*="border-top"] { border-top-color: var(--border) !important; }
+        .info-sidebar-image-container { padding: 8px; min-height: 120px; cursor: zoom-in; }
+        .info-sidebar-image-container img { border-radius: 8px; }
+
         /* ---------------- Validation summary ---------------- */
         .validation-errors-card {
             background: var(--red-soft);
@@ -3585,49 +3611,49 @@
 
             <div>
                 <label data-i18n="product_number">品番</label>
-                <input readonly id="product-number" value="" name="品番"
+                <input readonly id="product-number" value="" placeholder="—" name="品番"
                     style="background: transparent; border: none; padding: 0; font-size: 1rem; font-weight: bold;">
             </div>
 
             <div>
                 <label data-i18n="model">モデル</label>
-                <input readonly id="model" value=""
+                <input readonly id="model" value="" placeholder="—"
                     style="background: transparent; border: none; padding: 0; font-weight: 600;">
             </div>
 
             <div>
                 <label data-i18n="shape">形状</label>
-                <input readonly id="shape" value=""
+                <input readonly id="shape" value="" placeholder="—"
                     style="background: transparent; border: none; padding: 0; font-weight: 600;">
             </div>
 
             <div>
                 <label>R/L</label>
-                <input readonly id="R-L" value=""
+                <input readonly id="R-L" value="" placeholder="—"
                     style="background: transparent; border: none; padding: 0; font-weight: 600;">
             </div>
 
             <div>
                 <label data-i18n="material">材料</label>
-                <input readonly id="material" value=""
+                <input readonly id="material" value="" placeholder="—"
                     style="background: transparent; border: none; padding: 0; font-weight: 600;">
             </div>
 
             <div>
                 <label data-i18n="material_code">材料コード</label>
-                <input readonly id="material-code" value=""
+                <input readonly id="material-code" value="" placeholder="—"
                     style="background: transparent; border: none; padding: 0; font-weight: 600;">
             </div>
 
             <div>
                 <label data-i18n="material_color">材料色</label>
-                <input readonly id="material-color" value=""
+                <input readonly id="material-color" value="" placeholder="—"
                     style="background: transparent; border: none; padding: 0; font-weight: 600;">
             </div>
 
             <div>
                 <label data-i18n="kataban">型番</label>
-                <input readonly id="kataban" value=""
+                <input readonly id="kataban" value="" placeholder="—"
                     style="background: transparent; border: none; padding: 0; font-weight: 600;">
             </div>
 

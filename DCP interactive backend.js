@@ -1064,7 +1064,7 @@ async function fetchProductDetails() {
         displayPitch = [...new Set(pitches)].filter(Boolean).join(", ");
       }
     }
-    document.getElementById("送りピッチ").textContent = "送りピッチ: " + displayPitch;
+    document.getElementById("送りピッチ").textContent = displayPitch;   // the label above already says 送りピッチ
 
     // Set 離型紙 value with Japanese/English labels
     const rikeshiValue = data.離型紙上下 || data["離型紙上/下"] || "";
