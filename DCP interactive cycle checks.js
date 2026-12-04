@@ -12,7 +12,8 @@
      without its 初物 photo gets a pop-up (with a "take it now" button) and is paused through the listener's
      pause-only command  /request?checkPause=1&reason=first_check  (no leader call, no TV alert).
      The pause is released only when that machine's 初物 photo is taken (never by a reload or reset).
-   - Submit: blocked until every running machine (not blocked by its checklist) has 初物 and 終物.
+   - Submit: blocked until every running machine (not blocked by its checklist, not stopped as broken down)
+     has 初物 and 終物.
      The images sent carry cycleMachine / cycleKind / cycleNo / timeStamp; the server builds
        Cycle_Checks: { first: [{ machine, image, timeStamp, cycleNo }], last: [ ... ] }
      and keeps 初物チェック画像 / 終物チェック画像 (first machine's photo) for old reports.
@@ -51,10 +52,13 @@
   function NC() { return window.DCPNC || null; }
   function runCycles(m) { var nc = NC(); return nc && typeof nc.runCycles === 'function' ? nc.runCycles(m) : null; }
   function counting() { var nc = NC(); return !!(nc && typeof nc.counting === 'function' && nc.counting()); }
-  function blocked() {
+  function checklistBlocked() {
     try { return GROUPED && typeof window.getChecklistBlockedMachines === 'function' ? window.getChecklistBlockedMachines() || [] : []; }
     catch (e) { return []; }
   }
+  // stopped by the leader as broken down (or reported broken in the planner): "DCP interactive machine breakdown.js"
+  function brokenDown() { try { return window.DCPBreakdown ? window.DCPBreakdown.stopped() : []; } catch (e) { return []; } }
+  function blocked() { return checklistBlocked().concat(brokenDown()); }
   function activeMachines() { var b = blocked(); return MACHINES.filter(function (m) { return b.indexOf(m) < 0; }); }
   function db() { try { return typeof cycleCheckDB !== 'undefined' ? cycleCheckDB : null; } catch (e) { return null; } }
 
@@ -167,7 +171,7 @@
         '<span class="cc-count">' + got + ' / ' + need.length + '</span></div>';
       MACHINES.forEach(function (m) {
         var off = b.indexOf(m) >= 0, d = done(kind, m), info = have[kind][m];
-        var sub = off ? tr('チェックリストで停止中', 'stopped by checklist', 'parada pelo checklist')
+        var sub = off ? (brokenDown().indexOf(m) >= 0 ? tr('故障で停止中', 'stopped: broken down', 'parada: quebrada') : tr('チェックリストで停止中', 'stopped by checklist', 'parada pelo checklist'))
           : d ? (info && info.cycleNo != null ? tr('撮影済み · {0} サイクル目', 'done · cycle {0}', 'feito · ciclo {0}').replace('{0}', info.cycleNo) : tr('撮影済み', 'done', 'feito'))
           : tr('未撮影', 'not taken', 'não feito');
         html += '<button type="button" class="prod-check-btn' + (d || off ? ' done' : '') + '" data-cc-kind="' + kind + '" data-cc-m="' + esc(m) + '"' +
@@ -275,6 +279,8 @@
     // pop-up: shown when a machine becomes due; after "close" again 2 minutes later while still due
     var key = list.join(',');
     if (!list.length) { closePrompt(); promptShownFor = ''; return; }
+    // the leader is stopping a broken machine (QR scanner / stop dialog open): wait, don't cover it
+    if ($('mbModal') || $('shotLeaderQr')) { closePrompt(); return; }
     if (pressMode()) {
       // time based: every minute until done (closing it only hides it until the next minute)
       if ($('ccPrompt') && key === promptShownFor) return;
@@ -394,6 +400,7 @@
     });
     refreshHave().then(function () { renderButtons(); tick(); });
     document.addEventListener('dcp-nc-poll', function () { renderButtons(); tick(); });
+    document.addEventListener('dcp-machine-stops', function () { renderButtons(); tick(); });
     setInterval(function () { refreshHave().then(function () { renderButtons(); tick(); }); }, 5000);
     window.__dcpCycleChecks = { have: function () { return have; }, due: due, paused: function () { return paused; }, missing: missing, capture: capture };
   }

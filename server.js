@@ -4798,7 +4798,18 @@ app.post('/submitToDCP', async (req, res) => {
             });
         }
 
-        if (hasPerMachineChecks) uploadedImageURLs["Cycle_Checks"] = cycleChecks;
+        // machines stopped during the run (DCP "machine broken down": leader approved, or reported in the planner)
+        const machineStops = Array.isArray(formData.Cycle_Checks_Stopped) ? formData.Cycle_Checks_Stopped
+            .filter(s => s && s.machine)
+            .map(s => ({
+                machine: String(s.machine), reason: String(s.reason || ''), comment: String(s.comment || ''),
+                source: s.source === 'planner' ? 'planner' : 'tablet',
+                timeStamp: s.timeStamp || null, cycleNo: s.cycleNo == null ? null : Number(s.cycleNo),
+                approvedBy: s.approvedBy || null, resumedAt: s.resumedAt || null, resumedBy: s.resumedBy || null
+            })) : [];
+        delete formData.Cycle_Checks_Stopped;
+        if (machineStops.length) cycleChecks.stopped = machineStops;
+        if (hasPerMachineChecks || machineStops.length) uploadedImageURLs["Cycle_Checks"] = cycleChecks;
         console.log(`🔍 Final uploadedImageURLs object:`, uploadedImageURLs);
 
         // 3. Prepare pressDB data (exclude inspection fields and other kensaDB-specific data)
