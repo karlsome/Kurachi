@@ -55,6 +55,22 @@
     titleSolo: ['単独検査', 'Solo inspection'],
     titleSai: ['再検査', 'Re-inspection (sai)'],
     boxCardTitle: ['箱', 'Box'],
+    tabImages: ['画像', 'Images'],
+    gTitle: ['撮影画像', 'Captured photos'],
+    gSub: ['初物チェックの写真（任意）。撮影・撮り直しができます', 'First-piece check photo (optional). Take or retake it here'],
+    photoEmpty: ['まだ写真がありません', 'No photos yet'],
+    photoDelete: ['削除', 'Delete'],
+    sumTitle: ['データ概要', 'Data summary'],
+    editBtn: ['編集', 'Edit'],
+    fixBtn: ['修正', 'Fix'],
+    needFix: ['提出前に確認してください', 'Check before submitting'],
+    readyToSubmit: ['提出できます', 'Ready to submit'],
+    sbTitle: ['製品情報', 'Product info'],
+    lblSeban: ['背番号', 'Back no.'], lblHinban: ['品番', 'Part no.'], lblName: ['品名', 'Product name'], lblModel: ['モデル', 'Model'],
+    lblCap: ['収容数', 'Box capacity'], lblMaterial: ['材料', 'Material'], lblColor: ['材料色', 'Material color'],
+    lblMachine: ['設備', 'Machine'], lblMode: ['検査モード', 'Inspection mode'], lblLink: ['接続', 'Connection'], lblLots: ['ロット', 'Lots'],
+    lblWorker: ['検査者', 'Inspector'], lblGood: ['良品', 'Good'], lblDefects: ['不良', 'Defects'], noDefects: ['不良なし', 'No defects'],
+    lblBoxesDone: ['完了した箱', 'Finished boxes'], lblOpenBox: ['検査中の箱', 'Box in progress'],
     tabWorker: ['検査者', 'Inspector'], tabBox: ['箱', 'Box'], tabKensa: ['検査', 'Inspect'], tabLabel: ['ラベル', 'Labels'], tabSubmit: ['提出', 'Submit'],
     lockWorker: ['先に検査者を選んで「次へ」を押してください', 'Choose the inspector and press Next first'],
     lockBox: ['先に箱をスキャンしてください', 'Scan a box first'],
@@ -249,9 +265,92 @@
     hoGo: ['引き継ぐ', 'Hand over'],
     hoFail: ['引き継ぎに失敗しました: {0}', 'Hand-over failed: {0}']
   };
-  function lang() { try { return localStorage.getItem('appLanguage') === 'en' ? 'en' : 'ja'; } catch (e) { return 'ja'; } }
+  var TXT_PT = {   // Portuguese (same language option as DCP interactive); a missing key falls back to English
+    title: 'Inspeção em linha', titleSolo: 'Inspeção avulsa', titleSai: 'Reinspeção (sai)',
+    boxCardTitle: 'Caixa',
+    tabImages: 'Imagens', gTitle: 'Fotos tiradas', gSub: 'Foto da verificação da primeira peça (opcional). Tire ou refaça aqui',
+    photoEmpty: 'Ainda não há fotos', photoDelete: 'Excluir',
+    sumTitle: 'Resumo dos dados', editBtn: 'Editar', fixBtn: 'Corrigir', needFix: 'Verifique antes de enviar', readyToSubmit: 'Pronto para enviar',
+    sbTitle: 'Informações do produto',
+    lblSeban: 'Nº traseiro', lblHinban: 'Nº da peça', lblName: 'Nome do produto', lblModel: 'Modelo', lblCap: 'Capacidade da caixa',
+    lblMaterial: 'Material', lblColor: 'Cor do material', lblMachine: 'Máquina', lblMode: 'Modo de inspeção', lblLink: 'Conexão', lblLots: 'Lotes',
+    lblWorker: 'Inspetor', lblGood: 'Boas', lblDefects: 'Defeitos', noDefects: 'Sem defeitos', lblBoxesDone: 'Caixas concluídas', lblOpenBox: 'Caixa em andamento',
+    tabWorker: 'Inspetor', tabBox: 'Caixa', tabKensa: 'Inspeção', tabLabel: 'Etiquetas', tabSubmit: 'Enviar',
+    lockWorker: 'Escolha o inspetor e toque em Próximo primeiro', lockBox: 'Leia uma caixa primeiro', lockProduct: 'Aguardando o produto do cortador',
+    toKensa: 'Inspecionar →',
+    scanBox: 'Ler o QR da caixa', scanPh: 'QR / ID da caixa', scanTitle: 'Leia o QR da etiqueta da caixa', scanSpareTitle: 'Leia a etiqueta da caixa reserva',
+    scanManualPh: 'Digite: nº da peça,qtd,ID da caixa', scanNoCam: 'Não foi possível usar a câmera. Digite o código.',
+    noBox: 'Leia uma caixa', dropBox: 'Devolver esta caixa', dropAsk: 'Apagar os defeitos / reservas desta caixa?',
+    finishBox: 'Concluir · imprimir etiqueta', finishSai: 'Concluir · imprimir etiqueta',
+    boxQty: 'Qtd da caixa {0} pçs', boxLots: 'Lotes: {0}', boxLegacy: 'Sem ID (estoque antigo): um novo ID é dado ao imprimir',
+    hPress: 'Feita {0} · {1} · {2} pçs', hKensa: 'Inspecionada {0} · {1} · NG {2}',
+    notFound: 'Caixa não encontrada: {0}', notQr: 'Este não é o QR de uma etiqueta de caixa', otherFactory: 'Esta caixa é de outra fábrica',
+    stDone: 'Esta caixa já foi inspecionada', stSaiPending: 'Esta caixa aguarda reinspeção (sai)', stSpare: 'Esta caixa é uma caixa reserva',
+    stNone: 'Esta caixa ainda não foi inspecionada (não é para sai)', saiNeedsId: 'A reinspeção precisa de uma caixa com ID',
+    otherProduct: 'Produto diferente ({0}). Envie primeiro.', finishFirst: 'Conclua ou devolva a caixa atual primeiro',
+    unknownPart: 'A peça {0} não está no cadastro',
+    inQty: 'Entrada', spareQty: 'Reserva', outQty: 'Qtd da caixa', boxDone: 'Caixas concluídas', confirmBox: 'Concluir esta caixa?',
+    willSai: 'Etiqueta: 再検査待ち (funcionário novo)', willFinal: 'Etiqueta: 検査済',
+    willSpare: 'Reserva insuficiente: esta caixa vira caixa reserva (completar depois)',
+    overFull: 'Qtd {0} é maior que a capacidade da caixa {1}', stageFail: 'Não foi possível salvar: {0}',
+    spareTitle: 'Completar com reserva', spareNeed: 'Faltam {0} pçs', spareOk: 'Completa', spareLot: 'Adicionar por lote', spareBox: 'Ler uma caixa reserva',
+    spareLotTitle: 'Adicionar reserva (lote)', spareLotNo: 'Número do lote', spareQtyIn: 'Quantidade', spareAdd: 'Adicionar',
+    spareSelf: 'A mesma caixa não pode ser sua própria reserva', spareTake: 'Peças tiradas desta caixa', spareNone: 'Nenhuma reserva adicionada',
+    pendTitle: 'Caixas aguardando reinspeção', pendNone: 'Nenhuma caixa aguardando', pendBy: 'por {0}', sumIn: 'Total de entrada',
+    noneDone: 'Nenhuma caixa concluída ainda', openBoxSubmit: 'Ainda há uma caixa aberta: ela não entra neste envio.',
+    pickTitle: 'Confirmação do inspetor', pickLead: 'Selecione o(s) inspetor(es)', confirmPre: 'Continuar a inspeção como', confirmPost: '?',
+    changeBtn: 'Alterar', yes: 'Sim', slotPh: '👤 Selecione o inspetor {0}...', addWorker: 'Adicionar inspetor', start: 'Próximo',
+    pickModal: 'Selecionar inspetor', recentHdr: 'Recentes', allHdr: 'Todos os trabalhadores', manualName: 'Entrada manual', manualPh: 'Digite um nome',
+    close: 'Fechar', dupWorker: '⚠️ {0} já foi selecionado', needWorker: 'Selecione um inspetor',
+    newbie: 'Novo', noWorkers: 'Nenhum trabalhador encontrado',
+    qty: 'Quantidade', received: 'Recebido', kensaNg: 'NG da inspeção', good: 'Boas',
+    srcLive: 'ao vivo do cortador', srcManual: 'digitado', srcFinal: 'do envio do cortador', srcWait: 'aguardando o cortador',
+    manual: 'Recebido (digitado)', cutterPieces: 'Cortadas {0}', cutterNg: 'NG do cortador {0}', cutterWorker: 'Cortador {0}', lots: 'Lotes {0}',
+    defects: 'Defeitos', defectsSub: 'toque = +1', defectsNone: 'A lista de defeitos aparece quando o produto é conhecido',
+    defectsFail: 'Não foi possível carregar a lista de defeitos (tentando de novo)',
+    info: 'Inspeção', startTime: 'Hora de início', date: 'Data', photo: 'Foto da primeira peça', optional: 'opcional',
+    take: 'Tirar foto', retake: 'Tirar de novo', comment: 'Comentário', submit: 'Enviar', changeWorker: 'Trocar inspetor', reset: 'Reiniciar',
+    waitingProduct: 'Aguardando o cortador começar…', model: 'Modelo {0}', capacity: 'Qtd da caixa {0}', linkOk: 'Online', linkBad: 'Offline',
+    runChanged: 'O cortador começou o próximo produto ({0}). Envie esta inspeção primeiro.',
+    runEnded: 'O cortador já enviou. Envie quando terminar sua inspeção.',
+    noLive: 'Sem contagem ao vivo do cortador. Digite a quantidade recebida.',
+    lockedTitle: 'Assumida pelo cortador',
+    lockedText: 'Às {0} esta inspeção continuou no tablet do cortador (aba Inspeção). Seu trabalho até aqui foi salvo.',
+    closedTitle: 'Esta inspeção está encerrada', closedText: 'Situação: {0}. Comece de novo.', startNew: 'Começar de novo',
+    busyTitle: 'Outro tablet de inspeção está em uso', busyText: '{0} está inspecionando nesta máquina.', retry: 'Tentar de novo',
+    staleTitle: 'Há uma inspeção parada em aberto', staleText: 'A inspeção de {0} (boas {1}) parou no meio. Continuar neste tablet?',
+    continueIt: 'Continuar', cancel: 'Cancelar', ok: 'OK',
+    blockedTitle: 'Link errado', blockedNoMachine: 'A URL precisa de filter e machine (ex.: ?filter=小瀬&machine=OZNC02).',
+    blockedScna: 'A SCNA usa "Kensa interactive.html".',
+    confirmSubmit: 'Enviar?', sumProduct: 'Produto', sumInspector: 'Inspetor', sumTime: 'Horário', sumPhoto: 'Foto da primeira peça',
+    photoYes: 'sim', photoNo: 'nenhuma', cutterRunning: 'O cortador ainda está funcionando. Enviar com os números atuais?',
+    ngOver: 'O NG da inspeção é maior que o recebido', noProduct: 'O produto ainda não é conhecido',
+    submitted: 'Enviado', submittedSai: 'Enviado (funcionário novo: precisa de reinspeção)', submitFail: 'Falha no envio: {0}', saving: 'Salvando…',
+    resetTitle: 'Reiniciar?', resetText: 'Apaga os defeitos, a foto e o comentário desta inspeção e a encerra (nada é enviado).',
+    changeBlocked: 'Já há defeitos ou etiquetas registrados. Envie primeiro e depois troque o inspetor.',
+    resetBoxes: 'As {0} etiquetas impressas continuam válidas (os registros das caixas são mantidos).',
+    sessionFail: 'Não foi possível conectar ao servidor. Tentando de novo…', newbieNote: 'Funcionário novo: etiquetas saem como 再検査待ち',
+    labels: 'Etiquetas', labelsSub: '{0} caixas · {1} pçs', printLabel: 'Imprimir etiqueta', printing: 'Imprimindo…', printOk: '✓ Impresso',
+    printErr: '✕ Erro de impressão', noBoxes: 'Nada impresso ainda', boxTitle: 'Imprimir etiqueta',
+    boxInfo: 'Boas ainda fora de caixa: {0} pçs · qtd da caixa {1}', full: 'Caixa cheia', fullSub: '{0} pçs',
+    partial: 'Caixa parcial (digite a qtd)', partialSub: 'quando a caixa não está cheia', reprint: 'Reimprimir', reprintSub: 'mesmo ID da caixa',
+    qtyTitle: 'Quantidade da caixa parcial', qtyOk: 'Imprimir esta quantidade',
+    overGood: 'As caixas teriam {0} pçs a mais que as boas',
+    noCapacity: 'Sem quantidade por caixa no cadastro. Use parcial e digite a quantidade.',
+    noIdPrinted: 'Impresso sem ID da caixa (servidor inacessível)', printerError: 'Erro da impressora: {0}',
+    layFinal: 'Inspecionada', laySai: 'Reinspeção', laySpare: 'Reserva', layNone: 'sem ID', reprintPick: 'Caixa para reimprimir',
+    leftTitle: 'Peças boas fora de caixa', leftText: '{1} de {0} peças boas não estão em caixa.', leftPrint: 'Imprimir caixa parcial de {0}',
+    leftKeep: 'Manter como estoque (在庫)', back: 'Voltar',
+    overTitle: 'Mais etiquetado que boas', overText: 'Caixas {0} pçs > boas {1} pçs. Confira os defeitos e as caixas.', submitAnyway: 'Enviar mesmo assim',
+    sumBoxes: 'Etiquetas', handover: '🤝 Passar para o cortador', hoTitle: 'Passar para o cortador?',
+    hoText: 'O que você inspecionou até aqui fica registrado; o restante continua no tablet do cortador (aba Inspeção).<br><br>Recebido <b>{0}</b> · NG <b>{1}</b> · etiquetas <b>{2}</b> caixas<br>As <b>{3}</b> peças boas ainda fora de caixa vão para o cortador.',
+    hoGo: 'Passar', hoFail: 'Falha ao passar: {0}'
+  };
+  // same setting as DCP interactive (localStorage appLanguage: ja | en | pt)
+  function lang() { try { var l = localStorage.getItem('appLanguage'); return l === 'en' || l === 'pt' ? l : 'ja'; } catch (e) { return 'ja'; } }
   function t(key) {
-    var v = TXT[key]; var s = v ? v[lang() === 'en' ? 1 : 0] : key;
+    var v = TXT[key], L = lang();
+    var s = !v ? key : L === 'ja' ? v[0] : L === 'pt' ? (TXT_PT[key] || v[1]) : v[1];
     for (var i = 1; i < arguments.length; i++) s = s.split('{' + (i - 1) + '}').join(String(arguments[i]));
     return s;
   }
@@ -380,6 +479,7 @@
       if (doc && S.背番号 === seb) {
         S.品番 = S.品番 || doc.品番 || ''; S.モデル = doc.モデル || ''; S.収容数 = num(doc.収容数); S.productName = doc.品名 || doc.製品名 || '';
         S.label = { RL: doc['R/L'] || '', 材料: doc.材料 || '', 色: doc.色 || '', SRS: doc.SRS || '', labelTemplate: doc.labelTemplate || '' };
+        S.imageURL = doc.imageURL || '';
         save(); render();
       }
     } catch (e) { console.warn('[OZE kensa] product lookup failed', e); }
@@ -489,6 +589,7 @@
     if (linkOk === ok) return; linkOk = ok;
     var el = $('hLink'); el.classList.toggle('ok', ok === true); el.classList.toggle('bad', ok === false);
     $('hLinkText').textContent = ok ? t('linkOk') : t('linkBad');
+    if ($('sidebar').classList.contains('open')) renderSidebar();
   }
   async function startSession(takeOver) {
     if (!S.sessionId) { S.sessionId = uid('ksi'); save(); }
@@ -556,7 +657,7 @@
 
   /* ---------------- progressive tabs ---------------- */
   // inline: 検査者 → 検査 → ラベル → 提出;  solo / sai: 検査者 → 箱 → 検査 → ラベル → 提出
-  var TABS = BOXMODE ? ['worker', 'box', 'kensa', 'label', 'submit'] : ['worker', 'kensa', 'label', 'submit'];
+  var TABS = BOXMODE ? ['worker', 'box', 'kensa', 'label', 'images', 'submit'] : ['worker', 'kensa', 'label', 'images', 'submit'];
   var curTab = 'worker';
   function defaultTab() { return BOXMODE ? (S.box ? 'kensa' : 'box') : 'kensa'; }
   // why a tab is locked (text key), '' = open
@@ -571,6 +672,7 @@
     if (id === 'worker') return S.workers.length > 0;
     if (id === 'box') return !!S.box;
     if (id === 'label') return S.boxes.length > 0;
+    if (id === 'images') return !!S.photo;
     return false;
   }
   function goTab(id, fromUser) {
@@ -596,7 +698,7 @@
     $('tabPanels').style.transform = 'translate3d(' + (-idx * 100 / TABS.length) + '%, 0, 0)';
     var ind = $('tabInd');
     if (act && act.offsetWidth) { ind.style.left = act.offsetLeft + 'px'; ind.style.width = act.offsetWidth + 'px'; }
-    [['tbWorker', 'tabWorker'], ['tbBox', 'tabBox'], ['tbKensa', 'tabKensa'], ['tbLabel', 'tabLabel'], ['tbSubmit', 'tabSubmit']].forEach(function (p) {
+    [['tbWorker', 'tabWorker'], ['tbBox', 'tabBox'], ['tbKensa', 'tabKensa'], ['tbLabel', 'tabLabel'], ['tbImages', 'tabImages'], ['tbSubmit', 'tabSubmit']].forEach(function (p) {
       var el = $(p[0]); if (el) el.textContent = t(p[1]);
     });
   }
@@ -753,7 +855,78 @@
 
   /* ---------------- render ---------------- */
   function titleKey() { return MODE === 'sai' ? 'titleSai' : MODE === 'solo' ? 'titleSolo' : 'title'; }
-  function render() { renderPage(); syncQuickPrint(); renderTabs(); }
+  function render() { renderPage(); if (phase === 'main') renderSummary(); syncQuickPrint(); renderTabs(); }
+
+  /* ---------------- info sidebar (DCP 製品情報) ---------------- */
+  function toggleSidebar(open) {
+    if (open === undefined) open = !$('sidebar').classList.contains('open');
+    $('sidebar').classList.toggle('open', open); $('sbBack').classList.toggle('open', open);
+    if (open) renderSidebar();
+  }
+  function renderSidebar() {
+    var row = function (k, v) { return '<div><label>' + esc(t(k)) + '</label><p>' + esc(v == null || v === '' ? '—' : v) + '</p></div>'; };
+    var L = S.label || {};
+    $('sbRows').innerHTML = row('lblSeban', S.背番号) + row('lblHinban', S.品番) + row('lblName', S.productName) + row('lblModel', S.モデル) +
+      row('lblCap', S.収容数 || '') + row('lblMaterial', L.材料) + row('lblColor', L.色) + '<div><label>R/L</label><p>' + esc(L.RL || '—') + '</p></div>';
+    var lots = BOXMODE ? ((S.box && S.box.lots) || []) : lotNumbers();
+    $('sbRows2').innerHTML = row('lblMachine', UNIT) + row('lblMode', t(titleKey())) + row('startTime', S.timeStart) + row('date', S.date) +
+      row('lblLots', lots.join(', ')) + row('lblLink', linkOk === null ? '' : linkOk ? t('linkOk') : t('linkBad'));
+    var img = $('sbImage');
+    if (S.imageURL) { if (img.getAttribute('src') !== S.imageURL) img.src = S.imageURL; img.classList.add('show'); $('sbNoImage').style.display = 'none'; }
+    else { img.removeAttribute('src'); img.classList.remove('show'); $('sbNoImage').style.display = ''; }
+  }
+
+  /* ---------------- submit tab (DCP 提出: check card + summary with 編集) ---------------- */
+  function renderSummary() {
+    var issues = [];
+    var edit = function (tab) { return '<button type="button" class="row-edit-btn" data-go="' + tab + '">' + esc(t('editBtn')) + '</button>'; };
+    var row = function (k, valHtml, btn) { return '<div class="summary-row"><span class="lbl">' + esc(t(k)) + '</span><span class="val">' + valHtml + (btn || '') + '</span></div>'; };
+    var counted = function (defs) {
+      return Object.keys(defs || {}).filter(function (id) { return num(defs[id]) > 0; }).map(function (id) {
+        var d = defectList.filter(function (x) { return x.id === id; })[0] || (S._defectNames || {})[id] || {};
+        return { name: (lang() !== 'ja' ? (d.en || d.jp) : d.jp) || id, count: num(defs[id]) };
+      });
+    };
+    var defectsBlock = function (ng, items, btn) {
+      var h = '<div class="summary-row summary-defects"><div class="summary-defects__head"><span class="lbl">' + esc(t('lblDefects')) + '</span><span class="val">' +
+        '<span class="summary-defects__ng' + (ng > 0 ? ' has-ng' : '') + '">NG ' + ng + '</span>' + (btn || '') + '</span></div>';
+      h += items.length ? '<ul class="summary-defects__list">' + items.map(function (d) { return '<li><span>' + esc(d.name) + '</span><b>' + d.count + '</b></li>'; }).join('') + '</ul>'
+        : '<div class="summary-defects__none">' + esc(t('noDefects')) + '</div>';
+      return h + '</div>';
+    };
+    var html = row('lblSeban', esc(S.背番号 || '—')) + row('lblHinban', esc(S.品番 || '—')) +
+      row('lblWorker', esc(S.workers.join(', ') || '—') + (S.needsSai ? ' <span class="lay saiPending">' + esc(t('newbie')) + '</span>' : ''),
+        '<button type="button" class="row-edit-btn" id="btnWorker">' + esc(t('editBtn')) + '</button>') +
+      row('lblMachine', esc(UNIT));
+    if (BOXMODE) {
+      var tin = 0, tng = 0, tout = 0, all = {};
+      S.boxes.forEach(function (b) {
+        tin += num(b.qtyIn); tng += num(b.ng); tout += num(b.qty);
+        (b.defects || []).forEach(function (d) { all[d.id] = num(all[d.id]) + num(d.count); if (!(S._defectNames || {})[d.id]) { S._defectNames = S._defectNames || {}; S._defectNames[d.id] = { jp: d.jp, en: d.en }; } });
+      });
+      html += row('lblBoxesDone', esc(t('labelsSub', S.boxes.length, tout)), edit('label')) + row('sumIn', tin) + defectsBlock(tng, counted(all), '');
+      if (S.box) html += row('lblOpenBox', esc(S.box.boxId || t('layNone')), edit('kensa'));
+      if (!S.boxes.length) issues.push({ text: t('noneDone'), tab: S.box ? 'kensa' : 'box' });
+      if (S.box) issues.push({ text: t('openBoxSubmit'), tab: 'kensa', warn: true });
+    } else {
+      var rc = receivedInfo(), ng = ngTotal();
+      html += row('received', rc.qty + ' <small>(' + esc(t(rc.src === 'live' ? 'srcLive' : rc.src === 'manual' ? 'srcManual' : rc.src === 'final' ? 'srcFinal' : 'srcWait')) + ')</small>', edit('kensa')) +
+        defectsBlock(ng, counted(S.defects), edit('kensa')) +
+        row('lblGood', '<span style="color:var(--brand)">' + goodQty() + '</span>') +
+        row('sumBoxes', esc(S.boxes.length ? t('labelsSub', S.boxes.length, boxedQty()) : t('noBoxes')), edit('label'));
+      if (!S.背番号) issues.push({ text: t('noProduct'), tab: 'kensa' });
+      else if (ng > rc.qty) issues.push({ text: t('ngOver'), tab: 'kensa' });
+    }
+    html += row('sumPhoto', esc(S.photo ? t('photoYes') : t('photoNo')), edit('images'));
+    $('sumRows').innerHTML = html;
+    var hard = issues.filter(function (i) { return !i.warn; });
+    $('submitCheck').innerHTML = issues.length
+      ? '<div class="validation-errors-card"><h4>' + esc(t('needFix')) + '</h4><ul class="validation-list">' + issues.map(function (i) {
+          return '<li class="validation-item' + (i.warn ? ' warn' : '') + '" data-go="' + i.tab + '"><span>' + esc(i.text) + '</span><span class="fix-btn">' + esc(t('fixBtn')) + '</span></li>';
+        }).join('') + '</ul></div>'
+      : '<div class="validation-success-card"><span class="success-checkmark">✓</span><p>' + esc(t('readyToSubmit')) + '</p></div>';
+    if (!hard.length && issues.length) $('submitCheck').firstChild.style.background = 'var(--amber-soft)';
+  }
   // the 検査 tab's print button mirrors the ラベル tab's one (same action, same state)
   function syncQuickPrint() {
     var a = $('btnPrint'), q = $('btnPrintQuick'); if (!q) return;
@@ -763,20 +936,18 @@
   }
   function renderPage() {
     document.documentElement.lang = lang();
-    $('hLang').textContent = lang() === 'en' ? '日本語' : 'EN';
+    if ($('hLang').value !== lang()) $('hLang').value = lang();
     $('hTitle').textContent = t(titleKey());
-    $('hMode').textContent = MODE.toUpperCase();
     $('hMachine').textContent = UNIT || '—';
     if (linkOk !== null) $('hLinkText').textContent = linkOk ? t('linkOk') : t('linkBad');
     // static labels
     [['nTitle', 'qty'], ['lReceived', 'received'], ['lNg', 'kensaNg'],
-     ['lGood', 'good'], ['lManual', 'manual'], ['dTitle', 'defects'], ['dSub', 'defectsSub'], ['iTitle', 'info'], ['lStart', 'startTime'],
-     ['lDate', 'date'], ['lPhoto', 'photo'], ['lOpt', 'optional'], ['lComment', 'comment'], ['btnSubmit', 'submit'], ['btnWorker', 'changeWorker'],
-     ['btnReset', 'reset']].forEach(function (p) { $(p[0]).textContent = t(p[1]); });
-    var wc = $('hWorker');
-    if (S.workers.length && phase === 'main') {
-      wc.style.display = ''; wc.innerHTML = '👤 ' + esc(S.workers.join(', ')) + (S.needsSai ? ' <span class="newbie">' + esc(t('newbie')) + '</span>' : '');
-    } else wc.style.display = 'none';
+     ['lGood', 'good'], ['lManual', 'manual'], ['dTitle', 'defects'], ['dSub', 'defectsSub'], ['iTitle', 'sumTitle'], ['lStart', 'startTime'],
+     ['lDate', 'date'], ['lPhoto', 'photo'], ['lOpt', 'optional'], ['lComment', 'comment'], ['btnSubmit', 'submit'],
+     ['btnReset', 'reset'], ['gTitle', 'gTitle'], ['gSub', 'gSub'], ['photoEmptyText', 'photoEmpty'], ['photoDelText', 'photoDelete'],
+     ['sbTitle', 'sbTitle'], ['sbWorkerL', 'lblWorker']].forEach(function (p) { $(p[0]).textContent = t(p[1]); });
+    $('hWorker').innerHTML = S.workers.length ? '👤 ' + esc(S.workers.join(', ')) + (S.needsSai ? ' <span class="newbie">' + esc(t('newbie')) + '</span>' : '') : '—';
+    renderSidebar();
     if (phase === 'worker') renderWorkers();
     if (phase !== 'main') return;
 
@@ -824,7 +995,7 @@
         var c = num(S.defects[d.id]);
         var el = document.createElement('div'); el.className = 'dtile' + (c ? ' has' : ''); el.dataset.id = d.id;
         el.innerHTML = '<button class="dminus" type="button" aria-label="-1">−</button><div class="dcount">' + c + '</div><div class="dname">' +
-          esc(lang() === 'en' ? (d.en || d.jp) : d.jp) + '</div>';
+          esc(lang() !== 'ja' ? (d.en || d.jp) : d.jp) + '</div>';
         el.onclick = function (ev) {
           if (ev.target.classList.contains('dminus')) { S.defects[d.id] = Math.max(0, c - 1); if (!S.defects[d.id]) delete S.defects[d.id]; }
           else S.defects[d.id] = c + 1;
@@ -841,6 +1012,7 @@
     if (S.photo) { img.src = 'data:image/jpeg;base64,' + S.photo; img.classList.add('show'); $('photoDel').style.display = ''; }
     else { img.removeAttribute('src'); img.classList.remove('show'); $('photoDel').style.display = 'none'; }
     $('photoBtnText').textContent = S.photo ? t('retake') : t('take');
+    $('photoBtn').style.gridColumn = S.photo ? '' : '1 / -1';
     // labels
     $('bTitle').textContent = t('labels');
     $('bSub').textContent = S.boxes.length ? t('labelsSub', S.boxes.length, boxedQty()) : '';
@@ -1492,7 +1664,15 @@
 
   /* ---------------- wiring ---------------- */
   function wire() {
-    $('hLang').onclick = function () { try { localStorage.setItem('appLanguage', lang() === 'en' ? 'ja' : 'en'); } catch (e) { } render(); };
+    $('hLang').onchange = function () { try { localStorage.setItem('appLanguage', this.value); } catch (e) { } render(); if (phase === 'worker') renderWorkers(); };
+    $('hInfo').onclick = function () { toggleSidebar(); };
+    $('sbClose').onclick = function () { toggleSidebar(false); };
+    $('sbBack').onclick = function () { toggleSidebar(false); };
+    var goFrom = function (ev) {
+      if (ev.target.closest('#btnWorker')) return changeWorker();
+      var g = ev.target.closest('[data-go]'); if (g) goTab(g.getAttribute('data-go'), true);
+    };
+    $('sumRows').onclick = goFrom; $('submitCheck').onclick = goFrom;
     $('wStart').onclick = confirmWorkers;
     $('wYes').onclick = function () { pick = S.workers.slice(); confirmWorkers(); };
     $('wChange').onclick = function () { wState = 'select'; pick = S.workers.length ? S.workers.slice() : ['']; renderWorkers(); };
@@ -1525,7 +1705,6 @@
     $('boxList').onclick = function (ev) { var x = ev.target.closest('[data-rp]'); if (x && BOXMODE) reprintDone(+x.getAttribute('data-rp')); };
     $('btnHandover').onclick = handover;
     $('btnReset').onclick = reset;
-    $('btnWorker').onclick = changeWorker;
     $('manualInput').oninput = function () {
       var v = this.value.trim(); S.manualReceived = v === '' ? null : num(v); save(); render(); scheduleHeartbeat();
     };
@@ -1539,8 +1718,6 @@
       if (!f) return;
       try { S.photo = await readPhoto(f); save(); render(); } catch (e) { toast('photo error'); }
     };
-    setInterval(function () { $('hClock').textContent = jstHM(); }, 1000);
-    $('hClock').textContent = jstHM();
     window.addEventListener('online', function () { heartbeat(); poll(); });
     document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') { heartbeat(); poll(); } });
   }
