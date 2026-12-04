@@ -24,6 +24,8 @@
             --blue: #2E6FF2; --blue-soft: #E8F0FE;
             --red: #E5484D; --red-hover: #CE3B40; --red-soft: #FCEBEC;
             --amber: #E0900E; --amber-soft: #FBF0DC;
+            /* Kensa = yellow (same amber as DCP's 検査 card). Green stays for OK / good / done only. */
+            --kensa: #E0900E; --kensa-hover: #C77D06; --kensa-soft: #FBF0DC; --kensa-border: #F2CD8B; --kensa-text: #9C6500;
             --radius: 14px; --btn-radius: 10px;
             --shadow-card: 0 1px 3px rgba(16, 24, 40, 0.06);
             --shadow-pop: 0 16px 40px rgba(16, 24, 40, 0.18);
@@ -45,6 +47,7 @@
         header {
             height: var(--header-height); background: var(--bg-surface); border-bottom: 1px solid var(--border);
             display: flex; align-items: center; justify-content: space-between; padding: 0 20px; position: relative; z-index: 20; flex-shrink: 0;
+            box-shadow: inset 0 4px 0 var(--kensa);   /* yellow band = kensa */
         }
         .freya-center-mark {
             position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); font-size: 0.625rem; font-weight: 700; letter-spacing: 0.12em;
@@ -159,7 +162,7 @@
             flex: 1; min-width: 0; background: transparent; border: none; color: var(--text-soft); font-size: 0.8125rem; font-weight: 800;
             display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; position: relative; transition: color .25s ease;
         }
-        .tab-btn.active { color: var(--brand); }
+        .tab-btn.active { color: var(--kensa-text); }
         .tab-btn .tab-icon { display: flex; align-items: center; justify-content: center; height: 24px; position: relative; }
         .tab-btn .tab-icon svg { width: 22px; height: 22px; stroke: currentColor; stroke-width: 1.8; fill: none; stroke-linecap: round; stroke-linejoin: round; }
         .tab-btn.locked { opacity: 0.4; }
@@ -168,18 +171,18 @@
             content: '✓'; position: absolute; top: -4px; right: -13px; width: 14px; height: 14px; border-radius: 50%;
             background: var(--brand); color: #fff; font-size: 9px; font-weight: 900; line-height: 14px; text-align: center;
         }
-        .tab-indicator { position: absolute; bottom: 0; height: 3px; background: var(--brand); border-radius: 3px 3px 0 0; transition: left .35s cubic-bezier(0.4, 0, 0.2, 1), width .35s cubic-bezier(0.4, 0, 0.2, 1); }
+        .tab-indicator { position: absolute; bottom: 0; height: 3px; background: var(--kensa); border-radius: 3px 3px 0 0; transition: left .35s cubic-bezier(0.4, 0, 0.2, 1), width .35s cubic-bezier(0.4, 0, 0.2, 1); }
         .tab-viewport { flex: 1; min-height: 0; width: 100%; overflow: hidden; position: relative; }
         .tab-panels { display: flex; height: 100%; transition: transform .35s cubic-bezier(0.4, 0, 0.2, 1); transform: translate3d(0, 0, 0); }
         .tab-panel { height: 100%; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 18px 18px calc(64px + env(safe-area-inset-bottom, 0px)); }
         .tab-panel .wrap { max-width: 980px; margin: 0 auto; }
         /* inspector step: DCP interactive step 0 card + worker modal */
         .step-card { max-width: 640px; margin: 0 auto 20px; border-radius: 12px; padding: 20px; }
-        .step-title { font-size: 1.15rem; font-weight: 700; text-align: center; margin-bottom: 20px; color: var(--brand); }
+        .step-title { font-size: 1.15rem; font-weight: 700; text-align: center; margin-bottom: 20px; color: var(--kensa-text); }
         .step-state { display: none; flex-direction: column; align-items: center; gap: 15px; width: 100%; }
         .step-state.show { display: flex; }
         .step-confirm { font-size: 1.1rem; margin: 0; text-align: center; line-height: 1.5; }
-        .step-confirm strong { color: var(--brand); font-size: 1.4rem; display: block; margin: 8px 0; white-space: pre-line; line-height: 1.6; }
+        .step-confirm strong { color: var(--kensa-text); font-size: 1.4rem; display: block; margin: 8px 0; white-space: pre-line; line-height: 1.6; }
         .step-prompt { font-size: 1rem; margin: 0; text-align: center; }
         .step-row { display: flex; gap: 10px; width: 100%; margin-top: 10px; }
         .wslots { width: 100%; display: flex; flex-direction: column; gap: 10px; }
@@ -276,7 +279,7 @@
         .opt { font-size: 0.72rem; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: var(--bg-inset); color: var(--text-soft); }
 
         .btn { border: 0; border-radius: var(--btn-radius); padding: 14px 18px; font-size: 1rem; font-weight: 900; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
-        .btn.primary { background: var(--brand); color: #fff; } .btn.primary:active { background: var(--brand-hover); }
+        .btn.primary { background: var(--kensa); color: #fff; } .btn.primary:active { background: var(--kensa-hover); }
         .btn.ghost { background: var(--bg-surface); color: var(--text-main); border: 1.5px solid var(--border-strong); }
         .btn.danger { background: var(--bg-surface); color: var(--red); border: 1.5px solid #f1a7aa; }
         .btn.block { width: 100%; }
@@ -338,7 +341,7 @@
             border: 1.5px solid var(--border-strong); background: var(--bg-surface); border-radius: 12px; padding: 14px 10px;
             font-weight: 800; font-size: 1rem; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 6px;
         }
-        .name.sel { border-color: var(--brand); background: var(--brand-soft); color: #136b49; }
+        .name.sel { border-color: var(--kensa); background: var(--kensa-soft); color: var(--kensa-text); }
         .name .nb { font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; background: var(--amber-soft); color: var(--amber); }
         .name.recent { border-style: dashed; }
         .screen .foot, .wcard .foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 18px; }
