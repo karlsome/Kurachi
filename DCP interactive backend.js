@@ -21178,26 +21178,32 @@ if (manualSendModal) {
   };
   const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
-  function rows(obj, depth) {
-    let html = '';
+  const L3 = (ja, en, pt) => {
+    let l = 'ja';
+    try { l = (typeof getCurrentLanguage === 'function' ? getCurrentLanguage() : localStorage.getItem('appLanguage')) || 'ja'; } catch (e) { }
+    return l === 'ja' ? ja : l === 'pt' ? pt : en;
+  };
+  // masterDB record -> field cards; empty fields go behind a "show empty" toggle; nested objects get their own heading
+  function fieldCards(obj, prefix) {
+    let html = '', empty = 0;
     Object.keys(obj).filter(k => k !== '_id').forEach(k => {
-      const v = obj[k];
-      const pad = depth ? ` style="padding-left:${depth * 14}px"` : '';
-      if (v !== null && typeof v === 'object') {
-        if (Array.isArray(v) && !v.some(x => x !== null && typeof x === 'object')) {
-          html += `<div class="dcp-mi-row${v.length ? '' : ' empty'}"${pad}><span class="k">${esc(k)}</span><span class="v">${esc(v.length ? v.join(', ') : '---')}</span></div>`;
-        } else {
-          (Array.isArray(v) ? v : [v]).forEach((x, i) => {
-            html += `<div class="dcp-mi-sub"${pad}>${esc(k)}${Array.isArray(v) ? ` [${i + 1}]` : ''}</div>` +
-              (x !== null && typeof x === 'object' ? rows(x, depth + 1) : `<div class="dcp-mi-row"${pad}><span class="v">${esc(x)}</span></div>`);
-          });
-        }
-      } else {
-        const txt = v === null || v === undefined ? '' : String(v);
-        html += `<div class="dcp-mi-row${txt === '' ? ' empty' : ''}"${pad}><span class="k">${esc(k)}</span><span class="v">${esc(txt === '' ? '---' : txt)}</span></div>`;
+      const v = obj[k], name = prefix ? `${prefix} › ${k}` : k;
+      if (v !== null && typeof v === 'object' && !(Array.isArray(v) && !v.some(x => x !== null && typeof x === 'object'))) {
+        (Array.isArray(v) ? v : [v]).forEach((x, i) => {
+          const head = name + (Array.isArray(v) ? ` ${i + 1}` : '');
+          if (x !== null && typeof x === 'object') {
+            const sub = fieldCards(x, '');
+            html += `<div class="dcp-mi-head">${esc(head)}</div>` + sub.html;
+            empty += sub.empty;
+          } else html += `<div class="dcp-mi-f"><span class="k">${esc(head)}</span><span class="v">${esc(x)}</span></div>`;
+        });
+        return;
       }
+      const txt = Array.isArray(v) ? v.join(', ') : v === null || v === undefined ? '' : String(v);
+      if (txt.trim() === '') { empty++; html += `<div class="dcp-mi-f is-empty"><span class="k">${esc(name)}</span><span class="v">—</span></div>`; }
+      else html += `<div class="dcp-mi-f"><span class="k">${esc(name)}</span><span class="v">${esc(txt)}</span></div>`;
     });
-    return html;
+    return { html, empty };
   }
 
   function ensureModal() {
@@ -21205,26 +21211,38 @@ if (manualSendModal) {
     if (ov) return ov;
     const st = document.createElement('style');
     st.textContent =
-      '.dcp-mi-row{display:flex;justify-content:space-between;gap:14px;padding:9px 0;border-bottom:1px solid #E5E7EB;font-size:.875rem}' +
-      '.dcp-mi-row .k{color:#6B7280;font-weight:600;flex:0 0 38%}' +
-      '.dcp-mi-row .v{font-weight:700;text-align:right;word-break:break-all;white-space:pre-wrap;flex:1}' +
-      '.dcp-mi-row.empty .v{color:#9CA3AF;font-weight:600}' +
-      '.dcp-mi-sec{display:flex;align-items:baseline;gap:10px;margin:6px 0 4px;padding:8px 12px;border-left:4px solid #2563EB;background:#EFF6FF;border-radius:6px;font-weight:800;font-size:.95rem}' +
-      '.dcp-mi-sec small{font-weight:700;color:#6B7280;font-size:.78rem;word-break:break-all}' +
-      '.dcp-mi-sub{font-weight:800;font-size:.8rem;color:#2563EB;margin:8px 0 2px}' +
-      '.dcp-mi-img{display:block;margin:0 auto 10px;max-width:100%;max-height:200px;object-fit:contain;border:1px solid #E5E7EB;border-radius:10px;background:#fff;cursor:zoom-in}';
+      '#dcpMoreInfoModal .mi-card{background:var(--bg-surface,#fff);border-radius:16px;width:100%;max-width:720px;max-height:90vh;display:flex;flex-direction:column;box-sizing:border-box;box-shadow:var(--shadow-pop,0 20px 50px rgba(0,0,0,.25));overflow:hidden}' +
+      '#dcpMoreInfoModal .mi-top{display:flex;align-items:flex-start;gap:12px;padding:18px 18px 14px 22px;border-bottom:1px solid var(--border,#E4E7EC)}' +
+      '#dcpMoreInfoModal .mi-top h3{margin:0;font-size:1.15rem;font-weight:800;color:var(--text-main,#101828)}' +
+      '#dcpMoreInfoModal .mi-top .mi-subt{margin-top:3px;font-size:.85rem;font-weight:700;color:var(--text-muted,#475467);overflow-wrap:anywhere}' +
+      '#dcpMoreInfoModal .mi-x{margin-left:auto;flex:0 0 44px;width:44px;height:44px;border-radius:12px;border:1px solid var(--border,#E4E7EC);background:var(--bg-surface,#fff);font-size:1.5rem;line-height:1;color:var(--text-muted,#475467);cursor:pointer}' +
+      '#dcpMoreInfoBody{overflow:auto;flex:1;padding:16px 22px 6px;-webkit-overflow-scrolling:touch}' +
+      '#dcpMoreInfoModal .mi-foot{padding:12px 22px 18px;border-top:1px solid var(--border,#E4E7EC)}' +
+      '.dcp-mi-img{position:relative;display:flex;align-items:center;justify-content:center;margin:0 0 14px;padding:8px;border:1px solid var(--border,#E4E7EC);border-radius:12px;background:var(--bg-subtle,#F8F9FB);cursor:zoom-in}' +
+      '.dcp-mi-img img{display:block;max-width:100%;max-height:220px;object-fit:contain;border-radius:8px}' +
+      '.dcp-mi-img .mi-zoom{position:absolute;right:8px;bottom:8px;width:34px;height:34px;border-radius:10px;background:rgba(16,24,40,.6);display:flex;align-items:center;justify-content:center}' +
+      '.dcp-mi-img .mi-zoom svg{width:18px;height:18px;stroke:#fff;fill:none;stroke-width:2;stroke-linecap:round}' +
+      '.dcp-mi-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));column-gap:22px}' +
+      '.dcp-mi-f{display:flex;flex-direction:column;gap:2px;padding:10px 0;border-bottom:1px solid var(--border,#EEF0F3);min-width:0}' +
+      '.dcp-mi-f .k{font-size:.72rem;font-weight:700;color:var(--text-soft,#98A2B3);letter-spacing:.03em;overflow-wrap:anywhere}' +
+      '.dcp-mi-f .v{font-size:.98rem;font-weight:800;color:var(--text-main,#101828);overflow-wrap:anywhere;white-space:pre-wrap}' +
+      '.dcp-mi-f.is-empty{display:none}.dcp-mi-grid.show-empty .dcp-mi-f.is-empty{display:flex}.dcp-mi-f.is-empty .v{color:var(--text-soft,#98A2B3);font-weight:700}' +
+      '.dcp-mi-head{grid-column:1/-1;margin:14px 0 2px;padding-left:10px;border-left:3px solid var(--brand,#1F9D6B);font-size:.85rem;font-weight:800;color:var(--text-main,#101828)}' +
+      '.dcp-mi-empty-btn{margin:12px 0 4px;padding:10px 14px;border-radius:10px;border:1px dashed var(--border-strong,#D0D5DD);background:none;font:inherit;font-weight:700;font-size:.85rem;color:var(--text-muted,#475467);cursor:pointer;width:100%}';
     document.head.appendChild(st);
     ov = document.createElement('div');
     ov.id = 'dcpMoreInfoModal';
     // Above the sidebar (10005), below the image preview (100150)
     ov.style.cssText = 'position:fixed;inset:0;background:rgba(16,24,40,.45);display:none;align-items:center;justify-content:center;z-index:10030;padding:16px;';
-    ov.innerHTML = '<div style="background:#fff;border-radius:14px;width:100%;max-width:640px;max-height:88vh;display:flex;flex-direction:column;padding:20px;box-sizing:border-box;">' +
-      '<h3 id="dcpMoreInfoTitle" style="margin:0 0 4px;"></h3>' +
-      '<div id="dcpMoreInfoBody" style="overflow:auto;margin-top:8px;flex:1;-webkit-overflow-scrolling:touch;"></div>' +
-      '<button type="button" id="dcpMoreInfoClose" class="btn btn-primary btn-full" style="margin-top:12px;"></button></div>';
+    ov.innerHTML = '<div class="mi-card">' +
+      '<div class="mi-top"><div style="min-width:0"><h3 id="dcpMoreInfoTitle"></h3><div class="mi-subt" id="dcpMoreInfoSub"></div></div>' +
+      '<button type="button" class="mi-x" id="dcpMoreInfoX" aria-label="close">&times;</button></div>' +
+      '<div id="dcpMoreInfoBody"></div>' +
+      '<div class="mi-foot"><button type="button" id="dcpMoreInfoClose" class="btn btn-primary btn-full"></button></div></div>';
     document.body.appendChild(ov);
     const close = () => { ov.style.display = 'none'; };
     document.getElementById('dcpMoreInfoClose').onclick = close;
+    document.getElementById('dcpMoreInfoX').onclick = close;
     ov.addEventListener('click', e => { if (e.target === ov) close(); });
     return ov;
   }
@@ -21247,22 +21265,35 @@ if (manualSendModal) {
   async function openMoreInfo() {
     const ov = ensureModal();
     const body = document.getElementById('dcpMoreInfoBody');
+    const sub = document.getElementById('dcpMoreInfoSub');
     document.getElementById('dcpMoreInfoTitle').textContent = tr('more_info_title', '品目情報');
     document.getElementById('dcpMoreInfoClose').textContent = tr('close', '閉じる');
+    sub.textContent = '';
     const note = (text, color) => `<p style="text-align:center;color:${color || '#6B7280'};margin:20px 0">${esc(text)}</p>`;
     body.innerHTML = note(tr('more_info_loading', '読み込み中…'));
     ov.style.display = 'flex';
     try {
       const rec = await currentRecord();
       if (!rec) { body.innerHTML = note(tr('more_info_none', '品目が選択されていません')); return; }
+      if (rec.品名) document.getElementById('dcpMoreInfoTitle').textContent = rec.品名;
+      sub.textContent = [rec.背番号, rec.品番].filter(Boolean).join('  ·  ');
       let html = '';
-      if (rec.imageURL) html += `<img class="dcp-mi-img" src="${esc(rec.imageURL)}" alt="${esc(rec.品番 || rec.背番号 || '')}">`;
+      if (rec.imageURL) html += `<div class="dcp-mi-img"><img src="${esc(rec.imageURL)}" alt="${esc(rec.品番 || rec.背番号 || '')}">` +
+        '<span class="mi-zoom"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5M11 8v6M8 11h6"/></svg></span></div>';
       const copy = Object.assign({}, rec);
       delete copy.imageURL;
-      html += `<div class="dcp-mi-sec"><span>masterDB</span><small>${esc(rec.背番号 || '')}</small></div>` + rows(copy, 0);
+      const f = fieldCards(copy, '');
+      html += `<div class="dcp-mi-grid">${f.html}</div>`;
+      if (f.empty) html += `<button type="button" class="dcp-mi-empty-btn">${esc(L3(`空欄の項目を表示 (${f.empty})`, `Show empty fields (${f.empty})`, `Mostrar campos vazios (${f.empty})`))}</button>`;
       body.innerHTML = html;
-      const im = body.querySelector('.dcp-mi-img');
-      if (im) im.onclick = () => { if (typeof window.openPreview === 'function') window.openPreview(im.getAttribute('src'), im.alt); };
+      body.scrollTop = 0;
+      const box = body.querySelector('.dcp-mi-img');
+      if (box) box.onclick = () => { if (typeof window.openPreview === 'function') window.openPreview(rec.imageURL, rec.品番 || rec.背番号 || ''); };
+      const eb = body.querySelector('.dcp-mi-empty-btn');
+      if (eb) eb.onclick = () => {
+        const on = body.querySelector('.dcp-mi-grid').classList.toggle('show-empty');
+        eb.textContent = on ? L3('空欄の項目を隠す', 'Hide empty fields', 'Ocultar campos vazios') : L3(`空欄の項目を表示 (${f.empty})`, `Show empty fields (${f.empty})`, `Mostrar campos vazios (${f.empty})`);
+      };
     } catch (e) {
       body.innerHTML = note(tr('more_info_fail', '読み込み失敗: ') + e.message, '#DC2626');
     }
