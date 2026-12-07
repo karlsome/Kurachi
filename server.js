@@ -17641,7 +17641,7 @@ app.post('/defectDefinitions', async (req, res) => {
 
 // ---- Defect master + per-process lists + per-model differences (不良管理) ----
 // MasterDB collections:
-//   defectCatalog            { id, jp, en, system?, deleted, createdAt, updatedAt, updatedBy }
+//   defectCatalog            { id, jp, en, pt?, system?, deleted, createdAt, updatedAt, updatedBy }   (pt = Portuguese)
 //   processDefectDefinitions { process, items: [id], updatedAt, updatedBy }   (base list, その他 last)
 //   modelDefectOverrides     { process, model, sources?: ['base'|setId], hidden: [id], extras: [id], updatedAt, updatedBy }
 //   defectSets               { id, name, items: [id], createdAt, updatedAt, updatedBy }  (shared across processes)
@@ -17782,7 +17782,7 @@ function resolveDefectList(baseIds, override, catalogById, setsById = new Map())
   return ids
     .map(id => catalogById.get(id))
     .filter(it => it && (it.id === DEFECT_OTHER_ID || !it.deleted))
-    .map(it => ({ id: it.id, jp: it.jp, en: it.en || '' }));
+    .map(it => ({ id: it.id, jp: it.jp, en: it.en || '', pt: it.pt || '' }));
 }
 
 function _isEmptyOverride(sources, hidden, extras) {
@@ -17805,7 +17805,7 @@ app.get('/defectCatalog', async (req, res) => {
   }
 });
 
-// POST /defectCatalog — { action: 'create'|'update'|'delete'|'restore', id?, jp?, en?, username }
+// POST /defectCatalog — { action: 'create'|'update'|'delete'|'restore', id?, jp?, en?, pt?, username }
 app.post('/defectCatalog', async (req, res) => {
   const { action, id } = req.body || {};
   const username = _defectUsername(req);
@@ -17825,9 +17825,10 @@ app.post('/defectCatalog', async (req, res) => {
     if (action === 'create') {
       const jp = _cleanDefectName(req.body.jp);
       const en = _cleanDefectName(req.body.en);
+      const pt = _cleanDefectName(req.body.pt);
       const problem = await checkName(jp);
       if (problem) return res.status(400).json({ error: problem });
-      const item = { id: _newDefectId(), jp, en, deleted: false, createdAt: now, updatedAt: now, updatedBy: username };
+      const item = { id: _newDefectId(), jp, en, pt, deleted: false, createdAt: now, updatedAt: now, updatedBy: username };
       await colls.catalog.insertOne({ ...item });
       return res.json({ success: true, item });
     }
@@ -17839,9 +17840,11 @@ app.post('/defectCatalog', async (req, res) => {
     if (action === 'update') {
       const jp = current.system ? current.jp : _cleanDefectName(req.body.jp);
       const en = _cleanDefectName(req.body.en);
+      // pt left out of the request (an older admin page) keeps the stored Portuguese name
+      const pt = req.body.pt === undefined ? (current.pt || '') : _cleanDefectName(req.body.pt);
       const problem = current.system ? '' : await checkName(jp, id);
       if (problem) return res.status(400).json({ error: problem });
-      await colls.catalog.updateOne({ id }, { $set: { jp, en, updatedAt: now, updatedBy: username } });
+      await colls.catalog.updateOne({ id }, { $set: { jp, en, pt, updatedAt: now, updatedBy: username } });
     } else if (action === 'delete') {
       await colls.catalog.updateOne({ id }, { $set: { deleted: true, deletedAt: now, updatedAt: now, updatedBy: username } });
     } else if (action === 'restore') {

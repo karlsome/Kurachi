@@ -50,7 +50,19 @@
     } catch (e) { /* i18n not loaded */ }
     return isEnglish() ? en : ja;
   }
-  function label(item) { return (isEnglish() && item.en) ? item.en : item.jp; }
+  function appLang() { try { var l = localStorage.getItem('appLanguage'); return l === 'en' || l === 'pt' ? l : 'ja'; } catch (e) { return 'ja'; } }
+  // defect name in the tablet language: pt -> Portuguese (else English), en -> English, falling back to Japanese
+  function label(item) {
+    var l = appLang();
+    if (l === 'pt') return item.pt || item.en || item.jp;
+    if (l === 'en') return item.en || item.jp;
+    return item.jp;
+  }
+  // the list item (with its pt name) for a submitted {id, jp, en} entry
+  function nameOf(d) {
+    for (var i = 0; i < state.items.length; i++) if (state.items[i].id === d.id) return state.items[i];
+    return d;
+  }
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
@@ -266,7 +278,7 @@
       if (!lots.length) return '';
       return '<div><b>' + esc(m) + '</b> ' + lots.map(function (l) {
         var counted = p[m].lots[l].Defects.filter(function (d) { return d.count > 0; })
-          .map(function (d) { return esc((isEnglish() && d.en) ? d.en : d.jp) + ' ' + d.count; }).join(', ');
+          .map(function (d) { return esc(label(nameOf(d))) + ' ' + d.count; }).join(', ');
         return esc(l) + ': ' + counted;
       }).join(' · ') + '</div>';
     }).join('');

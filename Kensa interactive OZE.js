@@ -647,10 +647,10 @@
       var r = await api('GET', '/resolvedDefectList?process=kensaDB&' + (S.モデル ? 'model=' + encodeURIComponent(S.モデル) : '背番号=' + encodeURIComponent(seb)));
       if (!r.ok || !Array.isArray(r.body.items)) throw new Error('HTTP ' + r.status);
       if (S.背番号 !== seb) return;
-      defectList = r.body.items.map(function (d) { return { id: String(d.id), jp: d.jp || d.id, en: d.en || d.jp || d.id }; });
+      defectList = r.body.items.map(function (d) { return { id: String(d.id), jp: d.jp || d.id, en: d.en || d.jp || d.id, pt: d.pt || '' }; });
       defectListFor = seb; defectListFailed = false;
       // keep the names of what is counted, so a reload without the list still submits names
-      S._defectNames = {}; defectList.forEach(function (d) { S._defectNames[d.id] = { jp: d.jp, en: d.en }; }); save();
+      S._defectNames = {}; defectList.forEach(function (d) { S._defectNames[d.id] = { jp: d.jp, en: d.en, pt: d.pt }; }); save();
     } catch (e) {
       console.warn('[OZE kensa] defect list failed', e); defectListFailed = true;
       setTimeout(loadDefects, 8000);
@@ -780,7 +780,7 @@
     S.runId = s.runId || S.runId; S.timeStart = s.timeStart || S.timeStart; S.date = s.date || S.date; S.comment = s.comment || S.comment;
     if (s.背番号) { S.背番号 = s.背番号; S.品番 = s.品番 || ''; S.モデル = s.モデル || ''; defectListFor = ''; loadProduct(S.背番号).then(loadDefects); }
     S.defects = {}; S._defectNames = {};
-    (s.defects || []).forEach(function (d) { S.defects[d.id] = num(d.count); S._defectNames[d.id] = { jp: d.jp, en: d.en }; });
+    (s.defects || []).forEach(function (d) { S.defects[d.id] = num(d.count); S._defectNames[d.id] = { jp: d.jp, en: d.en, pt: d.pt || ((S._defectNames[d.id] || {}).pt) || '' }; });
     save();
   }
   function startHeartbeat() {
@@ -1085,6 +1085,13 @@
     moreShowEmpty: { ja: '空欄の項目を表示 ({0})', en: 'Show empty fields ({0})', pt: 'Mostrar campos vazios ({0})' },
     moreHideEmpty: { ja: '空欄の項目を隠す', en: 'Hide empty fields', pt: 'Ocultar campos vazios' }
   };
+  // defect name in the tablet language (pt -> Portuguese, else English; then Japanese)
+  function dName(d) {
+    d = d || {}; var L = lang();
+    if (L === 'pt') return d.pt || d.en || d.jp;
+    if (L === 'en') return d.en || d.jp;
+    return d.jp;
+  }
   function pst(k) { var e = PSET_TEXT[k] || {}; return e[lang()] || e.en || k; }
   // tablet's own printer choice (survives Reset); else setsubiDB labelPrinterIP of the unit
   var PSET_KEY = 'ozeKensaLabelPrint_' + (UNIT || MACHINE_PARAM);
@@ -1401,7 +1408,7 @@
     var counted = function (defs) {
       return Object.keys(defs || {}).filter(function (id) { return num(defs[id]) > 0; }).map(function (id) {
         var d = defectList.filter(function (x) { return x.id === id; })[0] || (S._defectNames || {})[id] || {};
-        return { name: (lang() !== 'ja' ? (d.en || d.jp) : d.jp) || id, count: num(defs[id]) };
+        return { name: dName(d) || id, count: num(defs[id]) };
       });
     };
     var defectsBlock = function (ng, items, btn) {
@@ -1523,7 +1530,7 @@
         var c = num(S.defects[d.id]);
         var el = document.createElement('div'); el.className = 'dtile' + (c ? ' has' : ''); el.dataset.id = d.id;
         el.innerHTML = '<button class="dminus" type="button" aria-label="-1">−</button><div class="dcount">' + c + '</div><div class="dname">' +
-          esc(lang() !== 'ja' ? (d.en || d.jp) : d.jp).replace(/\//g, '/<wbr>') + '</div>';
+          esc(dName(d)).replace(/\//g, '/<wbr>') + '</div>';
         el.onclick = function (ev) {
           if (ev.target.classList.contains('dminus')) { S.defects[d.id] = Math.max(0, c - 1); if (!S.defects[d.id]) delete S.defects[d.id]; }
           else S.defects[d.id] = c + 1;
