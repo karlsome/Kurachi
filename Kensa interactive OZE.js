@@ -524,7 +524,7 @@
     lastLive: null,         // last live block of OUR run (kept when the cutter moves on)
     finalPress: null,       // { id, total, ng, pieces } from the cutter's submitted press record
     photo: '',              // (old) single photo, moved into photos on load
-    photos: [],             // defect photos [{ b64 (jpeg, no data: prefix), at }], optional, up to MAX_PHOTOS
+    photos: [],             // defect photos [{ id, at }] (the jpeg itself is in IndexedDB 'ozeKensaPhotos'), optional, up to MAX_PHOTOS
     submitUid: '',
     label: null,            // masterDB fields used on the label (R/L, 材料, 色, SRS, labelTemplate)
     boxes: [],              // printed boxes: { boxId, qty, partial, layout, query, at, reprints } (+ box modes: qtyIn, ng, defects, spare)
@@ -544,10 +544,11 @@
   function load() {
     try { var v = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); if (v && typeof v === 'object') Object.assign(S, v); } catch (e) { }
     if (!Array.isArray(S.photos)) S.photos = [];
-    if (S.photo) { S.photos.unshift({ b64: S.photo, at: '' }); S.photo = ''; }
+    if (S.photo) { S.photos.unshift({ b64: S.photo, at: '' }); S.photo = ''; }     // moved into IndexedDB by loadPhotos()
   }
   function clearRun(keepWorkers) {
     var w = S.workers, n = S.needsSai;
+    dropPhotos((S.photos || []).map(function (p) { return p && p.id; }));   // submitted / reset / closed: the jpegs go too
     S = {
       sessionId: '', workers: keepWorkers ? w : [], needsSai: keepWorkers ? n : false,
       runId: '', 背番号: '', 品番: '', モデル: '', 収容数: 0, productName: '', timeStart: '', date: '', comment: '',
@@ -846,7 +847,9 @@
     if (id === 'worker') return '';
     if (phase !== 'main') return 'lockWorker';
     if (BOXMODE) return (id === 'kensa' || id === 'label') && !S.box ? 'lockBox' : '';
-    return id === 'label' && !S.背番号 ? 'lockProduct' : '';   // 提出 stays open: リセット / 検査者を変更 live there
+    // inline: nothing to label, photograph or submit until the cutter (DCP) tells the product; 検査 shows the waiting card.
+    // (The inspector tab stays open: 検査者を変更 / leaving the machine work from there.)
+    return (id === 'label' || id === 'images' || id === 'submit') && !S.背番号 ? 'lockProduct' : '';
   }
   function tabDone(id) {
     if (phase !== 'main') return false;
@@ -1596,8 +1599,65 @@
     }).reverse().join('');
   }
 
-  /* ---------------- defect photos (optional): taken on 検査, shown in 画像 like DCP's gallery ---------------- */
-  var MAX_PHOTOS = 10;
+  /* ---------------- defect photos (optional): taken on 検査, shown in 画像 like DCP's gallery ----------------
+     The jpegs live in IndexedDB (not localStorage: its few MB would fill up); S keeps { id, at }.
+     clearRun (submit / reset / closed) deletes them; at start, photos nobody refers to (ghosts) are deleted too. */
+  var MAX_PHOTOS = 10, GHOST_MS = 2 * 24 * 3600 * 1000;
+  var PDB = (function () {
+    var _db = null;
+    function open() {
+      if (_db) return Promise.resolve(_db);
+      return new Promise(function (res, rej) {
+        var r = indexedDB.open('ozeKensaPhotos', 1);
+        r.onupgradeneeded = function (e) { e.target.result.createObjectStore('photos', { keyPath: 'id' }); };
+        r.onsuccess = function (e) { _db = e.target.result; res(_db); };
+        r.onerror = function (e) { rej(e.target.error); };
+      });
+    }
+    function run(mode, fn) {
+      return open().then(function (db) {
+        return new Promise(function (res, rej) {
+          var tx = db.transaction('photos', mode), req = fn(tx.objectStore('photos'));
+          tx.oncomplete = function () { res(req && req.result); };
+          tx.onerror = function (e) { rej(e.target.error); }; tx.onabort = function (e) { rej(e.target.error); };
+        });
+      });
+    }
+    return {
+      put: function (rec) { return run('readwrite', function (st) { return st.put(rec); }); },
+      all: function () { return run('readonly', function (st) { return st.getAll(); }); },
+      del: function (ids) { return run('readwrite', function (st) { ids.forEach(function (id) { st.delete(id); }); return null; }); }
+    };
+  })();
+  var photoData = {};            // id -> base64 (loaded from IndexedDB)
+  var photosReady = Promise.resolve();
+  function dropPhotos(ids) {
+    ids = (ids || []).filter(Boolean); if (!ids.length) return;
+    ids.forEach(function (id) { delete photoData[id]; });
+    PDB.del(ids).catch(function (e) { console.warn('[OZE kensa] photo delete failed', e); });
+  }
+  // start: move photos kept in localStorage by an older version into IndexedDB, load ours, delete ghosts
+  async function loadPhotos() {
+    try {
+      var moved = false;
+      for (var i = 0; i < S.photos.length; i++) {
+        var p = S.photos[i];
+        if (p && p.b64 && !p.id) { var id = uid('kph'); await PDB.put({ id: id, page: LS_KEY, b64: p.b64, at: p.at || '', savedAt: Date.now() }); S.photos[i] = { id: id, at: p.at || '' }; moved = true; }
+      }
+      if (moved) save();
+      var recs = (await PDB.all()) || [], mine = {}, ghosts = [], now = Date.now();
+      S.photos.forEach(function (p) { if (p && p.id) mine[p.id] = true; });
+      recs.forEach(function (r) {
+        if (mine[r.id]) photoData[r.id] = r.b64;
+        else if (r.page === LS_KEY || now - (r.savedAt || 0) > GHOST_MS) ghosts.push(r.id);   // another page's photos: only when old
+      });
+      var before = S.photos.length;
+      S.photos = S.photos.filter(function (p) { return p && photoData[p.id]; });   // its jpeg is gone: drop the entry
+      if (S.photos.length !== before) save();
+      if (ghosts.length) { console.log('[OZE kensa] deleting', ghosts.length, 'leftover photo(s)'); dropPhotos(ghosts); }
+    } catch (e) { console.warn('[OZE kensa] photo store unavailable', e); }
+    render();
+  }
   var X_SVG = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" style="vertical-align:-2px"><path d="M6 6l12 12M18 6L6 18"/></svg>';
   function photoTag(i) { var p = S.photos[i], at = p && p.at ? ' · ' + p.at : ''; return t('defPhoto') + ' ' + (i + 1) + at; }
   function renderPhotos() {
@@ -1608,7 +1668,7 @@
     var cards = S.photos.map(function (p, i) {
       return '<div class="gallery-thumb" data-ph="' + i + '">' +
         '<button type="button" class="thumb-edit-btn" data-ph-del="' + i + '">' + X_SVG + ' ' + esc(t('photoDelete')) + '</button>' +
-        '<img src="data:image/jpeg;base64,' + p.b64 + '" alt="">' +
+        (photoData[p.id] ? '<img src="data:image/jpeg;base64,' + photoData[p.id] + '" alt="">' : '') +
         '<span class="thumb-tag">' + esc(photoTag(i)) + '</span></div>';
     }).join('');
     g.innerHTML = '<div class="gallery-section"><div class="gallery-section-head">' + esc(t('defPhoto')) +
@@ -1618,6 +1678,7 @@
       '</div>';
   }
   function takeDefectPhoto() {
+    if (!S.背番号) return toast(t('lockProduct'), 3000);
     if (S.photos.length >= MAX_PHOTOS) return toast(t('defPhotoMax', MAX_PHOTOS), 3500);
     $('photoInput').click();
   }
@@ -1627,15 +1688,15 @@
       ev.stopPropagation();
       var i = +del.getAttribute('data-ph-del');
       var ok = await modal(t('defPhotoDel'), '', [{ label: t('photoDelete'), kind: 'danger', value: true }, { label: t('cancel'), value: false }]);
-      if (ok && S.photos[i]) { S.photos.splice(i, 1); save(); render(); }
+      if (ok && S.photos[i]) { var gone = S.photos.splice(i, 1)[0]; save(); dropPhotos([gone.id]); render(); }
       return;
     }
     var th = ev.target.closest('[data-ph]');
-    if (th) { var k = +th.getAttribute('data-ph'); if (S.photos[k]) openPreview('data:image/jpeg;base64,' + S.photos[k].b64, photoTag(k)); }
+    if (th) { var k = +th.getAttribute('data-ph'); if (S.photos[k] && photoData[S.photos[k].id]) openPreview('data:image/jpeg;base64,' + photoData[S.photos[k].id], photoTag(k)); }
   }
   function photoImages(body) {
-    return S.photos.map(function (p, i) {
-      return { base64: p.b64, label: '不良写真', seq: i + 1, at: p.at || '', sebanggo: S.背番号, date: body.Date, worker: body.Worker_Name, factory: FACTORY, machine: UNIT };
+    return S.photos.filter(function (p) { return photoData[p.id]; }).map(function (p, i) {
+      return { base64: photoData[p.id], label: '不良写真', seq: i + 1, at: p.at || '', sebanggo: S.背番号, date: body.Date, worker: body.Worker_Name, factory: FACTORY, machine: UNIT };
     });
   }
   function readPhoto(file) {
@@ -2281,6 +2342,7 @@
     }
   }
   async function submitBoxes() {
+    await photosReady;
     if (S.box) return toast(t('finishFirst'), 4000);
     if (!S.boxes.length) return toast(t('noneDone'), 4000);
     var qIn = 0, ng = 0, spare = 0, merged = {}, lots = [];
@@ -2324,7 +2386,7 @@
       if (r.status === 201 || r.status === 200) {
         toast(r.body.Needs_SaiKensa ? t('submittedSai') : t('submitted'), 4500);
         clearRun(true); S.sessionId = ''; save();
-        startSession(false);
+        afterSubmit();
         return;
       }
       toast(t('submitFail', r.body.error || r.status), 6000);
@@ -2367,6 +2429,7 @@
   // 4.2 teleport: record what was inspected, close the session, the cutter tablet continues (DCP reveals 検査)
   async function handover() {
     if (!S.sessionId) return;
+    await photosReady;
     var why = handoverBlocked();
     if (why) return toast(why, 5000);
     var rc = receivedInfo();
@@ -2393,6 +2456,7 @@
   }
   async function submit() {
     if (!S.背番号) return toast(t('noProduct'));
+    await photosReady;
     var lv = view.live;
     if (S.runId && !S.finalPress && !cutterReset() && (!lv || (lv.runId && lv.runId !== S.runId))) { busy(true, t('saving')); await fetchFinalPress(true); busy(false); }
     var rc = receivedInfo(), ng = ngTotal();
@@ -2438,13 +2502,18 @@
         toast(r.body.Needs_SaiKensa ? t('submittedSai') : t('submitted'), 4500);
         if (rc.src !== 'wait') addRunOffset(S.runId, rc.qty);   // the rest of this run starts after these
         clearRun(true); S.sessionId = ''; save();
-        startSession(false);                 // stay at the machine with the same inspector(s)
+        afterSubmit();
         return;
       }
       toast(t('submitFail', r.body.error || r.status), 6000);
     } catch (e) {
       busy(false); toast(t('submitFail', e.message || e), 6000);
     }
+  }
+  // submitted: like Reset, back to the inspector step (every other tab locked); はい starts the next inspection
+  function afterSubmit() {
+    document.querySelectorAll('.tab-panel').forEach(function (p) { p.scrollTop = 0; });
+    showWorkerStep();
   }
   async function reset() {
     var ok = await modal(t('resetTitle'), esc(t('resetText')) + (S.boxes.length ? '<br><br>' + esc(t('resetBoxes', S.boxes.length)) : ''), [{ label: t('reset'), kind: 'danger', value: true }, { label: t('cancel'), value: false }]);
@@ -2514,7 +2583,11 @@
     $('photoInput').onchange = async function () {
       var f = this.files && this.files[0]; this.value = '';
       if (!f || S.photos.length >= MAX_PHOTOS) return;
-      try { S.photos.push({ b64: await readPhoto(f), at: jstHM() }); save(); render(); toast(t('defPhoto') + ' ' + S.photos.length, 1800); } catch (e) { toast('photo error'); }
+      try {
+        var b64 = await readPhoto(f), id = uid('kph'), at = jstHM();
+        await PDB.put({ id: id, page: LS_KEY, b64: b64, at: at, savedAt: Date.now() });
+        photoData[id] = b64; S.photos.push({ id: id, at: at }); save(); render(); toast(t('defPhoto') + ' ' + S.photos.length, 1800);
+      } catch (e) { console.warn('[OZE kensa] photo save failed', e); toast('photo error'); }
     };
     window.addEventListener('online', function () { heartbeat(); poll(); });
     document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') { heartbeat(); poll(); mcPoll(); } });
@@ -2535,6 +2608,7 @@
     document.body.classList.toggle('mode-sai', MODE === 'sai');
     load();
     if (!Array.isArray(S.boxes)) S.boxes = [];
+    photosReady = loadPhotos();
     try {
       var hw = JSON.parse(sessionStorage.getItem('ozeKensaHandoffWorkers') || 'null'); sessionStorage.removeItem('ozeKensaHandoffWorkers');
       if (Array.isArray(hw) && hw.length && !S.sessionId && !S.box && !(S.boxes || []).length) { S.workers = hw.slice(0, MAX_WORKERS); save(); }

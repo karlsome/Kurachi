@@ -9197,6 +9197,14 @@ document.getElementById('submit').addEventListener('click', async (event) => {
     // Clear stop-call events so they are not re-submitted after the reload
     if (typeof window.clearStopCallData === 'function') window.clearStopCallData();
 
+    // The record is saved: empty the photo stores now, not only at the reset 8 s later. A tablet closed or
+    // reloaded in between would otherwise keep these photos in IndexedDB (ghosts) and load them into the next item.
+    // (What is on screen keeps working: it uses object URLs made at load.) __dcpSubmittedAt stops the cycle-check add-on
+    // from reading the emptied store as "初物 not taken".
+    window.__dcpSubmittedAt = Date.now();
+    Promise.all([materialLabelDB.clear(), maintenanceDB.clearAll(), cycleCheckDB.clear()])
+      .catch(e => console.warn('IndexedDB clear after submit failed:', e));
+
     setTimeout(() => {
       uploadingModal.style.display = 'none'; scanAlertText.innerText = 'Form submitted successfully / 保存しました';
       scanAlertModal.style.display = 'block'; document.body.classList.add('flash-green');

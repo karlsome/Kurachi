@@ -69,8 +69,10 @@
   var have = { first: {}, last: {} };      // kind -> machine -> { timeStamp, cycleNo }
   var shots = {};                           // '<imgId>@<machine>' -> { url, ts }  (preview for the 画像 tab)
   var shotsSig = '';
+  // submitted: the backend empties the photo store at once (reset follows a few seconds later): keep what we knew
+  function submitted() { return !!window.__dcpSubmittedAt; }
   function refreshHave() {
-    var d = db(); if (!d) return Promise.resolve();
+    var d = db(); if (!d || submitted()) return Promise.resolve();
     return d.getAll().then(function (recs) {
       var h = { first: {}, last: {} }, seen = {};
       (recs || []).forEach(function (r) {
@@ -348,7 +350,7 @@
     return activeMachines().filter(function (m) { var c = runCycles(m); return c != null && c >= FIRST_AT && !done('first', m); });
   }
   function tick() {
-    if (!enabled()) return;
+    if (!enabled() || submitted()) return;
     var list = due(), nc = NC();
     // pause each due machine: once per page load (a reload re-sends it), and again if the listener restarted and lost it
     list.forEach(function (m) {
