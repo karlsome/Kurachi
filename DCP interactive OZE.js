@@ -587,6 +587,60 @@
   };
   NC.counting = function () { var f = lsGet(COUNT_FROM_KEY, null); return !!(f && f.product && f.product === scannedProduct()); };
 
+  // Compact counts in the production tab's product card (right of 背番号 / 品番), same place and style as DCP SCNA:
+  //   OZNC04: 120 cc: 30     this run's pieces / cycles of each machine on auto count (closed lots + the open lot)
+  //   S: 5 To: 21            pending spare pieces, To = next box (good not yet in a label + spare); red when more than 収容数
+  //   OZNC08: manual         machines without a live count
+  // OZE boxes are not split per machine, so the machine rows are the whole run (SCNA's are since the last box).
+  function updateCountCell() {
+    var card = $('prodInfoCard');
+    if (!card) return;
+    var cell = $('ozeCountCell');
+    if (!cell) {
+      cell = document.createElement('div');
+      cell.id = 'ozeCountCell';
+      cell.style.cssText = 'display:flex;flex-direction:column;justify-content:space-between;align-self:stretch;gap:6px;margin-left:auto;' +
+        'text-align:right;font-size:.8rem;font-weight:800;line-height:1.35;white-space:nowrap;';
+      cell.innerHTML = '<div id="ozeCountRows" style="color:#101828;"></div><div id="ozeManualRows" style="color:#B54708;"></div>';
+      card.appendChild(cell);
+    }
+    var counting = !!lsGet('ncCountFrom', null), all = marks(), lots = readLots(), rows = [], manual = [];
+    NC.machines.forEach(function (m) {
+      var st = NC.cycleStatus[m];
+      if (!st || !st.auto) { if (st) manual.push(m + ': manual'); return; }
+      if (!counting) return;
+      var cycles = 0, pieces = 0;
+      (lots[m] || []).forEach(function (r) { if (r.shots != null && r.pieces != null) { cycles += r.shots; pieces += r.pieces; } });
+      var ms = all[m] || [], cur = ms[ms.length - 1];
+      if (cur && cur.end == null && cur.start != null) {
+        var rec = (lots[m] || []).filter(function (r) { return r.lotNumber === cur.lotNumber; }).pop();
+        var pc = lotPcPerCycle(m, cur.lotNumber), c = st.total - cur.start;
+        if (rec && rec.open && pc != null && c >= 0) { cycles += c; pieces += c * pc; }
+      }
+      var row = m + ': ' + pieces + ' cc: ' + cycles;
+      if (!pieces && !cycles) {   // say why it sits at 0 although the listener is online
+        if (!ms.length) row += ' (no lot)';
+        else if (ms.some(function (x) { return x.start == null; })) row += ' (no start reading)';
+      }
+      rows.push(row);
+    });
+    var html = rows.map(esc).join('<br>');
+    if (rows.length) {
+      try {
+        if (typeof getOzeRun === 'function' && typeof ozeSebanggo === 'function') {
+          var run = getOzeRun(ozeSebanggo());
+          var spare = ozePendingSpare(run).reduce(function (n, x) { return n + (parseInt(x.pieces, 10) || 0); }, 0);
+          var good = parseInt((($('total') || {}).value || ''), 10) || 0;
+          var to = Math.max(0, good - ozeBoxedPieces(run)) + spare;
+          var cap = parseInt((($('収容数') || {}).value || ''), 10) || 0;
+          html += '<br>' + esc('S: ' + spare + ' ') + (cap && to > cap ? '<span style="color:#B42318;">' : '<span>') + esc('To: ' + to) + '</span>';
+        }
+      } catch (e) { }
+    }
+    $('ozeCountRows').innerHTML = html;
+    $('ozeManualRows').innerHTML = manual.map(esc).join('<br>');
+  }
+
   function poll() {
     var states = {};
     Promise.all(NC.machines.map(function (m) {
@@ -598,6 +652,7 @@
         return healStartReadings(m, st);
       });
     })).then(function () { try { startCountingIfReady(states); fillCountBase(states); } catch (e) { } }).then(updateLiveQty)
+      .then(function () { try { updateCountCell(); } catch (e) { } })
       .then(function () { try { document.dispatchEvent(new CustomEvent('dcp-nc-poll')); } catch (e) { } }).catch(function () { });
   }
 
