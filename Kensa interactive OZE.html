@@ -382,6 +382,8 @@
         .btn.danger { background: var(--bg-surface); color: var(--red); border: 1.5px solid #f1a7aa; }
         .btn.block { width: 100%; }
         .btn:disabled { opacity: .45; }
+        .ho-note { margin: -4px 2px 4px; padding: 10px 12px; border-radius: 10px; background: var(--kensa-soft); border: 1px solid var(--kensa-border); color: var(--kensa-text); font-size: .85rem; font-weight: 700; line-height: 1.45; }
+        body.mode-box #hoNote { display: none !important; }
         .actions { display: grid; gap: 10px; }
 
         /* ---------- solo / sai (box modes) ---------- */
@@ -647,6 +649,7 @@
                 <div class="submit-actions">
                     <button class="btn primary block" id="btnSubmit" type="button" style="height:52px;font-size:1.1rem">提出</button>
                     <button class="btn ghost block" id="btnHandover" type="button">切断者に引き継ぐ</button>
+                    <p class="ho-note" id="hoNote" style="display:none"></p>
                     <button class="btn alert block" id="btnReset" type="button" style="height:48px">リセット</button>
                 </div>
             </div></section>
@@ -720,7 +723,7 @@
     <div class="busy" id="busy"><span id="busyText">…</span></div>
 
     <script src="html5-qrcode.min.js"></script>
-    <script src="Kensa interactive OZE.js?v=8"></script>
+    <script src="Kensa interactive OZE.js?v=9"></script>
 </body>
 
 </html>

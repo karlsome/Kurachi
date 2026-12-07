@@ -315,6 +315,8 @@
     hoText: ['ここまでの検査を記録し、残りは切断機のタブレット（検査タブ）で続けます。<br><br>受入 <b>{0}</b> · 不良 <b>{1}</b> · ラベル <b>{2}</b> 箱<br>未箱詰めの良品 <b>{3}</b> 個は切断者が箱詰めします。',
       'What you inspected so far is recorded; the rest continues on the cutter tablet (Kensa tab).<br><br>Received <b>{0}</b> · NG <b>{1}</b> · labels <b>{2}</b> boxes<br>The <b>{3}</b> good pieces not boxed yet go to the cutter.'],
     hoGo: ['引き継ぐ', 'Hand over'],
+    hoBlockedNext: ['切断機はもう次の製品（{0}）を始めています。引き継ぎはできません。この検査を提出してください。', 'The cutter has already started the next product ({0}). Hand-over is not possible: submit this inspection.'],
+    hoBlockedEnded: ['切断機はこの製品を提出（またはリセット）しました。引き継ぎはできません。この検査を提出してください。', 'The cutter has submitted (or reset) this product. Hand-over is not possible: submit this inspection.'],
     hoFail: ['引き継ぎに失敗しました: {0}', 'Hand-over failed: {0}']
   };
   var TXT_PT = {   // Portuguese (same language option as DCP interactive); a missing key falls back to English
@@ -411,7 +413,9 @@
     overTitle: 'Mais etiquetado que boas', overText: 'Caixas {0} pçs > boas {1} pçs. Confira os defeitos e as caixas.', submitAnyway: 'Enviar mesmo assim',
     sumBoxes: 'Etiquetas', handover: 'Passar para o cortador', hoTitle: 'Passar para o cortador?',
     hoText: 'O que você inspecionou até aqui fica registrado; o restante continua no tablet do cortador (aba Inspeção).<br><br>Recebido <b>{0}</b> · NG <b>{1}</b> · etiquetas <b>{2}</b> caixas<br>As <b>{3}</b> peças boas ainda fora de caixa vão para o cortador.',
-    hoGo: 'Passar', hoFail: 'Falha ao passar: {0}'
+    hoGo: 'Passar', hoFail: 'Falha ao passar: {0}',
+    hoBlockedNext: 'O cortador já começou o próximo produto ({0}). Não é possível passar: envie esta inspeção.',
+    hoBlockedEnded: 'O cortador já enviou (ou reiniciou) este produto. Não é possível passar: envie esta inspeção.'
   };
   // same setting as DCP interactive (localStorage appLanguage: ja | en | pt)
   function lang() { try { var l = localStorage.getItem('appLanguage'); return l === 'en' || l === 'pt' ? l : 'ja'; } catch (e) { return 'ja'; } }
@@ -1568,6 +1572,9 @@
     if (!$('btnPrint').classList.contains('printing') && !$('btnPrint').classList.contains('ok') && !$('btnPrint').classList.contains('err')) $('btnPrintText').textContent = t('printLabel');
     $('btnPrint').disabled = !S.背番号;
     $('btnHandover').textContent = t('handover');
+    var hoWhy = handoverBlocked();
+    $('btnHandover').disabled = !!hoWhy;
+    $('hoNote').textContent = hoWhy; $('hoNote').style.display = hoWhy ? '' : 'none';
     $('boxEmpty').textContent = S.boxes.length ? '' : t('noBoxes');
     if (BOXMODE) {
       $('bTitle').textContent = t('boxDone');
@@ -2347,9 +2354,21 @@
     if (S.photos.length) body.images = photoImages(body);
     return body;
   }
+  // hand-over only while the cutter is still on OUR product: once it started the next one (or ended ours) the DCP tablet
+  // would continue the wrong product -> the button is disabled and kensa must submit instead
+  function handoverBlocked() {
+    if (BOXMODE || phase !== 'main') return '';
+    var L = view.live, e = view.ended;
+    if (S.runId && L && L.runId && L.runId !== S.runId) return t('hoBlockedNext', L.背番号 || '?');
+    if (!S.runId && L && S.背番号 && L.背番号 && L.背番号 !== S.背番号) return t('hoBlockedNext', L.背番号);
+    if (S.runId && !L && e && e.runId === S.runId) return t('hoBlockedEnded');
+    return '';
+  }
   // 4.2 teleport: record what was inspected, close the session, the cutter tablet continues (DCP reveals 検査)
   async function handover() {
     if (!S.sessionId) return;
+    var why = handoverBlocked();
+    if (why) return toast(why, 5000);
     var rc = receivedInfo();
     var ok = await modal(t('hoTitle'), t('hoText', rc.qty, ngTotal(), S.boxes.length, unboxed()),
       [{ label: t('hoGo'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
@@ -2368,6 +2387,7 @@
         return;
       }
       if (r.body && r.body.closed) { clearRun(true); S.sessionId = ''; save(); return startSession(false); }
+      if (r.body && r.body.runChanged) { poll(); return toast(t('hoBlockedNext', r.body.live背番号 || '?'), 6000); }
       toast(t('hoFail', (r.body && r.body.error) || r.status), 6000);
     } catch (e) { busy(false); toast(t('hoFail', e.message || e), 6000); }
   }

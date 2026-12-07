@@ -30184,6 +30184,14 @@ app.post("/api/oze-kensa/handover", async (req, res) => {
     if (by === "deadTablet" && now - (cur.lastSeen || 0) < OZE_KENSA_STALE_MS) {
       return res.status(409).json({ error: "the kensa tablet is still active", ageMs: now - (cur.lastSeen || 0), staleAfterMs: OZE_KENSA_STALE_MS });
     }
+    // the cutter already runs another product: the DCP tablet would continue the wrong one -> kensa must submit instead
+    if (by === "button") {
+      const lv = _ozeUnitEntry(factory, unit).live;
+      const kRun = String((b.record && b.record.Source_Run_ID) || (cur.snapshot && cur.snapshot.runId) || "");
+      if (lv && lv.runId && kRun && lv.runId !== kRun) {
+        return res.status(409).json({ error: "the cutter has started the next product", runChanged: true, live背番号: lv.背番号 || "" });
+      }
+    }
     const claim = await col.findOneAndUpdate({ sessionId: cur.sessionId, status: "open" }, { $set: { status: "handingOver", handoverStartedAt: now } }, { returnDocument: "after" });
     const claimed = claim && (claim.value !== undefined ? claim.value : claim);
     if (!claimed) return res.status(409).json({ error: "session is already closed", closed: true });
