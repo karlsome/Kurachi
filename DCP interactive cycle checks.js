@@ -64,15 +64,27 @@
 
   /* ---------- per-machine photos (IndexedDB records '<imgId>@<machine>') ---------- */
   var have = { first: {}, last: {} };      // kind -> machine -> { timeStamp, cycleNo }
+  var shots = {};                           // '<imgId>@<machine>' -> { url, ts }  (preview for the 画像 tab)
+  var shotsSig = '';
   function refreshHave() {
     var d = db(); if (!d) return Promise.resolve();
     return d.getAll().then(function (recs) {
-      var h = { first: {}, last: {} };
+      var h = { first: {}, last: {} }, seen = {};
       (recs || []).forEach(function (r) {
         if (!r || typeof r.id !== 'string' || r.id.indexOf('@') < 0) return;
         var parts = r.id.split('@'), kind = parts[0] === KINDS.first.imgId ? 'first' : parts[0] === KINDS.last.imgId ? 'last' : '';
-        if (kind && r.blob) h[kind][parts[1]] = { timeStamp: r.timestamp, cycleNo: r.cycleNo == null ? null : r.cycleNo };
+        if (kind && r.blob) {
+          h[kind][parts[1]] = { timeStamp: r.timestamp, cycleNo: r.cycleNo == null ? null : r.cycleNo };
+          seen[r.id] = true;
+          if (!shots[r.id] || shots[r.id].ts !== r.timestamp) {
+            try { if (shots[r.id]) URL.revokeObjectURL(shots[r.id].url); } catch (e) { }
+            try { shots[r.id] = { url: URL.createObjectURL(r.blob), ts: r.timestamp }; } catch (e) { }
+          }
+        }
       });
+      Object.keys(shots).forEach(function (id) { if (!seen[id]) { try { URL.revokeObjectURL(shots[id].url); } catch (e) { } delete shots[id]; } });
+      var sig = Object.keys(shots).sort().map(function (id) { return id + ':' + shots[id].ts; }).join('|');
+      if (sig !== shotsSig) { shotsSig = sig; setTimeout(redrawGallery, 0); }
       // a single-machine tablet whose photo was taken before this add-on existed: the backend's photo counts for it
       if (!GROUPED) (recs || []).forEach(function (r) {
         ['first', 'last'].forEach(function (k) { if (r && r.id === KINDS[k].imgId && r.blob && !h[k][MACHINES[0]]) h[k][MACHINES[0]] = { timeStamp: r.timestamp, cycleNo: null, legacy: true }; });
@@ -389,10 +401,87 @@
     return prevFetch.apply(this, arguments.length > 1 ? [input, init] : [input]);
   };
 
+  /* ---------- 画像 tab: one 初物 / 終物 card per machine on a grouped tablet ---------- */
+  // The page draws one 初物 and one 終物 card (the last photo taken, whatever machine). On a grouped tablet each
+  // section is redrawn after every page render with a card per machine: its own photo (tap = preview, 編集 = retake
+  // for that machine), a red "not taken" card that takes it for that machine, or a grey card for a stopped machine.
+  var PEN_SVG = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>';
+  var CAM_SVG = '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" style="stroke:var(--red);" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>';
+  function kindTitle(kind) { return kind === 'first' ? tr('初物チェック', 'First Cycle Check', 'Verificação do 1º ciclo') : tr('終物チェック', 'Last Cycle Check', 'Verificação do último ciclo'); }
+  function hhmm(ts) { var d = new Date(ts); return isNaN(d) ? '' : ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); }
+  function galleryCard(kind, m, isBlocked) {
+    var key = kind + '|' + m, info = have[kind][m], shot = shots[KINDS[kind].imgId + '@' + m];
+    if (info && shot) {
+      var sub = [info.cycleNo != null ? tr(info.cycleNo + 'サイクル目', 'cycle ' + info.cycleNo, 'ciclo ' + info.cycleNo) : '', hhmm(info.timeStamp)].filter(Boolean).join(' · ');
+      return '<div class="gallery-thumb cc-gthumb" data-cc-prev="' + esc(key) + '">' +
+        '<span class="cc-gdot ok"></span>' +
+        '<button type="button" class="thumb-edit-btn" data-cc-cap="' + esc(key) + '">' + PEN_SVG + ' ' + esc(tr('編集', 'Edit', 'Editar')) + '</button>' +
+        '<img src="' + shot.url + '" alt="' + esc(m) + '">' +
+        '<span class="thumb-tag cc-gtag"><b>' + esc(m) + '</b>' + (sub ? '<small>' + esc(sub) + '</small>' : '') + '</span></div>';
+    }
+    if (isBlocked) {
+      return '<div class="gallery-thumb cc-gblocked"><b>' + esc(m) + '</b><small>' + esc(tr('対象外（停止中）', 'Not needed (stopped)', 'Não necessário (parada)')) + '</small></div>';
+    }
+    return '<div class="gallery-thumb empty cc-gempty" data-cc-cap="' + esc(key) + '">' +
+      '<span class="cc-gdot"></span>' + CAM_SVG +
+      '<b>' + esc(m) + '</b><small>' + esc(tr('未撮影', 'Not captured', 'Não capturada')) + '</small><small class="cc-gtap">' + esc(tr('タップで撮影', 'Tap to capture', 'Toque para capturar')) + '</small></div>';
+  }
+  function patchGallery() {
+    if (!enabled() || !GROUPED) return;
+    var g = $('imageGallery'); if (!g) return;
+    var b = blocked();
+    [['first', 'hatsumono'], ['last', 'atomono']].forEach(function (k) {
+      var kind = k[0], anyCard = g.querySelector('[data-capture="' + k[1] + '"]'), sec = anyCard && anyCard.closest('.gallery-section');
+      if (!sec) return;
+      var row = sec.querySelector('.image-gallery'), head = sec.querySelector('.gallery-section-head');
+      var need = MACHINES.filter(function (m) { return b.indexOf(m) < 0; });
+      var got = need.filter(function (m) { return done(kind, m); }).length;
+      if (row) row.innerHTML = MACHINES.map(function (m) { return galleryCard(kind, m, b.indexOf(m) >= 0); }).join('');
+      if (head) {
+        var c = head.querySelector('.cc-gcount');
+        if (!c) { c = document.createElement('span'); c.className = 'gallery-count cc-gcount'; head.appendChild(c); }
+        c.textContent = got + '/' + need.length;
+        c.classList.toggle('cc-gdone', got === need.length && need.length > 0);
+      }
+    });
+    g.querySelectorAll('[data-cc-prev]').forEach(function (el) {
+      el.onclick = function () {
+        var kv = el.getAttribute('data-cc-prev').split('|'), shot = shots[KINDS[kv[0]].imgId + '@' + kv[1]];
+        if (shot && typeof window.openPreview === 'function') window.openPreview(shot.url, kindTitle(kv[0]) + ' · ' + kv[1]);
+      };
+    });
+    g.querySelectorAll('[data-cc-cap]').forEach(function (el) {
+      el.onclick = function (ev) { ev.stopPropagation(); var kv = el.getAttribute('data-cc-cap').split('|'); capture(kv[0], kv[1]); };
+    });
+  }
+  function redrawGallery() {
+    if (typeof window.renderImageGallery === 'function') { try { window.renderImageGallery(); return; } catch (e) { } }
+    patchGallery();
+  }
+  function watchGallery() {
+    var g = $('imageGallery');
+    if (!g) return;
+    // the page replaces the gallery's children on every render: redo the check sections right after
+    new MutationObserver(function () { patchGallery(); }).observe(g, { childList: true });
+    var st = document.createElement('style');
+    st.textContent =
+      '.cc-gdot{position:absolute;top:6px;right:6px;width:12px;height:12px;border-radius:50%;background:var(--red);border:2px solid #fff;z-index:2}' +
+      '.cc-gdot.ok{background:var(--brand)}' +
+      '.cc-gtag{display:flex;flex-direction:column;align-items:center;line-height:1.25}.cc-gtag b{font-weight:900}.cc-gtag small{font-size:.72rem;font-weight:700;opacity:.9}' +
+      '.image-gallery .gallery-thumb.cc-gempty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;border:1px dashed var(--red) !important;background:var(--red-soft) !important;cursor:pointer;color:var(--red);text-align:center;padding:8px}' +
+      '.cc-gempty .cc-gtap{font-size:.68rem !important;opacity:.85}' +
+      '.cc-gempty b{margin-top:4px;font-weight:900;font-size:.95rem}.cc-gempty small{font-weight:700;font-size:.75rem}' +
+      '.image-gallery .gallery-thumb.cc-gblocked{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;border:1px dashed var(--border-strong,#D0D5DD);background:var(--bg-subtle,#F2F4F7);color:var(--text-soft,#98A2B3);text-align:center;padding:8px}' +
+      '.cc-gblocked b{font-weight:900;color:var(--text-muted,#667085)}.cc-gblocked small{font-weight:700;font-size:.75rem}' +
+      '.gallery-section-head .gallery-count.cc-gcount{background:var(--red-soft);color:var(--red)}.gallery-section-head .gallery-count.cc-gcount.cc-gdone{background:var(--brand-soft,#E7F5EF);color:var(--brand,#1F9D6B)}';
+    document.head.appendChild(st);
+    patchGallery();
+  }
+
   /* ---------- start ---------- */
   function start() {
     if (!enabled()) { setTimeout(start, 3000); return; }   // the setsubiDB machine type may arrive a moment later
-    injectStyles(); wrapDbPut();
+    injectStyles(); wrapDbPut(); watchGallery();
     // a capture started from the normal buttons on a single-machine tablet belongs to that machine
     ['first', 'last'].forEach(function (kind) {
       var b = $(KINDS[kind].btn);
@@ -400,7 +489,7 @@
     });
     refreshHave().then(function () { renderButtons(); tick(); });
     document.addEventListener('dcp-nc-poll', function () { renderButtons(); tick(); });
-    document.addEventListener('dcp-machine-stops', function () { renderButtons(); tick(); });
+    document.addEventListener('dcp-machine-stops', function () { renderButtons(); tick(); redrawGallery(); });
     setInterval(function () { refreshHave().then(function () { renderButtons(); tick(); }); }, 5000);
     window.__dcpCycleChecks = { have: function () { return have; }, due: due, paused: function () { return paused; }, missing: missing, capture: capture };
   }
