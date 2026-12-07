@@ -10,7 +10,7 @@
      - kensa session on the server (start / heartbeat every 20 s + on change), so the cutter knows an inspector is here
        and a dead tablet's work can be continued on DCP (P6);
      - defects = 不良管理 kensa list (/resolvedDefectList?process=kensaDB), not counter-1..12;
-     - 初物 photo optional; submit -> POST /api/oze-kensa/submit.
+     - defect photos optional (検査 tab 不良写真を撮影, up to 10; shown in 画像 like DCP's gallery); submit -> POST /api/oze-kensa/submit.
    P5 labels: kensa prints every box of the run (DCP does not while this session exists). Box ID from
      POST /api/oze-boxes with a kensa stage; the server answers the layout (final = 検査済, saiPending = 再検査待ち for
      new staff). Same .lbx and fields as DCP's print; the mark + box ID go into text_setsubi, QR = 品番,qty,boxId.
@@ -58,8 +58,13 @@
     boxCardTitle: ['箱', 'Box'],
     tabImages: ['画像', 'Images'],
     gTitle: ['撮影画像', 'Captured photos'],
-    gSub: ['初物チェックの写真（任意）。撮影・撮り直しができます', 'First-piece check photo (optional). Take or retake it here'],
-    photoEmpty: ['まだ写真がありません', 'No photos yet'],
+    gSub: ['検査中に撮った不良写真（任意）はここに集約されます。サムネイルをタップで拡大', 'Defect photos taken while inspecting (optional) are collected here. Tap a thumbnail to enlarge'],
+    photoEmpty: ['まだ写真がありません。検査タブの「不良写真を撮影」で撮れます', 'No photos yet. Take them with "Defect photo" on the Inspect tab'],
+    defPhoto: ['不良写真', 'Defect photos'],
+    defPhotoBtn: ['不良写真を撮影', 'Take defect photo'],
+    defPhotoCount: ['{0}枚', '{0}'],
+    defPhotoMax: ['不良写真は{0}枚までです', 'Up to {0} defect photos'],
+    defPhotoDel: ['この写真を削除しますか？', 'Delete this photo?'],
     photoDelete: ['削除', 'Delete'],
     sumTitle: ['データ概要', 'Data summary'],
     editBtn: ['編集', 'Edit'],
@@ -254,7 +259,7 @@
     sumProduct: ['製品', 'Product'],
     sumInspector: ['検査者', 'Inspector'],
     sumTime: ['時間', 'Time'],
-    sumPhoto: ['初物写真', 'First-piece photo'],
+    sumPhoto: ['不良写真', 'Defect photos'],
     photoYes: ['あり', 'yes'],
     photoNo: ['なし', 'none'],
     cutterRunning: ['切断機はまだ動いています。今の数で提出しますか？', 'The cutter is still running. Submit with the current numbers?'],
@@ -315,8 +320,10 @@
   var TXT_PT = {   // Portuguese (same language option as DCP interactive); a missing key falls back to English
     title: 'Inspeção em linha', titleSolo: 'Inspeção avulsa', titleSai: 'Reinspeção (sai)',
     boxCardTitle: 'Caixa',
-    tabImages: 'Imagens', gTitle: 'Fotos tiradas', gSub: 'Foto da verificação da primeira peça (opcional). Tire ou refaça aqui',
-    photoEmpty: 'Ainda não há fotos', photoDelete: 'Excluir',
+    tabImages: 'Imagens', gTitle: 'Fotos tiradas', gSub: 'As fotos de defeitos tiradas na inspeção (opcional) ficam aqui. Toque na miniatura para ampliar',
+    photoEmpty: 'Ainda não há fotos. Tire com "Foto de defeito" na aba Inspeção', photoDelete: 'Excluir',
+    defPhoto: 'Fotos de defeitos', defPhotoBtn: 'Tirar foto de defeito', defPhotoCount: '{0}', defPhotoMax: 'Até {0} fotos de defeitos',
+    defPhotoDel: 'Excluir esta foto?', sumPhoto: 'Fotos de defeitos',
     sumTitle: 'Resumo dos dados', editBtn: 'Editar', fixBtn: 'Corrigir', needFix: 'Verifique antes de enviar', readyToSubmit: 'Pronto para enviar',
     sbTitle: 'Informações do produto',
     lblSeban: 'Código do Produto', lblHinban: 'Nº do Produto', lblName: 'Nome do produto', lblModel: 'Modelo', lblCap: 'Capacidade da caixa',
@@ -382,7 +389,7 @@
     continueIt: 'Continuar', cancel: 'Cancelar', ok: 'OK',
     blockedTitle: 'Link errado', blockedNoMachine: 'A URL precisa de filter e machine (ex.: ?filter=小瀬&machine=OZNC02).',
     blockedScna: 'A SCNA usa "Kensa interactive.html".',
-    confirmSubmit: 'Enviar?', sumProduct: 'Produto', sumInspector: 'Inspetor', sumTime: 'Horário', sumPhoto: 'Foto da primeira peça',
+    confirmSubmit: 'Enviar?', sumProduct: 'Produto', sumInspector: 'Inspetor', sumTime: 'Horário',
     photoYes: 'sim', photoNo: 'nenhuma', cutterRunning: 'O cortador ainda está funcionando. Enviar com os números atuais?',
     ngOver: 'O NG da inspeção é maior que o recebido', noProduct: 'O produto ainda não é conhecido',
     submitted: 'Enviado', submittedSai: 'Enviado (funcionário novo: precisa de reinspeção)', submitFail: 'Falha no envio: {0}', saving: 'Salvando…',
@@ -512,7 +519,8 @@
     defects: {},            // id -> count
     lastLive: null,         // last live block of OUR run (kept when the cutter moves on)
     finalPress: null,       // { id, total, ng, pieces } from the cutter's submitted press record
-    photo: '',              // base64 jpeg (no data: prefix)
+    photo: '',              // (old) single photo, moved into photos on load
+    photos: [],             // defect photos [{ b64 (jpeg, no data: prefix), at }], optional, up to MAX_PHOTOS
     submitUid: '',
     label: null,            // masterDB fields used on the label (R/L, 材料, 色, SRS, labelTemplate)
     boxes: [],              // printed boxes: { boxId, qty, partial, layout, query, at, reprints } (+ box modes: qtyIn, ng, defects, spare)
@@ -531,13 +539,15 @@
   }
   function load() {
     try { var v = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); if (v && typeof v === 'object') Object.assign(S, v); } catch (e) { }
+    if (!Array.isArray(S.photos)) S.photos = [];
+    if (S.photo) { S.photos.unshift({ b64: S.photo, at: '' }); S.photo = ''; }
   }
   function clearRun(keepWorkers) {
     var w = S.workers, n = S.needsSai;
     S = {
       sessionId: '', workers: keepWorkers ? w : [], needsSai: keepWorkers ? n : false,
       runId: '', 背番号: '', 品番: '', モデル: '', 収容数: 0, productName: '', timeStart: '', date: '', comment: '',
-      defects: {}, lastLive: null, finalPress: null, photo: '', submitUid: '',
+      defects: {}, lastLive: null, finalPress: null, photo: '', photos: [], submitUid: '',
       label: null, boxes: [], ngAtLastBox: {}, keptStock: 0, box: null, spare: [], spareUsed: 0
     };
     defectList = []; defectListFor = '';
@@ -839,7 +849,7 @@
     if (id === 'worker') return S.workers.length > 0;
     if (id === 'box') return !!S.box;
     if (id === 'label') return S.boxes.length > 0;
-    if (id === 'images') return !!S.photo;
+    if (id === 'images') return S.photos.length > 0;
     return false;
   }
   function goTab(id, fromUser) {
@@ -1390,7 +1400,6 @@
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && m.classList.contains('open')) m.classList.remove('open'); });
     // tap to preview: sidebar product image, product thumbnail, 初物 photo
     $('sbImage').onclick = function () { openPreview(this.getAttribute('src'), S.品番 || S.背番号 || ''); };
-    $('photoImg').onclick = function () { openPreview(this.getAttribute('src'), S.背番号 || ''); };
     document.addEventListener('click', function (e) {
       var th = e.target.closest && e.target.closest('img.prod-info-thumb');
       if (th) openPreview(th.getAttribute('src'), S.品番 || S.背番号 || '');
@@ -1452,7 +1461,7 @@
       else if (ng > rc.qty) issues.push({ text: t('ngOver'), tab: 'kensa' });
       if (spareTotal()) issues.push({ text: t('spareNotPrinted', spareTotal()), tab: 'label', warn: true });
     }
-    html += row('sumPhoto', esc(S.photo ? t('photoYes') : t('photoNo')), edit('images'));
+    html += row('sumPhoto', esc(S.photos.length ? t('defPhotoCount', S.photos.length) : t('photoNo')), edit('images'));
     $('sumRows').innerHTML = html;
     var hard = issues.filter(function (i) { return !i.warn; });
     $('submitCheck').innerHTML = issues.length
@@ -1478,8 +1487,8 @@
     // static labels
     [['nTitle', 'qty'], ['lReceived', 'received'], ['lNg', 'kensaNg'],
      ['lGood', 'good'], ['dTitle', 'defects'], ['dSub', 'defectsSub'], ['iTitle', 'sumTitle'], ['lStart', 'startTime'],
-     ['lDate', 'date'], ['lPhoto', 'photo'], ['lOpt', 'optional'], ['lComment', 'comment'], ['btnSubmit', 'submit'],
-     ['btnReset', 'reset'], ['gTitle', 'gTitle'], ['gSub', 'gSub'], ['photoEmptyText', 'photoEmpty'], ['photoDelText', 'photoDelete'],
+     ['lDate', 'date'], ['lComment', 'comment'], ['btnSubmit', 'submit'],
+     ['btnReset', 'reset'], ['gTitle', 'gTitle'], ['gSub', 'gSub'], ['btnDefPhotoText', 'defPhotoBtn'], ['lDefPhotoOpt', 'optional'],
      ['sbTitle', 'sbTitle'], ['sbWorkerL', 'lblWorker']].forEach(function (p) { $(p[0]).textContent = t(p[1]); });
     $('hWorker').innerHTML = S.workers.length ? esc(S.workers.join(', ')) + (S.needsSai ? ' <span class="newbie">' + esc(t('newbie')) + '</span>' : '') : '—';
     renderSidebar();
@@ -1552,11 +1561,7 @@
     if (document.activeElement !== $('fStart')) $('fStart').value = S.timeStart || '';
     if (document.activeElement !== $('fDate')) $('fDate').value = S.date || '';
     if (document.activeElement !== $('fComment')) $('fComment').value = S.comment || '';
-    var img = $('photoImg');
-    if (S.photo) { img.src = 'data:image/jpeg;base64,' + S.photo; img.classList.add('show'); $('photoDel').style.display = ''; }
-    else { img.removeAttribute('src'); img.classList.remove('show'); $('photoDel').style.display = 'none'; }
-    $('photoBtnText').textContent = S.photo ? t('retake') : t('take');
-    $('photoBtn').style.gridColumn = S.photo ? '' : '1 / -1';
+    renderPhotos();
     // labels
     $('bTitle').textContent = t('labels');
     $('bSub').textContent = S.boxes.length ? t('labelsSub', S.boxes.length, boxedQty()) : '';
@@ -1584,16 +1589,57 @@
     }).reverse().join('');
   }
 
-  /* ---------------- photo (optional) ---------------- */
+  /* ---------------- defect photos (optional): taken on 検査, shown in 画像 like DCP's gallery ---------------- */
+  var MAX_PHOTOS = 10;
+  var X_SVG = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" style="vertical-align:-2px"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+  function photoTag(i) { var p = S.photos[i], at = p && p.at ? ' · ' + p.at : ''; return t('defPhoto') + ' ' + (i + 1) + at; }
+  function renderPhotos() {
+    var n = S.photos.length, c = $('defPhotoCount');
+    c.textContent = n ? t('defPhotoCount', n) : ''; c.style.display = n ? '' : 'none';
+    $('btnDefPhoto').classList.toggle('full', n >= MAX_PHOTOS);
+    var g = $('imageGallery');
+    var cards = S.photos.map(function (p, i) {
+      return '<div class="gallery-thumb" data-ph="' + i + '">' +
+        '<button type="button" class="thumb-edit-btn" data-ph-del="' + i + '">' + X_SVG + ' ' + esc(t('photoDelete')) + '</button>' +
+        '<img src="data:image/jpeg;base64,' + p.b64 + '" alt="">' +
+        '<span class="thumb-tag">' + esc(photoTag(i)) + '</span></div>';
+    }).join('');
+    g.innerHTML = '<div class="gallery-section"><div class="gallery-section-head">' + esc(t('defPhoto')) +
+      '<span class="gallery-count">' + esc(t('defPhotoCount', n)) + '</span><span class="opt">' + esc(t('optional')) + '</span></div>' +
+      (n ? '<div class="image-gallery">' + cards + '</div>'
+        : '<div class="gallery-empty gallery-empty-box"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.6"/><polyline points="4 17 9 12 13 16 16.5 12.5 20 16"/></svg><p>' + esc(t('photoEmpty')) + '</p></div>') +
+      '</div>';
+  }
+  function takeDefectPhoto() {
+    if (S.photos.length >= MAX_PHOTOS) return toast(t('defPhotoMax', MAX_PHOTOS), 3500);
+    $('photoInput').click();
+  }
+  async function galleryClick(ev) {
+    var del = ev.target.closest('[data-ph-del]');
+    if (del) {
+      ev.stopPropagation();
+      var i = +del.getAttribute('data-ph-del');
+      var ok = await modal(t('defPhotoDel'), '', [{ label: t('photoDelete'), kind: 'danger', value: true }, { label: t('cancel'), value: false }]);
+      if (ok && S.photos[i]) { S.photos.splice(i, 1); save(); render(); }
+      return;
+    }
+    var th = ev.target.closest('[data-ph]');
+    if (th) { var k = +th.getAttribute('data-ph'); if (S.photos[k]) openPreview('data:image/jpeg;base64,' + S.photos[k].b64, photoTag(k)); }
+  }
+  function photoImages(body) {
+    return S.photos.map(function (p, i) {
+      return { base64: p.b64, label: '不良写真', seq: i + 1, at: p.at || '', sebanggo: S.背番号, date: body.Date, worker: body.Worker_Name, factory: FACTORY, machine: UNIT };
+    });
+  }
   function readPhoto(file) {
     return new Promise(function (resolve, reject) {
       var url = URL.createObjectURL(file), im = new Image();
       im.onload = function () {
-        var max = 1280, w = im.naturalWidth, h = im.naturalHeight, k = Math.min(1, max / Math.max(w, h));
+        var max = 1024, w = im.naturalWidth, h = im.naturalHeight, k = Math.min(1, max / Math.max(w, h));
         var c = document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k);
         c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
         URL.revokeObjectURL(url);
-        resolve(c.toDataURL('image/jpeg', 0.75).split(',')[1]);
+        resolve(c.toDataURL('image/jpeg', 0.72).split(',')[1]);
       };
       im.onerror = function (e) { URL.revokeObjectURL(url); reject(e); };
       im.src = url;
@@ -2242,7 +2288,7 @@
     var rows = [[t('sumProduct'), S.背番号 + (S.品番 ? ' / ' + S.品番 : '')], [t('sumInspector'), S.workers.join(', ')],
       [t('sumBoxes'), S.boxes.length], [t('sumIn'), qIn], [t('kensaNg'), ng]];
     if (MODE === 'sai') rows.push([t('spareQty'), spare]);
-    rows.push([t('sumTime'), (S.timeStart || '?') + ' – ' + end], [t('sumPhoto'), S.photo ? t('photoYes') : t('photoNo')]);
+    rows.push([t('sumTime'), (S.timeStart || '?') + ' – ' + end], [t('sumPhoto'), S.photos.length ? t('defPhotoCount', S.photos.length) : t('photoNo')]);
     var html = '<table class="sumtable">' + rows.map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>';
     var ok = await modal(t('confirmSubmit'), html, [{ label: t('submit'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
     if (!ok) return;
@@ -2263,7 +2309,7 @@
           spareAdded: (b.spare || []).reduce(function (n, x) { return n + num(x.qty); }, 0) };
       })
     };
-    if (S.photo) body.images = [{ base64: S.photo, label: '初物チェック', sebanggo: S.背番号, date: body.Date, worker: body.Worker_Name, factory: FACTORY, machine: UNIT }];
+    if (S.photos.length) body.images = photoImages(body);
     busy(true, t('saving'));
     try {
       var r = await api('POST', '/api/oze-kensa/submit', body, 60000);
@@ -2298,7 +2344,7 @@
       Printed_Boxes: S.boxes.map(function (b) { return { boxId: b.boxId || null, qty: b.qty, partial: !!b.partial, layout: b.layout, at: b.at, reprints: b.reprints || 0 }; }),
       Source_Run_ID: S.runId || null, Source_Press_ID: (S.finalPress && S.finalPress.id) || null
     };
-    if (S.photo) body.images = [{ base64: S.photo, label: '初物チェック', sebanggo: S.背番号, date: body.Date, worker: body.Worker_Name, factory: FACTORY, machine: UNIT }];
+    if (S.photos.length) body.images = photoImages(body);
     return body;
   }
   // 4.2 teleport: record what was inspected, close the session, the cutter tablet continues (DCP reveals 検査)
@@ -2356,7 +2402,7 @@
     var rows = [[t('sumProduct'), S.背番号 + (S.品番 ? ' / ' + S.品番 : '')], [t('sumInspector'), S.workers.join(', ')],
       [t('received'), rc.qty], [t('kensaNg'), ng], [t('good'), goodQty()], [t('sumTime'), (S.timeStart || '?') + ' – ' + end],
       [t('sumBoxes'), t('labelsSub', S.boxes.length, boxedQty()) + (S.keptStock ? ' · 在庫 ' + S.keptStock : '')],
-      [t('sumPhoto'), S.photo ? t('photoYes') : t('photoNo')]];
+      [t('sumPhoto'), S.photos.length ? t('defPhotoCount', S.photos.length) : t('photoNo')]];
     var html = '<table class="sumtable">' + rows.map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>' +
       (S.needsSai ? '<div>' + esc(t('newbieNote')) + '</div>' : '');
     var ok = await modal(t('confirmSubmit'), html, [{ label: t('submit'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
@@ -2443,12 +2489,12 @@
     $('fStart').onchange = function () { S.timeStart = this.value; save(); scheduleHeartbeat(); };
     $('fDate').onchange = function () { S.date = this.value; save(); scheduleHeartbeat(); };
     $('fComment').oninput = function () { S.comment = this.value; save(); scheduleHeartbeat(); };
-    $('photoBtn').onclick = function () { $('photoInput').click(); };
-    $('photoDel').onclick = function () { S.photo = ''; save(); render(); };
+    $('btnDefPhoto').onclick = takeDefectPhoto;
+    $('imageGallery').onclick = galleryClick;
     $('photoInput').onchange = async function () {
       var f = this.files && this.files[0]; this.value = '';
-      if (!f) return;
-      try { S.photo = await readPhoto(f); save(); render(); } catch (e) { toast('photo error'); }
+      if (!f || S.photos.length >= MAX_PHOTOS) return;
+      try { S.photos.push({ b64: await readPhoto(f), at: jstHM() }); save(); render(); toast(t('defPhoto') + ' ' + S.photos.length, 1800); } catch (e) { toast('photo error'); }
     };
     window.addEventListener('online', function () { heartbeat(); poll(); });
     document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') { heartbeat(); poll(); mcPoll(); } });

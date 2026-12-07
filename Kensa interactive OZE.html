@@ -117,7 +117,22 @@
         .gallery-empty { text-align: center; color: var(--text-soft); padding: 32px 16px; }
         .gallery-empty svg { width: 40px; height: 40px; stroke: currentColor; stroke-width: 1.5; fill: none; stroke-linecap: round; stroke-linejoin: round; }
         .gallery-empty p { margin-top: 10px; font-size: 0.9rem; font-weight: 600; }
-        .photo-slot-head { font-size: 0.85rem; font-weight: 800; color: var(--text-muted); margin-bottom: 10px; }
+        /* gallery: same as DCP interactive's 画像 tab */
+        .gallery-sections { display: flex; flex-direction: column; gap: 18px; }
+        .gallery-section-head { font-weight: 800; font-size: 0.85rem; color: var(--text-main); margin-bottom: 8px; display: flex; align-items: center; gap: 8px; }
+        .gallery-section-head .gallery-count { font-size: 0.72rem; font-weight: 700; color: var(--blue, #2E6FF2); background: rgba(46, 111, 242, 0.10); border-radius: 999px; padding: 2px 9px; }
+        .image-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px; }
+        .gallery-thumb { position: relative; aspect-ratio: 1; border-radius: var(--btn-radius); overflow: hidden; border: 1px solid var(--border); cursor: pointer; background: var(--bg-inset); transition: border-color .15s, transform .1s; }
+        .gallery-thumb:hover { border-color: var(--blue, #2E6FF2); }
+        .gallery-thumb:active { transform: scale(0.98); }
+        .gallery-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+        .gallery-thumb .thumb-tag { position: absolute; left: 0; bottom: 0; right: 0; background: rgba(16, 24, 40, 0.62); color: #fff; font-size: 0.7rem; font-weight: 700; padding: 4px 6px; text-align: center; }
+        .gallery-thumb .thumb-edit-btn { position: absolute; top: 6px; left: 6px; z-index: 3; background: rgba(16, 24, 40, 0.66); color: #fff; border: none; border-radius: 7px; padding: 5px 9px; font-size: 0.7rem; font-weight: 800; cursor: pointer; font-family: inherit; }
+        .gallery-thumb .thumb-edit-btn:active { transform: scale(0.95); }
+        .gallery-empty-box { border: 1px dashed var(--border-strong); border-radius: var(--btn-radius); background: var(--bg-subtle); padding: 24px 16px; }
+        .def-photo-btn { margin-top: 14px; }
+        .def-photo-btn.full { opacity: .55; }
+        .def-photo-count { min-width: 26px; padding: 2px 9px; border-radius: 999px; background: var(--kensa); color: #fff; font-size: .8rem; font-weight: 900; }
         .validation-errors-card { background: var(--red-soft); border: 1px solid #F4C9CB; border-radius: 12px; padding: 16px; margin-bottom: 16px; }
         .validation-errors-card h4 { color: var(--red); margin-bottom: 12px; font-size: 0.95rem; }
         .validation-success-card { background: var(--brand-soft); border: 1px solid #C4E7D8; border-radius: 12px; padding: 16px; margin-bottom: 16px; display: flex; align-items: center; gap: 12px; }
@@ -322,7 +337,7 @@
         .img-preview-modal img { max-width: 90vw; max-height: 72vh; object-fit: contain; border-radius: 14px; box-shadow: 0 20px 40px rgba(0,0,0,0.3); background: #fff; }
         .img-preview-modal .img-preview-close { position: absolute; top: 18px; right: 20px; width: 44px; height: 44px; border-radius: 50%; border: none; background: rgba(255, 255, 255, 0.2); color: #fff; font-size: 1.6rem; cursor: pointer; line-height: 1; z-index: 2; }
         #imgPreviewTitle { position: absolute; top: 20px; left: 50%; transform: translateX(-50%); color: #fff; font-size: 1.1rem; font-weight: 800; text-align: center; max-width: 70vw; word-break: break-word; line-height: 1.35; background: rgba(0,0,0,0.72); padding: 8px 20px; border-radius: 12px; pointer-events: none; border: 1px solid rgba(255,255,255,0.2); }
-        #sbImage, #photoImg, img.prod-info-thumb { cursor: zoom-in; }
+        #sbImage, img.prod-info-thumb { cursor: zoom-in; }
         /* inline, before the cutter starts */
         #waitCard { display: none; }
         body.wait-cutter #waitCard { display: block; }
@@ -575,6 +590,9 @@
                 <div class="card">
                     <h3><span id="dTitle">不良</span><span class="sub" id="dSub"></span></h3>
                     <div class="defects" id="dGrid"></div>
+                    <!-- optional defect photos: shown in the 画像 tab -->
+                    <button class="btn ghost block def-photo-btn" id="btnDefPhoto" type="button"><svg class="bi" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> <span id="btnDefPhotoText">不良写真を撮影</span> <span class="opt" id="lDefPhotoOpt">任意</span><span class="def-photo-count" id="defPhotoCount" style="display:none"></span></button>
+                    <input id="photoInput" type="file" accept="image/*" capture="environment" style="display:none">
                 </div>
                 <div class="card sai-only" id="spareCard">
                     <h3><span id="sTitle">予備で補充</span><span class="sub" id="sSub"></span></h3>
@@ -598,26 +616,12 @@
                 </div>
             </div></section>
 
-            <!-- 5. images (DCP 画像 tab): 初物チェック写真, optional -->
+            <!-- 5. images (same gallery as DCP's 画像 tab): defect photos taken on 検査, optional -->
             <section class="tab-panel" id="panel-images" data-tab="images"><div class="wrap">
                 <div class="glass-card">
                     <h3 id="gTitle">撮影画像</h3>
-                    <p class="gallery-sub" id="gSub">初物チェックの写真（任意）。タップで撮影・撮り直し</p>
-                    <div class="photo-slot">
-                        <div class="photo-slot-head"><span id="lPhoto">初物チェック写真</span> <span class="opt" id="lOpt">任意</span></div>
-                        <div class="photo">
-                            <img id="photoImg" alt="">
-                            <div class="gallery-empty" id="photoEmpty">
-                                <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.6"/><polyline points="4 17 9 12 13 16 16.5 12.5 20 16"/></svg>
-                                <p id="photoEmptyText">まだ写真がありません</p>
-                            </div>
-                        </div>
-                        <div class="row2" style="margin-top:12px">
-                            <button class="btn primary" id="photoBtn" type="button"><svg class="bi" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> <span id="photoBtnText">撮影</span></button>
-                            <button class="btn alert" id="photoDel" type="button" style="display:none">✕ <span id="photoDelText">削除</span></button>
-                        </div>
-                        <input id="photoInput" type="file" accept="image/*" capture="environment" style="display:none">
-                    </div>
+                    <p class="gallery-sub" id="gSub">検査中に撮った不良写真（任意）はここに集約されます。サムネイルをタップで拡大</p>
+                    <div id="imageGallery" class="gallery-sections"></div>
                 </div>
             </div></section>
 
@@ -716,7 +720,7 @@
     <div class="busy" id="busy"><span id="busyText">…</span></div>
 
     <script src="html5-qrcode.min.js"></script>
-    <script src="Kensa interactive OZE.js?v=7"></script>
+    <script src="Kensa interactive OZE.js?v=8"></script>
 </body>
 
 </html>

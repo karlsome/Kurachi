@@ -30093,6 +30093,27 @@ async function _ozeInsertKensaRecord(body, extra) {
       console.error("❌ OZE kensa: 初物 photo upload failed (skipped):", uploadError.message);
     }
   }
+  // optional defect photos (tablet: 検査 tab 不良写真を撮影, up to 10) -> 不良写真画像: [url]; a failed upload is skipped
+  const defectPics = images.filter(i => i && i.label === "不良写真" && i.base64).slice(0, 10);
+  if (defectPics.length) {
+    const safe = (v) => String(v === undefined || v === null || v === "" ? "x" : v).replace(/[\\/]+/g, "_");
+    const bucket = admin.storage().bucket();
+    const downloadToken = "masterDBToken69";
+    const urls = [];
+    for (let i = 0; i < defectPics.length; i++) {
+      try {
+        const fileName = `${safe(rec.背番号)}_${safe(rec.Date)}_${safe(rec.Worker_Name)}_${safe(factory)}_${safe(rec.設備)}_${safe(submitUid)}_不良写真_${i + 1}.jpg`;
+        const file = bucket.file(`KensaDefects/${safe(factory)}/${fileName}`);
+        await uploadToFirebaseWithRetry(file, Buffer.from(defectPics[i].base64, "base64"), {
+          metadata: { contentType: "image/jpeg", metadata: { firebaseStorageDownloadTokens: downloadToken } }
+        });
+        urls.push(`https://firebasestorage.googleapis.com/v0/b/${file.bucket.name}/o/${encodeURIComponent(file.name)}?alt=media&token=${downloadToken}`);
+      } catch (uploadError) {
+        console.error("❌ OZE kensa: defect photo upload failed (skipped):", uploadError.message);
+      }
+    }
+    if (urls.length) rec.不良写真画像 = urls;
+  }
 
   let result;
   try {
@@ -30117,7 +30138,7 @@ async function _ozeInsertKensaRecord(body, extra) {
 
 // POST /api/oze-kensa/submit  (inline / solo / sai kensa tablet; also DCP's Kensa tab later)
 // Legacy kensaDB fields + Kensa_Type, Defects[], Box_IDs[], Session_ID, Submit_UID (retry-safe), Source_Run_ID, Source_Press_ID,
-// optional images:[{base64, label:'初物チェック'}]. An inline session is closed ('submitted') by its submit.
+// optional images:[{base64, label:'不良写真'}] (up to 10 -> 不良写真画像[]; old tablets: '初物チェック'). An inline session is closed ('submitted') by its submit.
 app.post("/api/oze-kensa/submit", async (req, res) => {
   try {
     await client.connect();
