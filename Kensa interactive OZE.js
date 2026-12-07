@@ -1602,7 +1602,7 @@
   /* ---------------- defect photos (optional): taken on 検査, shown in 画像 like DCP's gallery ----------------
      The jpegs live in IndexedDB (not localStorage: its few MB would fill up); S keeps { id, at }.
      clearRun (submit / reset / closed) deletes them; at start, photos nobody refers to (ghosts) are deleted too. */
-  var MAX_PHOTOS = 10, GHOST_MS = 2 * 24 * 3600 * 1000;
+  var MAX_PHOTOS = 10;
   var PDB = (function () {
     var _db = null;
     function open() {
@@ -1649,7 +1649,7 @@
       S.photos.forEach(function (p) { if (p && p.id) mine[p.id] = true; });
       recs.forEach(function (r) {
         if (mine[r.id]) photoData[r.id] = r.b64;
-        else if (r.page === LS_KEY || now - (r.savedAt || 0) > GHOST_MS) ghosts.push(r.id);   // another page's photos: only when old
+        else if (r.page === LS_KEY) ghosts.push(r.id);   // ours but no longer referred to; other pages: FreyaStorage.sweep (asks first)
       });
       var before = S.photos.length;
       S.photos = S.photos.filter(function (p) { return p && photoData[p.id]; });   // its jpeg is gone: drop the entry
@@ -2514,15 +2514,38 @@
   function afterSubmit() {
     document.querySelectorAll('.tab-panel').forEach(function (p) { p.scrollTop = 0; });
     showWorkerStep();
+    storageSweep();
   }
   async function reset() {
     var ok = await modal(t('resetTitle'), esc(t('resetText')) + (S.boxes.length ? '<br><br>' + esc(t('resetBoxes', S.boxes.length)) : ''), [{ label: t('reset'), kind: 'danger', value: true }, { label: t('cancel'), value: false }]);
     if (!ok) return;
+    await doReset();
+    storageSweep();
+  }
+  async function doReset() {
     try { if (S.sessionId) await api('POST', '/api/oze-kensa/session', { action: 'end', factory: FACTORY, machines: UNIT, sessionId: S.sessionId, reason: 'reset' }); } catch (e) { }
     clearRun(true); S.sessionId = ''; save();
     // like DCP's Reset: back to the inspector step (other tabs lock), every tab scrolled back to the top
     document.querySelectorAll('.tab-panel').forEach(function (p) { p.scrollTop = 0; });
     showWorkerStep();
+  }
+
+  /* ---------------- leftover data on this tablet ("tablet storage cleanup.js", window.FreyaStorage) ----------------
+     Never while an inspection is in use: other pages' leftovers (unused 3+ days) only when nothing is open here
+     (start without an inspection, after submit / reset); this page's own inspection only if it was last used 3+ days ago. */
+  function inspectionOpen() { return !!(S.sessionId || S.box || (S.boxes || []).length || (S.photos || []).length || ngTotal() > 0); }
+  function storageSweep() {
+    if (!window.FreyaStorage) return;
+    setTimeout(function () { if (phase !== 'main' || !inspectionOpen()) window.FreyaStorage.sweep(); }, 1500);
+  }
+  async function storageCheck() {
+    var FS = window.FreyaStorage; if (!FS) return;
+    if (!inspectionOpen()) return storageSweep();
+    var last = FS.ownLast(0);
+    if (!FS.isStale(last)) return;
+    var v = await FS.askOwn({ last: last, rows: [[t('sumProduct'), S.背番号 || '—'], [t('sumInspector'), S.workers.join(', ') || '—'],
+      [t('kensaNg'), String(ngTotal())], [t('labels'), String((S.boxes || []).length)], [t('sumPhoto'), String((S.photos || []).length)]] });
+    if (v === 'clear') { await doReset(); storageSweep(); }
   }
 
   /* ---------------- wiring ---------------- */
@@ -2607,6 +2630,7 @@
     document.body.classList.toggle('mode-box', BOXMODE);
     document.body.classList.toggle('mode-sai', MODE === 'sai');
     load();
+    if (window.FreyaStorage) window.FreyaStorage.register('kensa:' + LS_KEY);
     if (!Array.isArray(S.boxes)) S.boxes = [];
     photosReady = loadPhotos();
     try {
@@ -2624,6 +2648,7 @@
     } else {
       showWorkerStep();
     }
+    photosReady.then(function () { setTimeout(storageCheck, 1500); });
   }
 
   // for headless tests / debugging

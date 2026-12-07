@@ -6398,6 +6398,34 @@
         // 初物 / 終物 per machine + 3-cycle 初物 prompt / pause (OZE 小瀬 or CNC tablets; never SCNA)
         if (new URLSearchParams(location.search).get('filter') !== 'SCNA') document.write('<script src="DCP interactive machine breakdown.js?v=mb1"><\/script><script src="DCP interactive cycle checks.js?v=cc11"><\/script>');
     </script>
+    <!-- leftover photos on this tablet (other pages unused 3+ days / this page's job from 3+ days ago): tablet storage cleanup.js -->
+    <script>
+        if (new URLSearchParams(location.search).get('filter') !== 'SCNA') document.write('<script src="tablet storage cleanup.js?v=sc1"><\/script>');
+    </script>
+    <script>
+        (function () {
+            if (new URLSearchParams(location.search).get('filter') === 'SCNA' || !window.FreyaStorage) return;
+            var P; try { P = uniquePrefix; } catch (e) { return; }
+            var FS = window.FreyaStorage;
+            FS.register('dcp:' + P);
+            // only at a quiet moment: page opened with no job (after submit / reset the page reloads empty) -> other pages' leftovers;
+            // page opened with a job: asked only if that job was last used more than 3 days ago, never while it is in use
+            async function check() {
+                try {
+                    var seb = (document.getElementById('sub-dropdown') || {}).value || localStorage.getItem(P + 'sub-dropdown') || '';
+                    var all = await FS.collect(), mine = all.filter(function (x) { return x.key === 'dcp:' + P; })[0];
+                    var photos = mine ? mine.count : 0;
+                    if (!(seb || localStorage.getItem(P + 'sessionID') || photos)) return FS.sweep();
+                    var last = FS.ownLast(mine && mine.newest);
+                    if (!FS.isStale(last)) return;
+                    var l = localStorage.getItem('appLanguage') || 'ja', L = function (j, e, p) { return l === 'ja' ? j : l === 'pt' ? p : e; };
+                    var v = await FS.askOwn({ last: last, rows: [[L('背番号', 'Product', 'Produto'), seb || '-'], [L('写真', 'Photos', 'Fotos'), String(photos)]] });
+                    if (v === 'clear' && typeof resetAllSteps === 'function') resetAllSteps();   // clears IndexedDB and reloads
+                } catch (e) { console.warn('[FreyaStorage] DCP check failed', e); }
+            }
+            window.addEventListener('load', function () { setTimeout(check, 2500); });
+        })();
+    </script>
     <script src="html5-qrcode.min.js"></script>
 
     <!-- ===== Phase 1 interactive behaviors (runs after backend) ===== -->
