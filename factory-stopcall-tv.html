@@ -3,6 +3,8 @@
 
 <head>
     <meta charset="UTF-8">
+    <!-- Server address: change it in config.js -->
+    <script src="config.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>呼び出しモニター / Call Monitor</title>
     <style>
@@ -1028,9 +1030,8 @@
 
 
     <script>
-        const serverURL = "https://kurachi.onrender.com";
-        //const serverURL = "http://localhost:3000";
-        //const serverURL = "http://192.168.1.176:3000";
+        // Server address comes from config.js - change it there, not here.
+        const serverURL = window.serverURL || "https://kurachi.onrender.com";
 
         const params = new URLSearchParams(location.search);
         const FACTORY = params.get('filter') || params.get('factory') || '';

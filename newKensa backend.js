@@ -1,3 +1,5 @@
+// Server address comes from config.js - change it there, not here.
+const serverURL = window.serverURL || "https://kurachi.onrender.com";
 
 
 //blanks the info page
@@ -32,7 +34,7 @@ async function fetchProductDetails() {
   }
 
   try {
-    const response = await fetch(`http://localhost:3000/getProductDetails?serialNumber=${encodeURIComponent(serialNumber)}&factory=${encodeURIComponent(factory)}`);
+    const response = await fetch(`${serverURL}/getProductDetails?serialNumber=${encodeURIComponent(serialNumber)}&factory=${encodeURIComponent(factory)}`);
     if (response.ok) {
       const data = await response.json();
 
@@ -109,7 +111,7 @@ document.addEventListener("DOMContentLoaded", async function() {
 
   if (selectedFactory) {
     try {
-      const response = await fetch(`http://localhost:3000/getWorkerNames?selectedFactory=${encodeURIComponent(selectedFactory)}`);
+      const response = await fetch(`${serverURL}/getWorkerNames?selectedFactory=${encodeURIComponent(selectedFactory)}`);
       if (!response.ok) throw new Error("Failed to fetch worker names");
 
       const workerNames = await response.json();
@@ -261,7 +263,7 @@ document.getElementById('ProcessQuantity').addEventListener('input', updateTotal
 //     console.log('Data to save to SRSDB:', formData);
 
 //     // Save to SRSDB
-//     const saveResponse = await fetch('http://localhost:3000/submitTokensaDB', {
+//     const saveResponse = await fetch(`${serverURL}/submitTokensaDB`, {
 //       method: 'POST',
 //       headers: { 'Content-Type': 'application/json' },
 //       body: JSON.stringify(formData),
@@ -275,7 +277,7 @@ document.getElementById('ProcessQuantity').addEventListener('input', updateTotal
 //     const newRemainingQuantity = Remaining_Quantity - Total;
 
 //     // Update currentCountDB for SRS process
-//     const updateResponse = await fetch('http://localhost:3000/updateRemainingQuantity', {
+//     const updateResponse = await fetch(`${serverURL}/updateRemainingQuantity`, {
 //       method: 'POST',
 //       headers: { 'Content-Type': 'application/json' },
 //       body: JSON.stringify({
@@ -350,7 +352,7 @@ document.querySelector('form[name="contact-form"]').addEventListener('submit', a
     console.log('Data to save to kensaDB:', formData);
 
     // Save to kensaDB
-    const saveResponse = await fetch('http://localhost:3000/submitToKensaDB', {
+    const saveResponse = await fetch(`${serverURL}/submitToKensaDB`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(formData),
@@ -416,7 +418,7 @@ document.getElementById('scan-button').addEventListener('click', function () {
 
         // Send the scanned QR code to the server
         try {
-          const response = await fetch("http://localhost:3000/processKensa", {
+          const response = await fetch(`${serverURL}/processKensa`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ ScannedQR: qrCodeMessage }),

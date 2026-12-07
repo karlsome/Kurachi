@@ -14,12 +14,13 @@
  *   node convert-to-steps.js --dry-run
  *   node convert-to-steps.js --api http://localhost:3000
  */
+const { serverURL } = require('../config.js'); // server address: change it in config.js
 const fs = require('fs');
 const path = require('path');
 
 const args = process.argv.slice(2);
 const opt = (name, def) => { const i = args.indexOf(`--${name}`); if (i === -1) return def; const n = args[i + 1]; return n && !n.startsWith('--') ? n : true; };
-const API = String(opt('api', 'http://localhost:3000')).replace(/\/+$/, '');
+const API = String(opt('api', serverURL)).replace(/\/+$/, '');
 const DRY = !!opt('dry-run', false);
 const PLAYLIST_NAME = String(opt('playlist', 'TEBIKI videos'));
 const DATA = path.resolve(String(opt('data', path.join(__dirname, 'tebiki-9022530.json'))));

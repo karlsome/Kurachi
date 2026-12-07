@@ -1,7 +1,7 @@
 // this function can be used to send a message to chatwork
 
-//const serverURL = "https://kurachi.onrender.com";
-const serverURL = "http://localhost:3000";
+// Server address comes from config.js - change it there, not here.
+const serverURL = window.serverURL || "https://kurachi.onrender.com";
 
 // Function to retrieve monthly data from inventoryDB
 async function getMonthlyInventoryData() {

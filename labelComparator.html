@@ -3,6 +3,8 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <!-- Server address: change it in config.js -->
+  <script src="config.js"></script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>QRコード比較ツール</title>
   <link rel="stylesheet" href="styles.css">
@@ -897,11 +899,9 @@
     // IndexedDB Cache System for QR Learning Patterns
 // This handles local storage of customer-specific QR patterns with hash validation
 
-// Global configuration - Change server URL here
+// Global configuration - server URL comes from config.js
 const QR_PATTERN_CONFIG = {
-  serverURL: "https://kurachi.onrender.com"
-  //serverURL: "http://localhost:3000"
-  // Alternative: "http://localhost:3000"
+  serverURL: window.serverURL || "https://kurachi.onrender.com" // from config.js - change it there
 };
 
 class QRPatternCache {

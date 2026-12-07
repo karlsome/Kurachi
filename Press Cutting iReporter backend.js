@@ -1,6 +1,6 @@
 
-const serverURL = "https://kurachi.onrender.com";
-//const serverURL = "http://localhost:3000";
+// Server address comes from config.js - change it there, not here.
+const serverURL = window.serverURL || "https://kurachi.onrender.com";
 
 //add this to the end of the link to reveal debug info: 
 // ?tabletLogDebug=1 or &tabletLogDebug=1

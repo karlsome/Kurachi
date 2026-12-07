@@ -7,9 +7,10 @@
  *   node scripts/queue-asset-previews.js --dry-run
  *   node scripts/queue-asset-previews.js [--api http://localhost:3000] [--playlist <id>] [--concurrency 3]
  */
+const { serverURL } = require('../config.js'); // server address: change it in config.js
 const args = process.argv.slice(2);
 const opt = (name, def) => { const i = args.indexOf(`--${name}`); if (i === -1) return def; const n = args[i + 1]; return n && !n.startsWith('--') ? n : true; };
-const API = String(opt('api', 'http://localhost:3000')).replace(/\/+$/, '');
+const API = String(opt('api', serverURL)).replace(/\/+$/, '');
 const DRY = !!opt('dry-run', false);
 const ONLY_PLAYLIST = opt('playlist', null);
 const CONCURRENCY = Math.max(1, Number(opt('concurrency', 3)) || 3);

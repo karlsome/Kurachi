@@ -2,6 +2,8 @@
 <html lang="ja">
 <head>
     <meta charset="UTF-8">
+    <!-- Server address: change it in config.js -->
+    <script src="config.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Machine Display</title>
     <style>
@@ -167,7 +169,8 @@
         }
 
         const MACHINE_ID = getMachineIdFromURL();
-        const SERVER_URL = 'https://kurachi.onrender.com';
+        // Server address comes from config.js - change it there, not here.
+        const SERVER_URL = window.serverURL || 'https://kurachi.onrender.com';
         
         function getStorageKey() {
             return `machine_${MACHINE_ID}_lastScan`;

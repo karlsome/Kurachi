@@ -1,8 +1,8 @@
 // QR Learning System JavaScript
 // Handles the learning interface, authentication, pattern collection, and deployment
 
-const serverURL = "https://kurachi.onrender.com";
-//const serverURL = "http://localhost:3000";
+// Server address comes from config.js - change it there, not here.
+const serverURL = window.serverURL || "https://kurachi.onrender.com";
 
 // State management
 let isAuthenticated = false;

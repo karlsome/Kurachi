@@ -2,6 +2,8 @@
 <html lang="ja">
 <head>
     <meta charset="UTF-8">
+    <!-- Server address: change it in config.js -->
+    <script src="config.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>OZNC02 - Machine Display</title>
     <style>
@@ -239,8 +241,8 @@
 
     <script>
         const MACHINE_ID = 'OZNC02';
-        //const SERVER_URL = 'https://kurachi.onrender.com';
-         const SERVER_URL = 'http://localhost:3000';
+         // Server address comes from config.js - change it there, not here.
+         const SERVER_URL = window.serverURL || 'https://kurachi.onrender.com';
 
         let eventSource = null;
         const statusDot = document.getElementById('statusDot');

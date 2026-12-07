@@ -1,6 +1,6 @@
 // Global definition for serverURL
-const serverURL = "https://kurachi.onrender.com";
-//const serverURL = "http://localhost:3000";
+// Server address comes from config.js - change it there, not here.
+const serverURL = window.serverURL || "https://kurachi.onrender.com";
 
 let isHandlingScan = false; // Global flag to prevent re-entrant scan handling
 

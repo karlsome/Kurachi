@@ -5,10 +5,11 @@
  * Already-seeded records are skipped so the script is safe to re-run.
  *
  * Usage: node scripts/seed-setsubi-all-factories.js
- * Requires the Kurachi server to be running on localhost:3000.
+ * Talks to the server set in config.js (must be running).
  */
+const { serverURL } = require('../config.js'); // server address: change it in config.js
 
-const BASE      = "http://localhost:3000";
+const BASE      = serverURL;
 const DB_NAME   = "Sasaki_Coating_MasterDB";
 const IMG_BASE  = "https://karlsome.github.io/Kurachi/src/machines/";
 

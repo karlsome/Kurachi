@@ -6,6 +6,7 @@
  *   node apply-captions.js ~/Downloads/tebiki-captions.json            # dry run
  *   node apply-captions.js ~/Downloads/tebiki-captions.json --apply [--only 1017092]
  */
+const { serverURL } = require('../config.js'); // server address: change it in config.js
 const fs = require('fs');
 const path = require('path');
 const args = process.argv.slice(2);
@@ -13,7 +14,7 @@ const onlyIndex = args.indexOf('--only');
 const ONLY = onlyIndex === -1 ? null : args[onlyIndex + 1];
 const file = args.find((a, i) => !a.startsWith('--') && (onlyIndex === -1 || i !== onlyIndex + 1));
 const APPLY = args.includes('--apply');
-const API = 'http://localhost:3000/api/video-manuals-studio';
+const API = serverURL.replace(/\/+$/, '') + '/api/video-manuals-studio';
 const auth = { Authorization: `Bearer ${Buffer.from(JSON.stringify({ username: 'tebiki-import', role: 'admin' })).toString('base64')}`, 'Content-Type': 'application/json' };
 const captions = JSON.parse(fs.readFileSync(path.resolve(file), 'utf8'));
 const call = async (method, url, body) => {

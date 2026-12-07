@@ -39,9 +39,8 @@ const googleSheetLiveStatusURL = 'https://script.google.com/macros/s/AKfycbwbL30
 // Link for Rikeshi (up/down color info) - This was missing in the original, adding it here.
 const dbURL = 'https://script.google.com/macros/s/AKfycbx0qBw0_wF5X-hA2t1yY-d5h5M7Z_a8z_V9R5D6k/exec'; // Placeholder, replace with your actual URL if different.
 
-const serverURL = "https://kurachi.onrender.com";
-//const serverURL = "http://localhost:3000";
-//const serverURL = "http://192.168.0.20:3000";
+// Server address comes from config.js - change it there, not here.
+const serverURL = window.serverURL || "https://kurachi.onrender.com";
 window.serverURL = serverURL;
 
 // Global variable to track if sendtoNC button has been pressed
@@ -19418,7 +19417,7 @@ if (manualSendModal) {
     const targetLang = lang || localStorage.getItem('appLanguage') || 'ja';
     const machineNameForSSE = typeof getMachineName === 'function' ? getMachineName() : '';
     if (machineNameForSSE && machineNameForSSE !== 'MACHINE') {
-      const sUrl = typeof serverURL !== 'undefined' ? serverURL : 'https://kurachi.onrender.com';   // was localhost:3000
+      const sUrl = typeof serverURL !== 'undefined' ? serverURL : 'https://kurachi.onrender.com';   // serverURL comes from config.js
       fetch(`${sUrl}/api/broadcast-scan`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

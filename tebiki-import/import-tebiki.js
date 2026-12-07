@@ -16,6 +16,7 @@
  * Requires: Node 18+, ffmpeg + ffprobe on PATH (brew install ffmpeg).
  * Tebiki streams are login-protected (403 without browser cookies); use --src-dir <folder> with tebiki_<videoId>.tar files saved from a logged-in browser.
  */
+const { serverURL } = require('../config.js'); // server address: change it in config.js
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -31,7 +32,7 @@ const opt = (name, def) => {
 };
 const DRY = !!opt('dry-run', false);
 const FORCE = !!opt('force', false);
-const API = String(opt('api', process.env.VITE_API_URL || 'http://localhost:3000')).replace(/\/+$/, '');
+const API = String(opt('api', process.env.VITE_API_URL || serverURL)).replace(/\/+$/, '');
 const USER = String(opt('user', 'tebiki-import'));
 const ROLE = String(opt('role', 'admin'));
 const PLAYLIST_NAME = String(opt('playlist', 'TEBIKI videos'));

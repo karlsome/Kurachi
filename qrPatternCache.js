@@ -1,10 +1,9 @@
 // IndexedDB Cache System for QR Learning Patterns
 // This handles local storage of customer-specific QR patterns with hash validation
 
-// Global configuration - Change server URL here
+// Global configuration - server URL comes from config.js
 const QR_PATTERN_CONFIG = {
-  serverURL: "https://kurachi.onrender.com"
-  // Alternative: "http://localhost:3000"
+  serverURL: window.serverURL || "https://kurachi.onrender.com" // from config.js - change it there
 };
 
 class QRPatternCache {

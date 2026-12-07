@@ -33,8 +33,8 @@
   var qs = new URLSearchParams(location.search);
   var FACTORY = (qs.get('filter') || '').trim();
   var MACHINE_PARAM = (qs.get('machine') || '').trim();
-  var SERVER = (qs.get('server') || 'https://kurachi.onrender.com').replace(/\/+$/, '');
-  //var SERVER = 'http://localhost:3000';
+  // Server address comes from config.js (?server= still overrides).
+  var SERVER = (qs.get('server') || window.serverURL || 'https://kurachi.onrender.com').replace(/\/+$/, '');
   var UNIT = MACHINE_PARAM.split(',').map(function (m) { return m.trim().toUpperCase(); }).filter(Boolean)
     .filter(function (m, i, a) { return a.indexOf(m) === i; }).sort().join(',');
   var UNIT_MACHINES = UNIT ? UNIT.split(',') : [];

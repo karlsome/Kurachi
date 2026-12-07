@@ -1,4 +1,5 @@
-const serverURL = "http://localhost:3000"; // Replace with your actual server URL
+// Server address comes from config.js - change it there, not here.
+const serverURL = window.serverURL || "https://kurachi.onrender.com";
 
 const sendMessageToChatwork = async (account_id, messageBody) => {
     try {

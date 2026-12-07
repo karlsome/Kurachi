@@ -1,5 +1,5 @@
-//const serverURL = "http://localhost:3000";
-const serverURL = "https://kurachi.onrender.com";
+// Server address comes from config.js - change it there, not here.
+const serverURL = window.serverURL || "https://kurachi.onrender.com";
 
 
 // // this code will ping the Render website for inactivity

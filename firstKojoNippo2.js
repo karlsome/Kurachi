@@ -4,9 +4,8 @@
  */
 
 // Determine backend server URL
-const serverURL = "https://kurachi.onrender.com";
-//const serverURL = "http://localhost:3000";
-//const serverURL = "http://192.168.0.20:3000";
+// Server address comes from config.js - change it there, not here.
+const serverURL = window.serverURL || "https://kurachi.onrender.com";
 
 // -----------------------------------------------------
 // Roll status helper (temp/humidity is recorded by Tablet 1 into trwReadings)

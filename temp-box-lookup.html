@@ -2,6 +2,8 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
+    <!-- Server address: change it in config.js -->
+    <script src="config.js"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Box lookup (temporary)</title>
 <style>
@@ -67,7 +69,7 @@
 
 <script>
 (function () {
-  var DEFAULT_SERVER = 'http://10.50.33.39:3000';
+  var DEFAULT_SERVER = window.serverURL || 'http://10.50.33.39:3000'; // config.js
   var $ = function (id) { return document.getElementById(id); };
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]; }); };
   var kv = function (k, v) { return '<div class="kv"><div class="k">' + esc(k) + '</div><div class="v">' + (v === '' || v == null ? '<span class="mute">—</span>' : v) + '</div></div>'; };

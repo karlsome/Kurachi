@@ -1,6 +1,8 @@
 <!DOCTYPE html>
 <html>
 <head>
+    <!-- Server address: change it in config.js -->
+    <script src="config.js"></script>
     <title>Test SCNA Dropdown</title>
     <style>
         body { margin: 20px; font-family: Arial, sans-serif; }
@@ -30,7 +32,8 @@
     </div>
 
     <script>
-        const serverURL = "http://localhost:3000";
+        // Server address comes from config.js - change it there, not here.
+        const serverURL = window.serverURL || "https://kurachi.onrender.com";
 
         // Mock functions for testing
         function getCurrentSelectionInfo() {
