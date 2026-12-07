@@ -12,6 +12,9 @@
      without its 初物 photo gets a pop-up (with a "take it now" button) and is paused through the listener's
      pause-only command  /request?checkPause=1&reason=first_check  (no leader call, no TV alert).
      The pause is released only when that machine's 初物 photo is taken (never by a reload or reset).
+   - A photo that is already taken opens read-only (photo + machine / cycle / time). Retaking it needs the
+     leader QR (window.verifyLeaderUI); the leader is stored on the record as editedBy. This also covers the
+     normal buttons and the 画像 tab's 編集 on every DCP tablet (not only 小瀬 / CNC).
    - Submit: blocked until every running machine (not blocked by its checklist, not stopped as broken down)
      has 初物 and 終物.
      The images sent carry cycleMachine / cycleKind / cycleNo / timeStamp; the server builds
@@ -105,11 +108,12 @@
         var kind = rec && rec.id === KINDS.first.imgId ? 'first' : rec && rec.id === KINDS.last.imgId ? 'last' : '';
         if (kind && rec.blob) {
           var m = pending && pending.kind === kind ? pending.machine : (!GROUPED ? MACHINES[0] : null);
+          var editor = pending && pending.kind === kind ? pending.leader || null : null;
           pending = null;
           if (m) {
             var cyc = runCycles(m);
             p = p.then(function () {
-              return orig({ id: rec.id + '@' + m, blob: rec.blob, timestamp: rec.timestamp || new Date().toISOString(), machine: m, cycleNo: cyc });
+              return orig({ id: rec.id + '@' + m, blob: rec.blob, timestamp: rec.timestamp || new Date().toISOString(), machine: m, cycleNo: cyc, editedBy: editor });
             }).then(function () {
               console.log('[DCP cycle checks]', KINDS[kind].label, m, 'saved (cycle', cyc, ')');
               return refreshHave().then(function () { renderButtons(); tick(); });
@@ -121,11 +125,67 @@
     };
     d.__ccWrapped = true;
   }
-  function capture(kind, m) {
+  function capture(kind, m, leader) {
     var b = $(KINDS[kind].btn);
     if (!b) return;
-    pending = { kind: kind, machine: m };
-    b.click();     // the backend's own photo flow (option modal / camera)
+    pending = { kind: kind, machine: m, leader: leader || null };
+    allowRetake = kind;
+    try { b.click(); } finally { allowRetake = null; }    // the backend's own photo flow (option modal / camera)
+  }
+  // a taken photo: show it; a new one only with the leader QR
+  function tapCheck(kind, m) { if (done(kind, m)) openView(kind, m); else capture(kind, m); }
+
+  /* ---------- read-only view of a taken photo; 編集 needs the leader QR ---------- */
+  var allowRetake = null;      // kind whose button click is a leader-approved (or first) capture
+  function labelTrue(kind) { var el = $(KINDS[kind].btn === 'hatsumonoButton' ? 'hatsumonoLabel' : 'atomonoLabel'); return !!el && String(el.textContent || '').trim().toUpperCase() === 'TRUE'; }
+  function photoUrl(kind, m) {
+    var s = m ? shots[KINDS[kind].imgId + '@' + m] : null;
+    if (s) return s.url;
+    var img = $(KINDS[kind].imgId);
+    return img ? img.getAttribute('src') || '' : '';
+  }
+  function closeView() { var el = $('ccView'); if (el) el.remove(); }
+  function openView(kind, m) {
+    closeView();
+    var info = (m && have[kind][m]) || null, url = photoUrl(kind, m);
+    var meta = [m || '', info && info.cycleNo != null ? tr(info.cycleNo + 'サイクル目', 'cycle ' + info.cycleNo, 'ciclo ' + info.cycleNo) : '', info ? hhmm(info.timeStamp) : ''].filter(Boolean).join(' · ');
+    var el = document.createElement('div'); el.id = 'ccView';
+    el.innerHTML = '<div class="cc-vbox" role="dialog" aria-modal="true">' +
+      '<div class="cc-vhead"><span class="cc-vtag ' + kind + '">' + esc(kind === 'first' ? tr('初物', 'FIRST', 'PRIMEIRO') : tr('終物', 'LAST', 'ÚLTIMO')) + '</span>' +
+      '<div><h3>' + esc(kindTitle(kind)) + '</h3>' + (meta ? '<small>' + esc(meta) + '</small>' : '') + '</div></div>' +
+      '<div class="cc-vimg">' + (url ? '<img src="' + esc(url) + '" alt="">' : '<span>' + esc(tr('画像がありません', 'No image', 'Sem imagem')) + '</span>') + '</div>' +
+      '<p class="cc-vnote">' + esc(tr('閲覧のみ。撮り直すにはリーダーのQRが必要です。', 'View only. Retaking it needs the leader QR.', 'Somente visualização. Para refazer, é preciso o QR do líder.')) + '</p>' +
+      '<div class="cc-vbtns"><button type="button" class="cc-vedit">' + PEN_SVG + ' ' + esc(tr('編集', 'Edit', 'Editar')) + '</button>' +
+      '<button type="button" class="cc-vclose">' + esc(tr('閉じる', 'Close', 'Fechar')) + '</button></div></div>';
+    el.addEventListener('click', function (ev) {
+      if (ev.target === el || ev.target.closest('.cc-vclose')) { closeView(); return; }
+      if (ev.target.closest('.cc-vedit')) {
+        if (typeof window.verifyLeaderUI !== 'function') {
+          if (typeof showAlert === 'function') showAlert(tr('リーダー認証が利用できません', 'Leader verification is not available', 'Verificação do líder indisponível'));
+          return;
+        }
+        closeView();
+        window.verifyLeaderUI(function (ld) {
+          var who = ld ? { username: ld.username || '', name: ld.leaderName || '' } : null;
+          console.log('[DCP cycle checks] retake', KINDS[kind].label, m || '', 'approved by', who && who.name);
+          capture(kind, m || (GROUPED ? null : MACHINES[0]), who);
+        }, tr('リーダー認証', 'Leader verification', 'Verificação do líder'),
+          tr('{0} を撮り直すにはリーダーのQRをスキャン', 'Scan the leader QR to retake {0}', 'Escaneie o QR do líder para refazer {0}').replace('{0}', kindTitle(kind) + (m ? ' ' + m : '')));
+      }
+    });
+    document.body.appendChild(el);
+  }
+  // the normal 初物 / 終物 buttons (also clicked by the 画像 tab's 編集): once taken, view only
+  function guardButtons() {
+    if (window.__ccGuard) return; window.__ccGuard = true;
+    document.addEventListener('click', function (ev) {
+      var t = ev.target && ev.target.closest && ev.target.closest('#hatsumonoButton, #atomonoButton');
+      if (!t) return;
+      var kind = t.id === 'hatsumonoButton' ? 'first' : 'last';
+      if (allowRetake === kind || !labelTrue(kind)) return;
+      ev.stopImmediatePropagation(); ev.preventDefault();
+      openView(kind, GROUPED ? null : (MACHINES[0] || null));
+    }, true);
   }
 
   /* ---------- buttons: one per machine on a grouped tablet ---------- */
@@ -153,7 +213,21 @@
       '#ccPrompt p { margin: 0 0 16px; color: #4B5563; font-weight: 600; line-height: 1.5; }' +
       '#ccPrompt .cc-btns { display: grid; gap: 10px; }' +
       '#ccPrompt button { min-height: 56px; border-radius: 12px; font: inherit; font-size: 1.05rem; font-weight: 800; cursor: pointer; border: 1.5px solid #D0D5DD; background: #fff; color: #344054; }' +
-      '#ccPrompt button.cc-go { background: #E5484D; border-color: #E5484D; color: #fff; }';
+      '#ccPrompt button.cc-go { background: #E5484D; border-color: #E5484D; color: #fff; }' +
+      '#ccView { position: fixed; inset: 0; z-index: 100200; background: rgba(16,24,40,.6); display: flex; align-items: center; justify-content: center; padding: 16px; }' +
+      '#ccView .cc-vbox { background: #fff; border-radius: 18px; width: 100%; max-width: 640px; max-height: 94vh; display: flex; flex-direction: column; padding: 20px; box-shadow: 0 20px 50px rgba(0,0,0,.3); }' +
+      '#ccView .cc-vhead { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }' +
+      '#ccView .cc-vhead h3 { margin: 0; font-size: 1.2rem; font-weight: 800; color: #111827; }' +
+      '#ccView .cc-vhead small { display: block; margin-top: 2px; font-size: .9rem; font-weight: 700; color: #667085; }' +
+      '#ccView .cc-vtag { padding: 4px 12px; border-radius: 999px; font-size: .8rem; font-weight: 800; background: #E0EAFF; color: #2E6FF2; }' +
+      '#ccView .cc-vtag.last { background: #EDE9FE; color: #6D28D9; }' +
+      '#ccView .cc-vimg { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; background: #F2F4F7; border-radius: 12px; overflow: hidden; }' +
+      '#ccView .cc-vimg img { max-width: 100%; max-height: 62vh; object-fit: contain; display: block; }' +
+      '#ccView .cc-vimg span { padding: 40px; color: #98A2B3; font-weight: 700; }' +
+      '#ccView .cc-vnote { margin: 12px 2px 14px; font-size: .88rem; font-weight: 600; color: #667085; }' +
+      '#ccView .cc-vbtns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }' +
+      '#ccView .cc-vbtns button { min-height: 54px; border-radius: 12px; font: inherit; font-size: 1.02rem; font-weight: 800; cursor: pointer; border: 1.5px solid #D0D5DD; background: #fff; color: #344054; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }' +
+      '#ccView .cc-vbtns .cc-vclose { background: #111827; border-color: #111827; color: #fff; }';
     document.head.appendChild(st);
   }
   function ensureGrid() {
@@ -165,7 +239,7 @@
     orig.parentNode.insertBefore(grid, orig.nextSibling);
     grid.addEventListener('click', function (ev) {
       var b = ev.target.closest('[data-cc-kind]'); if (!b) return;
-      capture(b.getAttribute('data-cc-kind'), b.getAttribute('data-cc-m'));
+      tapCheck(b.getAttribute('data-cc-kind'), b.getAttribute('data-cc-m'));
     });
     return grid;
   }
@@ -382,7 +456,8 @@
           imgId: KINDS[kind].imgId, factory: base.factory || body.工場 || FACTORY, machine: base.machine || body.設備 || MACHINE_KEY,
           worker: base.worker || body.Worker_Name || '', date: base.date || body.Date || '', sebanggo: base.sebanggo || body.背番号 || '',
           timestamp: Date.now() + i,
-          cycleMachine: m, cycleKind: kind, cycleNo: r.cycleNo == null ? null : r.cycleNo, timeStamp: r.timestamp || null
+          cycleMachine: m, cycleKind: kind, cycleNo: r.cycleNo == null ? null : r.cycleNo, timeStamp: r.timestamp || null,
+          editedBy: r.editedBy || null
         });
       }
     }
@@ -446,12 +521,12 @@
     });
     g.querySelectorAll('[data-cc-prev]').forEach(function (el) {
       el.onclick = function () {
-        var kv = el.getAttribute('data-cc-prev').split('|'), shot = shots[KINDS[kv[0]].imgId + '@' + kv[1]];
-        if (shot && typeof window.openPreview === 'function') window.openPreview(shot.url, kindTitle(kv[0]) + ' · ' + kv[1]);
+        var kv = el.getAttribute('data-cc-prev').split('|');
+        openView(kv[0], kv[1]);
       };
     });
     g.querySelectorAll('[data-cc-cap]').forEach(function (el) {
-      el.onclick = function (ev) { ev.stopPropagation(); var kv = el.getAttribute('data-cc-cap').split('|'); capture(kv[0], kv[1]); };
+      el.onclick = function (ev) { ev.stopPropagation(); var kv = el.getAttribute('data-cc-cap').split('|'); tapCheck(kv[0], kv[1]); };
     });
   }
   function redrawGallery() {
@@ -480,6 +555,7 @@
 
   /* ---------- start ---------- */
   function start() {
+    injectStyles(); guardButtons();
     if (!enabled()) { setTimeout(start, 3000); return; }   // the setsubiDB machine type may arrive a moment later
     injectStyles(); wrapDbPut(); watchGallery();
     // a capture started from the normal buttons on a single-machine tablet belongs to that machine

@@ -4643,7 +4643,9 @@ app.post('/submitToDCP', async (req, res) => {
                         machine: cycleMachine,
                         image: publicUrl,
                         timeStamp: img.timeStamp || null,
-                        cycleNo: img.cycleNo === null || img.cycleNo === undefined || !Number.isFinite(n) ? null : n
+                        cycleNo: img.cycleNo === null || img.cycleNo === undefined || !Number.isFinite(n) ? null : n,
+                        // retaken after the leader QR (read-only once taken)
+                        ...(img.editedBy && typeof img.editedBy === 'object' ? { editedBy: { username: String(img.editedBy.username || '').slice(0, 60), name: String(img.editedBy.name || '').slice(0, 80) } } : {})
                     });
                     // old reports read one URL: the first machine's photo
                     if (!uploadedImageURLs[legacyField]) uploadedImageURLs[legacyField] = publicUrl;
