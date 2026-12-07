@@ -570,7 +570,7 @@
      (reading now - DCP's reading) x pcPerCycle. Only after a machine has been ahead of DCP's reading for MC_WAIT_MS
      without a new count from DCP (an awake DCP sends within a few seconds). DCP's next count replaces it (same math). */
   var MC_WAIT_MS = 10000, MC_POLL_MS = 3000;
-  var mc = { key: '', extra: 0, aheadSince: 0, busy: false };
+  var mc = { key: '', extra: 0, aheadSince: 0, busy: false, checkedAt: 0 };
   // only while DCP's run is still the live one (after its submit / reset the machines already cut the next product)
   function mcBasis() {
     var L = S.lastLive, V = view.live;
@@ -580,7 +580,7 @@
   // a new count from DCP already holds every cycle up to its readings: start over
   function mcSync() {
     var b = mcBasis(), key = b ? JSON.stringify(b) : '';
-    if (key !== mc.key) { mc.key = key; mc.extra = 0; mc.aheadSince = 0; }
+    if (key !== mc.key) { mc.key = key; mc.extra = 0; mc.aheadSince = 0; mc.checkedAt = 0; }
   }
   async function mcReadTotal(c) {
     try {
@@ -603,6 +603,13 @@
       b.forEach(function (c, i) { var d = totals[i] == null ? 0 : totals[i] - c.total; if (d > 0) extra += d * c.pc; });   // unreachable / went backwards: nothing added
       if (!extra) mc.aheadSince = 0; else if (!mc.aheadSince) mc.aheadSince = Date.now();
       var use = extra && Date.now() - mc.aheadSince >= MC_WAIT_MS ? extra : 0;
+      // the machines may already be cutting DCP's next item (a missed SSE): ask the server before counting on, then every 15 s
+      if (use && Date.now() - mc.checkedAt > 15000) {
+        await poll();
+        mcSync();
+        if (key !== mc.key || !mcBasis()) return;      // DCP sent a new count, or its run is no longer ours
+        mc.checkedAt = Date.now();
+      }
       if (use !== mc.extra) { mc.extra = use; save(); render(); scheduleHeartbeat(); }
     } finally { mc.busy = false; }
   }
@@ -689,7 +696,9 @@
       if (ours) { S.lastLive = L; mcSync(); setProduct(L.背番号, L.品番); }
       save();
     }
-    if (phase === 'main' && !L && S.runId && !S.finalPress && !cutterReset()) fetchFinalPress();   // a reset run has no press record
+    // our run is over (DCP submitted / reset, maybe already on its next item): its submitted press record has the final count.
+    // Until it is found (and after) nothing of DCP's next run is counted here: that run is followed only after this one is submitted.
+    if (phase === 'main' && S.runId && !S.finalPress && !cutterReset() && (!L || (L.runId && L.runId !== S.runId))) fetchFinalPress();   // a reset run has no press record
     render();
   }
   // the cutter ended our run with Reset (no press record), not Submit
@@ -730,8 +739,8 @@
   }
   // the cutter's submitted press record of our run gives the final numbers (needs Run_ID in pressDB, P4)
   var _fpBusy = false, _fpLast = 0;
-  async function fetchFinalPress() {
-    if (_fpBusy || !S.runId || Date.now() - _fpLast < 30000) return; _fpBusy = true; _fpLast = Date.now();
+  async function fetchFinalPress(force) {
+    if (_fpBusy || !S.runId || (!force && Date.now() - _fpLast < 30000)) return; _fpBusy = true; _fpLast = Date.now();
     try {
       var r = await api('POST', '/queries', { dbName: 'submittedDB', collectionName: 'pressDB', query: { Run_ID: S.runId } });
       var doc = Array.isArray(r.body) ? r.body[0] : null;
@@ -2307,7 +2316,7 @@
       var r = await api('POST', '/api/oze-kensa/handover', { by: 'button', factory: FACTORY, machines: UNIT, sessionId: S.sessionId, record: rec }, 60000);
       busy(false);
       if (r.status === 201 || r.status === 200) {
-        if (rc.src === 'live' || rc.src === 'final') addRunOffset(S.runId, rc.qty);
+        if (rc.src !== 'wait') addRunOffset(S.runId, rc.qty);
         clearRun(true); S.sessionId = ''; save();
         showClosed({ status: 'handedOver', handover: r.body.handover });
         return;
@@ -2318,6 +2327,8 @@
   }
   async function submit() {
     if (!S.背番号) return toast(t('noProduct'));
+    var lv = view.live;
+    if (S.runId && !S.finalPress && !cutterReset() && (!lv || (lv.runId && lv.runId !== S.runId))) { busy(true, t('saving')); await fetchFinalPress(true); busy(false); }
     var rc = receivedInfo(), ng = ngTotal();
     if (ng > rc.qty) {
       var go = await modal(t('ngOver'), '', [{ label: t('ok'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
@@ -2359,7 +2370,7 @@
       busy(false);
       if (r.status === 201 || r.status === 200) {
         toast(r.body.Needs_SaiKensa ? t('submittedSai') : t('submitted'), 4500);
-        if (rc.src === 'live' || rc.src === 'final') addRunOffset(S.runId, rc.qty);   // the rest of this run starts after these
+        if (rc.src !== 'wait') addRunOffset(S.runId, rc.qty);   // the rest of this run starts after these
         clearRun(true); S.sessionId = ''; save();
         startSession(false);                 // stay at the machine with the same inspector(s)
         return;
