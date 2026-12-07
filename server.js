@@ -29757,6 +29757,8 @@ function _ozeSanitizeLive(raw) {
       ip: /^[A-Za-z0-9.-]{1,64}$/.test(String((c && c.ip) || "")) ? String(c.ip) : null,
       port: Number.isInteger(Number(c && c.port)) && Number(c.port) > 0 && Number(c.port) < 65536 ? Number(c.port) : null
     })).filter(c => c.machine && c.total != null && c.pc != null && c.ip),
+    // machines without a live count (miniPC broken / off): their pieces come only with the shots typed on DCP
+    manual: (Array.isArray(raw.manual) ? raw.manual : []).slice(0, 4).map(m => _ozeStr(m, 20)).filter(Boolean),
     at: Date.now()
   };
 }

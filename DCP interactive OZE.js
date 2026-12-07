@@ -590,6 +590,33 @@
     if (first && first.start != null && first.start > base) base = first.start;
     return Math.max(0, st.total - base);
   };
+  // no live count from a machine (miniPC broken / off, or the machine offline) for 15 s: manual mode for that machine
+  // (shots typed at each lot change / submit, as before the miniPC existed)
+  var noLiveSince = {};
+  function trackLive(m, st) { if (st && st.auto) delete noLiveSince[m]; else if (!noLiveSince[m]) noLiveSince[m] = Date.now(); }
+  NC.manual = function (m) { var t = noLiveSince[m]; return !!t && Date.now() - t > 15000; };
+  NC.manualMachines = function () { return NC.machines.filter(NC.manual); };
+  function updateManualNote() {
+    var card = $('prodInfoCard');
+    if (!card || !card.parentNode) return;
+    var note = $('ncManualNote');
+    if (!note) {
+      note = document.createElement('div'); note.id = 'ncManualNote';
+      note.style.cssText = 'display:none;align-items:center;gap:10px;margin:10px 0;padding:10px 14px;border-radius:12px;' +
+        'border:1.5px solid #F2CD8B;background:#FBF0DC;color:#8A5A06;font-weight:800;font-size:.9rem;line-height:1.35;';
+      card.parentNode.insertBefore(note, card.nextSibling);
+    }
+    var list = NC.manualMachines(), job = !!scannedProduct() && (typeof window.isScanWorkflowComplete !== 'function' || window.isScanWorkflowComplete());
+    if (!list.length || !job) { note.style.display = 'none'; return; }
+    var txt = list.join(', ') + ': ' + tr('ミニPC未接続 — 自動カウントなし。ロット交換・送信時にショット数を入力してください。',
+      'mini PC not connected — no automatic count. Enter the shot count at each lot change and at submit.');
+    if (note.__txt !== txt) {
+      note.__txt = txt;
+      note.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex:none">' +
+        '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><path d="M4 3l16 16"/></svg><span>' + esc(txt) + '</span>';
+    }
+    note.style.display = 'flex';
+  }
   NC.counting = function () { var f = lsGet(COUNT_FROM_KEY, null); return !!(f && f.product && f.product === scannedProduct()); };
 
   // Compact counts in the production tab's product card (right of 背番号 / 品番), same place and style as DCP SCNA:
@@ -652,12 +679,13 @@
       return fetchListenerState(m).then(function (st) {
         states[m] = st;
         try { noticeCycles(m, st); } catch (e) { }
+        trackLive(m, st);
         NC.cycleStatus[m] = { auto: st.auto, total: st.total, at: Date.now(), reachable: st.reachable,
           ip: st.ip || null, port: st.port || null, checkPause: !!st.checkPause, checkPaused: !!st.checkPaused };
         return healStartReadings(m, st);
       });
     })).then(function () { try { startCountingIfReady(states); fillCountBase(states); } catch (e) { } }).then(updateLiveQty)
-      .then(function () { try { updateCountCell(); } catch (e) { } })
+      .then(function () { try { updateCountCell(); } catch (e) { } try { updateManualNote(); } catch (e) { } })
       .then(function () { try { document.dispatchEvent(new CustomEvent('dcp-nc-poll')); } catch (e) { } }).catch(function () { });
   }
 

@@ -162,6 +162,8 @@
       pieces: pieces, cutterNG: ng, good: good, source: liveSource(pieces), lots: lots() };
     // listener readings behind this count (DCP interactive OZE.js): kensa counts on from them while this tablet sleeps
     var basis = window.DCPNC && window.DCPNC.liveBasis;
+    // machines without a live count (miniPC broken / off): kensa says the count comes with DCP's typed shots
+    try { var man = window.DCPNC && typeof window.DCPNC.manualMachines === 'function' ? window.DCPNC.manualMachines() : []; if (man.length) live.manual = man; } catch (e) { }
     if (live.source === 'listener' && Array.isArray(basis) && basis.length) live.cycles = basis.map(function (b) { return { machine: b.machine, total: b.total, pc: b.pc, ip: b.ip, port: b.port }; });
     return live;
   }

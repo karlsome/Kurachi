@@ -238,6 +238,7 @@
     runEnded: ['切断は提出済みです。検査を終えたら提出してください。', 'The cutter has submitted. Submit when your inspection is done.'],
     runReset: ['切断側でリセットされました（提出なし）。検査した分は提出できます。リセットする場合は、ラベルと数量を確認してください。', 'The cutter was reset without submitting. You can still submit what you inspected; if you reset too, check the labels and quantity first.'],
     noLive: ['DCPタブレットの数を待っています。受入数はDCPから自動で入ります。', 'Waiting for the count from the DCP tablet. Received comes from DCP automatically.'],
+    manualMc: ['{0}: ミニPC未接続のため自動カウントなし。受入数はDCPでショット数が入力されたとき（ロット交換・送信）に増えます。', '{0}: mini PC not connected, no automatic count. Received goes up when DCP enters the shot count (lot change / submit).'],
     lockedTitle: ['切断者に引き継がれました', 'Taken over by the cutter'],
     lockedText: ['{0} にこの検査は切断機のタブレット（検査タブ）に引き継がれました。ここまでの検査は保存済みです。', 'At {0} this inspection was continued on the cutter\'s tablet (Kensa tab). Your work so far is saved.'],
     closedTitle: ['この検査は終了しています', 'This inspection is closed'],
@@ -383,6 +384,7 @@
     runEnded: 'O cortador já enviou. Envie quando terminar sua inspeção.',
     runReset: 'O cortador foi reiniciado sem enviar. Você ainda pode enviar o que inspecionou; se reiniciar também, confira as etiquetas e a quantidade antes.',
     noLive: 'Aguardando a contagem do tablet DCP. O recebido vem do DCP automaticamente.',
+    manualMc: '{0}: mini PC desconectado, sem contagem automática. O recebido aumenta quando o DCP digita as batidas (troca de lote / envio).',
     lockedTitle: 'Assumida pelo cortador',
     lockedText: 'Às {0} esta inspeção continuou no tablet do cortador (aba Inspeção). Seu trabalho até aqui foi salvo.',
     closedTitle: 'Esta inspeção está encerrada', closedText: 'Situação: {0}. Comece de novo.', startNew: 'Começar de novo',
@@ -1548,7 +1550,9 @@
       else if (S.runId && !live && S.lastLive) { msg = t('runEnded'); kind = 'ok'; }
       bn.textContent = msg;
       bn.className = 'banner ' + kind + (msg ? ' show' : '');
-      var bi = $('bnInfo'), info = (S.背番号 && !S.finalPress && (!L || L.source === 'none')) ? t('noLive') : '';
+      // a cutter whose miniPC is broken / off: no live count, received comes with the shots typed on DCP
+      var man = L && Array.isArray(L.manual) && L.manual.length && (!S.runId || L.runId === S.runId) ? L.manual.join(', ') : '';
+      var bi = $('bnInfo'), info = !S.背番号 || S.finalPress ? '' : man ? t('manualMc', man) : (!L || L.source === 'none') ? t('noLive') : '';
       bi.textContent = info; bi.classList.toggle('show', !!info);
     }
     renderWaitCard();

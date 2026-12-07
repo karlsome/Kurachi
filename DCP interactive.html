@@ -6388,15 +6388,15 @@
     <script src="DCP interactive backend.js"></script>
     <script>
         // NC add-on (AOL cutters outside SCNA: JSON send to machine + live cycle count). It stays idle on other machines.
-        if (new URLSearchParams(location.search).get('filter') !== 'SCNA') document.write('<script src="DCP interactive OZE.js?v=oze6"><\/script>');
+        if (new URLSearchParams(location.search).get('filter') !== 'SCNA') document.write('<script src="DCP interactive OZE.js?v=oze7"><\/script>');
         // Dynamic press defect buttons from 不良管理 (non-SCNA only)
         if (new URLSearchParams(location.search).get('filter') !== 'SCNA') document.write('<script src="DCP interactive defects.js?v=df2"><\/script>');
         // Inline kensa link: live count to the kensa tablet, Run_ID in every record, kensa prints while it is in session (non-SCNA only)
-        if (new URLSearchParams(location.search).get('filter') !== 'SCNA') document.write('<script src="DCP interactive OZE kensa.js?v=k4"><\/script>');
+        if (new URLSearchParams(location.search).get('filter') !== 'SCNA') document.write('<script src="DCP interactive OZE kensa.js?v=k5"><\/script>');
     </script>
     <script>
         // 初物 / 終物 per machine + 3-cycle 初物 prompt / pause (OZE 小瀬 or CNC tablets; never SCNA)
-        if (new URLSearchParams(location.search).get('filter') !== 'SCNA') document.write('<script src="DCP interactive machine breakdown.js?v=mb1"><\/script><script src="DCP interactive cycle checks.js?v=cc12"><\/script>');
+        if (new URLSearchParams(location.search).get('filter') !== 'SCNA') document.write('<script src="DCP interactive machine breakdown.js?v=mb1"><\/script><script src="DCP interactive cycle checks.js?v=cc13"><\/script>');
     </script>
     <!-- leftover photos on this tablet (other pages unused 3+ days / this page's job from 3+ days ago): tablet storage cleanup.js -->
     <script>

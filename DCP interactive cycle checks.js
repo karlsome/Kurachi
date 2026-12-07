@@ -367,18 +367,23 @@
   function timerMinutes() { var t = firstTimer(); return t ? Math.floor((Date.now() - t.at) / 60000) : 0; }
 
   var promptShownFor = '', promptClosedAt = 0, promptShownAt = 0;
+  // a CNC machine whose miniPC gives no live count (broken / off): 初物 reminder is time based, like a press
+  function manualM(m) { var nc = NC(); try { return !!(nc && typeof nc.manual === 'function' && nc.manual(m)); } catch (e) { return false; } }
   function due() {
     if (!enabled()) return [];
+    var t = firstTimer(), timeUp = !!t && Date.now() - t.at >= FIRST_AFTER_MS;
     if (pressMode()) {
-      var t = firstTimer();
-      if (!t || Date.now() - t.at < FIRST_AFTER_MS) return [];
+      if (!timeUp) return [];
       return activeMachines().filter(function (m) { return !done('first', m); });
     }
-    if (!counting()) return [];
-    return activeMachines().filter(function (m) { var c = runCycles(m); return c != null && c >= FIRST_AT && !done('first', m); });
+    var out = timeUp ? activeMachines().filter(function (m) { return manualM(m) && !done('first', m); }) : [];
+    if (counting()) out = out.concat(activeMachines().filter(function (m) { var c = runCycles(m); return !manualM(m) && c != null && c >= FIRST_AT && !done('first', m); }));
+    return out;
   }
   /* ---------- a machine cycling with no lot scanned: pop-up + pause-only (reason no_lot) ---------- */
   var lotShownFor = '', lotClosedAt = 0;
+  // 「この機械は使わない」: no more reminders for that machine in this job (it stays paused while it has no lot)
+  var lotUnused = lsGet('ccLotUnused', {});   // machine -> product it was declared unused for
   function lotDue() {
     if (!counting() || pressMode()) return [];
     var b = checklistBlocked().concat(brokenDown());
@@ -397,6 +402,10 @@
       if (lotScanned(m) && jobOpen()) setPause(m, false, 'lot');
       else if (!counting() && Date.now() - LOADED_AT > 15000) setPause(m, false, 'lot');
     });
+    var prod = String((($('sub-dropdown') || {}).value) || '').trim(), changed = false;
+    Object.keys(lotUnused).forEach(function (m) { if ((!prod && Date.now() - LOADED_AT > 15000) || (prod && lotUnused[m] !== prod) || (prod && lotScanned(m))) { delete lotUnused[m]; changed = true; } });
+    if (changed) lsSet('ccLotUnused', lotUnused);
+    list = list.filter(function (m) { return !lotUnused[m]; });
     var key = list.join(',');
     if (!list.length) { closeLotPrompt(); lotShownFor = ''; return; }
     if ($('mbModal') || $('shotLeaderQr') || $('step2Modal') && $('step2Modal').style.display === 'block') { closeLotPrompt(); return; }
@@ -425,8 +434,18 @@
         .split('{0}').join(names).replace('{has}', list.length > 1 ? 'have' : 'has').replace('{foi}', list.length > 1 ? 'foram paradas' : 'foi parada')) + '</p>' +
       '<div class="cc-btns">' +
       (typeof window.triggerMaterialScan === 'function' ? '<button type="button" class="cc-go" data-cc-scan="1">' + esc(tr('今すぐロットをスキャン', 'Scan the lot now', 'Escanear o lote agora')) + '</button>' : '') +
+      list.map(function (m) {
+        return '<button type="button" data-cc-unused="' + esc(m) + '">' + esc(tr('この機械は使わない', 'Machine not used', 'Máquina não usada')) + (list.length > 1 ? ' ' + esc(m) : '') + '</button>';
+      }).join('') +
       '<button type="button" data-cc-close="1">' + esc(tr('閉じる', 'Close', 'Fechar')) + '</button></div></div>';
     el.addEventListener('click', function (ev) {
+      var un = ev.target.closest('[data-cc-unused]');
+      if (un) {
+        var m = un.getAttribute('data-cc-unused');
+        lotUnused[m] = String((($('sub-dropdown') || {}).value) || '').trim(); lsSet('ccLotUnused', lotUnused);
+        console.log('[DCP cycle checks]', m, 'declared not used: no lot reminders for this job');
+        closeLotPrompt(); lotClosedAt = Date.now(); lotTick(); return;
+      }
       if (ev.target.closest('[data-cc-scan]')) { closeLotPrompt(); lotClosedAt = Date.now(); try { window.triggerMaterialScan(); } catch (e) { } return; }
       if (ev.target.closest('[data-cc-close]')) { closeLotPrompt(); lotClosedAt = Date.now(); }
     });
@@ -455,7 +474,7 @@
     if (!list.length) { closePrompt(); promptShownFor = ''; return; }
     // the leader is stopping a broken machine (QR scanner / stop dialog open): wait, don't cover it
     if ($('mbModal') || $('shotLeaderQr')) { closePrompt(); return; }
-    if (pressMode()) {
+    if (pressMode() || list.some(manualM)) {
       // time based: every minute until done (closing it only hides it until the next minute)
       if ($('ccPrompt') && key === promptShownFor) return;
       if (!$('ccPrompt') && key === promptShownFor && Date.now() - Math.max(promptShownAt, promptClosedAt) < REMIND_EVERY_MS) return;
@@ -471,7 +490,7 @@
     var cyc = $('dcpNcCycleDone'); if (cyc) cyc.remove();
     promptShownFor = list.join(',');
     promptShownAt = Date.now();
-    var anyPaused = list.some(canPause), timed = pressMode();
+    var anyPaused = list.some(canPause), timed = pressMode() || list.every(manualM);
     var names = list.length > 1 ? list.slice(0, -1).join(', ') + tr(' と ', ' and ', ' e ') + list[list.length - 1] : list[0];
     var el = document.createElement('div'); el.id = 'ccPrompt';
     el.innerHTML = '<div class="cc-box">' +
