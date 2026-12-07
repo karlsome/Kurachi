@@ -19418,7 +19418,7 @@ if (manualSendModal) {
     const targetLang = lang || localStorage.getItem('appLanguage') || 'ja';
     const machineNameForSSE = typeof getMachineName === 'function' ? getMachineName() : '';
     if (machineNameForSSE && machineNameForSSE !== 'MACHINE') {
-      const sUrl = typeof serverURL !== 'undefined' ? serverURL : 'http://localhost:3000';
+      const sUrl = typeof serverURL !== 'undefined' ? serverURL : 'https://kurachi.onrender.com';   // was localhost:3000
       fetch(`${sUrl}/api/broadcast-scan`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
