@@ -285,7 +285,7 @@
   }
 
   // ── DOM ──────────────────────────────────────────────────────────────────
-  var grid, totalEl, modal;
+  var grid, totalEl, modal, sumModal;
 
   function tileHtml(item) {
     var count = parseInt(state.counts[item.id], 10) || 0;
@@ -321,6 +321,7 @@
       totalEl.classList.toggle('has-count', total() > 0);
     }
     if (modal && modal.classList.contains('open')) renderModal();
+    if (sumModal && sumModal.classList.contains('open')) renderSummary();
   }
 
   // Grouped tablet: one header + tile grid per machine; the overflow tile opens the modal for that machine
@@ -364,6 +365,7 @@
       totalEl.classList.toggle('has-count', total() > 0);
     }
     if (modal && modal.classList.contains('open')) renderModal();
+    if (sumModal && sumModal.classList.contains('open')) renderSummary();
   }
 
   function modalCount(id) {
@@ -402,6 +404,54 @@
   function closeModal() {
     modal.classList.remove('open');
   }
+
+  // ── Running total pop-up (tap the "Total NG" pill) ───────────────────────
+  // Read-only. On a grouped tablet the machine buttons only show the current lot, so after a new lot the
+  // production tab looks like zero; this shows everything counted in the run, per defect and per machine / lot.
+  function tr3(ja, en, pt) { var l = appLang(); return l === 'pt' ? pt : l === 'en' ? en : ja; }
+  function countedRows(counts) {
+    var rows = [], seen = {};
+    state.items.forEach(function (it) { seen[it.id] = 1; var c = parseInt(counts[it.id], 10) || 0; if (c > 0) rows.push({ item: it, count: c }); });
+    Object.keys(counts || {}).forEach(function (id) { var c = parseInt(counts[id], 10) || 0; if (!seen[id] && c > 0) rows.push({ item: { id: id, jp: id }, count: c }); });
+    return rows;
+  }
+  function renderSummary() {
+    var body = sumModal.querySelector('.dyn-sum-body');
+    var rows = countedRows(state.counts);
+    var html = '';
+    if (!rows.length) {
+      html = '<div class="dyn-sum-empty">' + esc(tr3('この稼働ではまだ不良はありません', 'No defects counted in this run yet', 'Nenhum defeito contado nesta produção ainda')) + '</div>';
+    } else {
+      html += '<div class="dyn-sum-sec">' + esc(tr3('不良別の合計', 'Total by defect', 'Total por defeito')) + '</div>';
+      html += rows.map(function (r) {
+        return '<div class="dyn-sum-row"><span>' + esc(label(r.item)) + '</span><b>' + r.count + '</b></div>';
+      }).join('');
+      if (isGrouped()) {
+        html += '<div class="dyn-sum-sec">' + esc(tr3('機械・ロット別', 'By machine and lot', 'Por máquina e lote')) + '</div>';
+        machines().forEach(function (m) {
+          var mt = machineTotal(m), cur = currentLotOf(m);
+          html += '<div class="dyn-sum-mach"><div class="dyn-sum-mhead"><span>' + esc(m) + '</span><b>' + mt + '</b></div>';
+          var lots = Object.keys(state.byMachine[m] || {}).filter(function (lot) {
+            return countedRows(state.byMachine[m][lot]).length > 0;
+          });
+          if (!lots.length) html += '<div class="dyn-sum-lot dyn-sum-none">' + esc(tr3('不良なし', 'No defects', 'Sem defeitos')) + '</div>';
+          lots.forEach(function (lot) {
+            var lr = countedRows(state.byMachine[m][lot]);
+            var lt = lr.reduce(function (a, r) { return a + r.count; }, 0);
+            html += '<div class="dyn-sum-lot"><div class="dyn-sum-lhead"><span>' + esc(lot) +
+              (lot === cur ? ' <em>' + esc(tr3('現在', 'current', 'atual')) + '</em>' : '') + '</span><b>' + lt + '</b></div>' +
+              '<div class="dyn-sum-chips">' + lr.map(function (r) { return '<span>' + esc(label(r.item)) + ' <b>' + r.count + '</b></span>'; }).join('') + '</div></div>';
+          });
+          html += '</div>';
+        });
+      }
+    }
+    body.innerHTML = html;
+    sumModal.querySelector('.dyn-sum-title').textContent = tr3('不良の累計', 'Defects so far', 'Defeitos até agora');
+    sumModal.querySelector('.dyn-sum-total').textContent = tr('defect_total', '不良合計', 'Total NG') + ' ' + total();
+    sumModal.querySelector('.dyn-defect-modal-close').textContent = tr('close', '閉じる', 'Close');
+  }
+  function openSummary() { renderSummary(); sumModal.classList.add('open'); }
 
   function injectStyles() {
     var css = '' +
@@ -448,6 +498,20 @@
       '.dyn-step:active{transform:scale(.94)}' +
       '.dyn-step-plus{background:var(--brand);border-color:var(--brand);color:#fff}' +
       '.dyn-defect-modal-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 18px;border-top:1px solid var(--border-strong)}' +
+      '.dyn-defect-total{cursor:pointer;user-select:none}.dyn-defect-total:active{transform:scale(.96)}' +
+      '.dyn-defect-total::after{content:"";display:inline-block;width:6px;height:6px;margin-left:8px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:translateY(-2px) rotate(-45deg);opacity:.7}' +
+      '.dyn-defect-modal-foot .dyn-defect-total{cursor:default}.dyn-defect-modal-foot .dyn-defect-total::after{display:none}' +
+      '.dyn-sum-body{overflow-y:auto;padding:6px 18px 14px}' +
+      '.dyn-sum-sec{margin:14px 0 6px;font-size:.78rem;font-weight:800;letter-spacing:.04em;color:var(--text-muted);text-transform:uppercase}' +
+      '.dyn-sum-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 4px;border-bottom:1px solid var(--border-strong);font-size:1.05rem;font-weight:700}' +
+      '.dyn-sum-row b{color:var(--red);font-size:1.3rem;min-width:2.5em;text-align:right}' +
+      '.dyn-sum-mach{border:1px solid var(--border-strong);border-radius:12px;margin-bottom:10px;overflow:hidden}' +
+      '.dyn-sum-mhead{display:flex;justify-content:space-between;padding:10px 12px;background:var(--red-soft);color:var(--red);font-weight:800;font-size:1rem}' +
+      '.dyn-sum-lot{padding:8px 12px;border-top:1px solid var(--border-strong)}.dyn-sum-mhead + .dyn-sum-lot{border-top:none}' +
+      '.dyn-sum-lhead{display:flex;justify-content:space-between;font-weight:800;font-size:.92rem}.dyn-sum-lhead em{font-style:normal;font-size:.7rem;font-weight:800;padding:2px 7px;border-radius:999px;background:var(--brand);color:#fff;margin-left:6px;vertical-align:1px}' +
+      '.dyn-sum-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.dyn-sum-chips span{padding:4px 10px;border-radius:999px;background:var(--bg-subtle,#F2F4F7);font-size:.85rem;font-weight:600}.dyn-sum-chips b{color:var(--red)}' +
+      '.dyn-sum-none{color:var(--text-muted);font-weight:600;font-size:.88rem}' +
+      '.dyn-sum-empty{padding:28px 8px;text-align:center;color:var(--text-muted);font-weight:700}' +
       '.dyn-defect-modal-close{padding:12px 28px;border-radius:12px;border:none;background:var(--brand);color:#fff;font-weight:800;font-size:1rem;cursor:pointer}';
     var style = document.createElement('style');
     style.id = 'dynDefectStyles';
@@ -474,6 +538,8 @@
     if (photo) actions.appendChild(photo);
     totalEl = document.createElement('span');
     totalEl.className = 'dyn-defect-total';
+    totalEl.setAttribute('role', 'button');
+    totalEl.addEventListener('click', openSummary);
     actions.appendChild(totalEl);
     head.appendChild(actions);
 
@@ -516,6 +582,20 @@
         '<button type="button" class="dyn-defect-modal-close">' + esc(tr('close', '閉じる', 'Close')) + '</button></div>' +
       '</div>';
     document.body.appendChild(modal);
+
+    sumModal = document.createElement('div');
+    sumModal.className = 'dyn-defect-modal dyn-sum-modal';
+    sumModal.innerHTML =
+      '<div class="dyn-defect-modal-card" role="dialog" aria-modal="true">' +
+        '<div class="dyn-defect-modal-head"><h3 class="dyn-sum-title"></h3></div>' +
+        '<div class="dyn-sum-body"></div>' +
+        '<div class="dyn-defect-modal-foot"><span class="dyn-defect-total has-count dyn-sum-total"></span>' +
+        '<button type="button" class="dyn-defect-modal-close"></button></div>' +
+      '</div>';
+    document.body.appendChild(sumModal);
+    sumModal.addEventListener('click', function (e) {
+      if (e.target === sumModal || e.target.closest('.dyn-defect-modal-close')) sumModal.classList.remove('open');
+    });
     modal.addEventListener('click', function (e) {
       if (e.target === modal || e.target.closest('.dyn-defect-modal-close')) { closeModal(); return; }
       var plus = e.target.closest('[data-plus]');
