@@ -323,6 +323,30 @@
         .img-preview-modal .img-preview-close { position: absolute; top: 18px; right: 20px; width: 44px; height: 44px; border-radius: 50%; border: none; background: rgba(255, 255, 255, 0.2); color: #fff; font-size: 1.6rem; cursor: pointer; line-height: 1; z-index: 2; }
         #imgPreviewTitle { position: absolute; top: 20px; left: 50%; transform: translateX(-50%); color: #fff; font-size: 1.1rem; font-weight: 800; text-align: center; max-width: 70vw; word-break: break-word; line-height: 1.35; background: rgba(0,0,0,0.72); padding: 8px 20px; border-radius: 12px; pointer-events: none; border: 1px solid rgba(255,255,255,0.2); }
         #sbImage, #photoImg, img.prod-info-thumb { cursor: zoom-in; }
+        /* inline, before the cutter starts */
+        #waitCard { display: none; }
+        body.wait-cutter #waitCard { display: block; }
+        body.wait-cutter #panel-kensa .wrap > *:not(#waitCard) { display: none !important; }
+        #panel-kensa .card.wait-card { background: var(--bg-surface); border-color: var(--border); box-shadow: var(--shadow-sm, 0 1px 3px rgba(16,24,40,.06)); padding: 24px; }
+        .wc-head { display: flex; align-items: center; gap: 16px; }
+        .wc-head h3 { margin: 0; font-size: 1.15rem; font-weight: 900; color: var(--text-main); }
+        .wc-head p { margin: 4px 0 0; font-weight: 700; color: var(--text-muted); font-size: 0.92rem; }
+        .wc-pulse { position: relative; flex: 0 0 44px; width: 44px; height: 44px; border-radius: 50%; background: var(--kensa-soft); }
+        .wc-pulse::before, .wc-pulse::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--kensa); animation: wcPulse 1.8s ease-out infinite; }
+        .wc-pulse::after { animation-delay: .9s; }
+        .wc-pulse { box-shadow: inset 0 0 0 13px var(--kensa-soft), inset 0 0 0 22px var(--kensa); }
+        @keyframes wcPulse { 0% { transform: scale(.6); opacity: .9; } 100% { transform: scale(1.35); opacity: 0; } }
+        .wc-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 20px; }
+        @media (max-width: 640px) { .wc-choices { grid-template-columns: 1fr; } }
+        .wc-opt { display: flex; align-items: center; gap: 14px; text-align: left; min-height: 96px; padding: 18px; border-radius: 14px; border: 1.5px solid var(--border-strong); background: var(--bg-surface); font: inherit; color: var(--text-main); cursor: pointer; transition: transform .08s ease, border-color .15s ease, background .15s ease; }
+        .wc-opt:active { transform: scale(0.98); }
+        .wc-opt:hover { border-color: var(--kensa-border); background: #FFFBF3; }
+        .wc-ico { flex: 0 0 48px; width: 48px; height: 48px; border-radius: 12px; background: var(--kensa-soft); display: flex; align-items: center; justify-content: center; }
+        .wc-ico svg { width: 26px; height: 26px; stroke: var(--kensa-text); stroke-width: 1.9; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+        .wc-txt b { display: block; font-size: 1.05rem; font-weight: 900; }
+        .wc-txt small { display: block; margin-top: 3px; font-size: 0.82rem; font-weight: 700; color: var(--text-muted); line-height: 1.35; }
+        .wc-waiting { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); font-weight: 700; color: var(--text-muted); }
+        .back-inline { margin-bottom: 12px; }
         .muted-note { color: var(--text-soft); font-weight: 700; font-size: 0.85rem; }
 
         .field { margin-bottom: 12px; }
@@ -489,6 +513,7 @@
 
             <!-- 2. box (solo / sai only) -->
             <section class="tab-panel" id="panel-box" data-tab="box" data-modes="box"><div class="wrap">
+                <button type="button" class="btn ghost block back-inline" id="btnBackInline" style="display:none"><svg class="bi" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg> <span id="btnBackInlineText"></span></button>
                 <div class="card" id="boxCard">
                     <h3><span id="xTitle">箱</span><span class="sub" id="xSub"></span></h3>
                     <div class="scanrow">
@@ -509,6 +534,27 @@
 
             <!-- 3. inspect: product, numbers, defects (sai: spare refill) -->
             <section class="tab-panel" id="panel-kensa" data-tab="kensa"><div class="wrap">
+                <!-- inline, before the cutter starts: kensa only (solo) or keep waiting -->
+                <div class="card wait-card" id="waitCard">
+                    <div class="wc-head">
+                        <span class="wc-pulse" aria-hidden="true"></span>
+                        <div><h3 id="wcTitle">切断機の作業開始を待っています…</h3><p id="wcSub"></p></div>
+                    </div>
+                    <div class="wc-choices" id="wcChoices">
+                        <button type="button" class="wc-opt" id="wcSolo">
+                            <span class="wc-ico"><svg viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></svg></span>
+                            <span class="wc-txt"><b id="wcSoloT">検査のみで使う</b><small id="wcSoloS"></small></span>
+                        </button>
+                        <button type="button" class="wc-opt" id="wcWait">
+                            <span class="wc-ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+                            <span class="wc-txt"><b id="wcWaitT">CNCを待ち続ける</b><small id="wcWaitS"></small></span>
+                        </button>
+                    </div>
+                    <div class="wc-waiting" id="wcWaiting" style="display:none">
+                        <span id="wcWaitingT"></span>
+                        <button type="button" class="btn ghost" id="wcSwitch"></button>
+                    </div>
+                </div>
                 <div class="card prod-info-card">
                     <div class="product" id="pBox"><span class="empty" id="pEmpty"></span></div>
                 </div>

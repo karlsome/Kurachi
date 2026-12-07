@@ -42,6 +42,7 @@
   var MODE = MODE_PARAM === 'sai' ? 'sai' : MODE_PARAM === 'solo' ? 'solo' : MODE_PARAM === 'inline' ? 'inline'
     : (/検査/.test(MACHINE_PARAM) ? 'solo' : 'inline');
   var BOXMODE = MODE !== 'inline';
+  var FROM_INLINE = qs.get('from') === 'inline';   // solo opened with 検査のみで使う on the inline page
   var LS_KEY = (BOXMODE ? (MODE === 'sai' ? 'ozeKensaSai:' : 'ozeKensaSolo:') : 'ozeKensaInline:') + FACTORY + ':' + UNIT;
   var RECENT_KEY = 'ozeKensaRecentWorkers:' + FACTORY;
   var HEARTBEAT_MS = 20000, POLL_MS = 15000, MAX_WORKERS = 2;
@@ -213,6 +214,17 @@
     changeWorker: ['検査者を変更', 'Change inspector'],
     reset: ['リセット', 'Reset'],
     waitingProduct: ['切断機の作業開始を待っています…', 'Waiting for the cutter to start…'],
+    wcSub: ['{0} からの信号がまだ届いていません', 'No signal from {0} yet'],
+    wcSolo: ['検査のみで使う', 'Use kensa only'],
+    wcSoloSub: ['切断機とつながずに、箱ラベルをスキャンして検査します', 'Inspect boxes by scanning their label, without the cutter'],
+    wcWait: ['CNCを待ち続ける', 'Keep waiting for the CNC'],
+    wcWaitSub: ['切断機が始まると、自動でここに表示されます', 'This page continues by itself when the cutter starts'],
+    wcWaiting: ['待機中です。切断機が始まると自動で続きます。', 'Waiting. The page continues by itself when the cutter starts.'],
+    wcSwitch: ['検査のみに切り替える', 'Switch to kensa only'],
+    wcSoloConfirm: ['検査のみ（ソロ検査）に切り替えますか？', 'Switch to kensa only (solo)?'],
+    wcSoloConfirmText: ['このタブレットは切断機とのリンクを外し、箱ラベルをスキャンして検査します。切断機側はラベル印刷が使えるようになります。', 'This tablet leaves the cutter link and inspects boxes by scanning their label. The cutter tablet gets its own label printing back.'],
+    backInline: ['インライン検査に戻る（切断機を待つ）', 'Back to inline kensa (wait for the cutter)'],
+    backInlineBusy: ['先にこの箱を終えるか提出してください', 'Finish or submit the boxes here first'],
     model: ['モデル {0}', 'Model {0}'],
     capacity: ['収容数 {0}', 'Box qty {0}'],
     linkOk: ['接続中', 'Online'],
@@ -353,7 +365,11 @@
     defectsFail: 'Não foi possível carregar a lista de defeitos (tentando de novo)',
     info: 'Inspeção', startTime: 'Hora de início', date: 'Data', photo: 'Foto da primeira peça', optional: 'opcional',
     take: 'Tirar foto', retake: 'Tirar de novo', comment: 'Comentário', submit: 'Enviar', changeWorker: 'Trocar inspetor', reset: 'Reiniciar',
-    waitingProduct: 'Aguardando o cortador começar…', model: 'Modelo {0}', capacity: 'Qtd da caixa {0}', linkOk: 'Online', linkBad: 'Offline',
+    waitingProduct: 'Aguardando o cortador começar…', wcSub: 'Nenhum sinal de {0} ainda', wcSolo: 'Usar só inspeção',
+    wcSoloSub: 'Inspecionar caixas lendo a etiqueta, sem o cortador', wcWait: 'Continuar aguardando o CNC', wcWaitSub: 'A página continua sozinha quando o cortador começar',
+    wcWaiting: 'Aguardando. A página continua sozinha quando o cortador começar.', wcSwitch: 'Mudar para só inspeção',
+    wcSoloConfirm: 'Mudar para só inspeção (solo)?', wcSoloConfirmText: 'Este tablet sai da ligação com o cortador e inspeciona caixas lendo a etiqueta. O tablet do cortador volta a imprimir etiquetas.',
+    backInline: 'Voltar à inspeção em linha (aguardar o cortador)', backInlineBusy: 'Termine ou envie as caixas primeiro', model: 'Modelo {0}', capacity: 'Qtd da caixa {0}', linkOk: 'Online', linkBad: 'Offline',
     runChanged: 'O cortador começou o próximo produto ({0}). Envie esta inspeção primeiro.',
     runEnded: 'O cortador já enviou. Envie quando terminar sua inspeção.',
     runReset: 'O cortador foi reiniciado sem enviar. Você ainda pode enviar o que inspecionou; se reiniciar também, confira as etiquetas e a quantidade antes.',
@@ -1495,6 +1511,7 @@
       var bi = $('bnInfo'), info = (S.背番号 && !S.finalPress && (!L || L.source === 'none')) ? t('noLive') : '';
       bi.textContent = info; bi.classList.toggle('show', !!info);
     }
+    renderWaitCard();
     // defects
     var grid = $('dGrid');
     if (BOXMODE && !S.box) grid.innerHTML = '<div class="muted-note">' + esc(t('noBox')) + '</div>';
@@ -2115,7 +2132,41 @@
       if (r.ok && Array.isArray(r.body)) { pend = r.body; pendLoaded = true; render(); }
     } catch (e) { }
   }
+  /* ---------------- inline: waiting for the cutter -> kensa only (solo) or keep waiting ---------------- */
+  // shown on the 検査 tab instead of the empty numbers while the cutter has not started (no product from it yet)
+  function waitingForCutter() { return !BOXMODE && phase === 'main' && !S.背番号 && !(S.boxes || []).length; }
+  function renderWaitCard() {
+    var on = waitingForCutter();
+    document.body.classList.toggle('wait-cutter', on);
+    if (!on) { if (S.waitKeep) { S.waitKeep = false; save(); } return; }
+    $('wcTitle').textContent = t('waitingProduct'); $('wcSub').textContent = t('wcSub', UNIT_MACHINES.join(', '));
+    $('wcSoloT').textContent = t('wcSolo'); $('wcSoloS').textContent = t('wcSoloSub');
+    $('wcWaitT').textContent = t('wcWait'); $('wcWaitS').textContent = t('wcWaitSub');
+    $('wcWaitingT').textContent = t('wcWaiting'); $('wcSwitch').textContent = t('wcSwitch');
+    $('wcChoices').style.display = S.waitKeep ? 'none' : '';
+    $('wcWaiting').style.display = S.waitKeep ? '' : 'none';
+  }
+  // leave the cutter link (DCP gets its print back) and open solo mode for this machine with the same inspectors
+  async function switchToSolo() {
+    var ok = await modal(t('wcSoloConfirm'), esc(t('wcSoloConfirmText')), [{ label: t('wcSolo'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
+    if (!ok || !waitingForCutter()) return;
+    busy(true);
+    try { if (S.sessionId) await api('POST', '/api/oze-kensa/session', { action: 'end', factory: FACTORY, machines: UNIT, sessionId: S.sessionId, reason: 'kensa only' }); } catch (e) { }
+    S.sessionId = ''; S.waitKeep = false; save();
+    try { sessionStorage.setItem('ozeKensaHandoffWorkers', JSON.stringify(S.workers || [])); } catch (e) { }
+    var u = new URL(location.href); u.searchParams.set('mode', 'solo'); u.searchParams.set('from', 'inline');
+    location.href = u.toString();
+  }
+  // solo opened from the inline page: back to waiting for the cutter (only with nothing open here)
+  function backToInline() {
+    if (S.box || (S.boxes || []).length) return toast(t('backInlineBusy'), 4000);
+    try { sessionStorage.setItem('ozeKensaHandoffWorkers', JSON.stringify(S.workers || [])); } catch (e) { }
+    var u = new URL(location.href); u.searchParams.delete('mode'); u.searchParams.delete('from');
+    location.href = u.toString();
+  }
   function renderBoxPart() {
+    var bi = $('btnBackInline');
+    if (bi) { bi.style.display = MODE === 'solo' && FROM_INLINE ? '' : 'none'; $('btnBackInlineText').textContent = t('backInline'); }
     $('xTitle').textContent = t('boxCardTitle');
     $('xSub').textContent = t(MODE === 'sai' ? 'titleSai' : 'titleSolo');
     $('btnScanText').textContent = t('scanBox');
@@ -2354,6 +2405,9 @@
     $('btnPrint').onclick = function () { if (BOXMODE) finishBox(); else printBox(); };
     $('btnPrintQuick').onclick = function () { $('btnPrint').click(); };
     if ($('btnToKensa')) $('btnToKensa').onclick = function () { goTab('kensa', true); };
+    $('wcSolo').onclick = switchToSolo; $('wcSwitch').onclick = switchToSolo;
+    $('wcWait').onclick = function () { S.waitKeep = true; save(); render(); };
+    $('btnBackInline').onclick = backToInline;
     $('btnScan').onclick = async function () { var v = await scanDialog(t('scanTitle')); if (v) scanBox(v); };
     $('scanInput').onkeydown = function (e) { if (e.key === 'Enter') { var v = this.value.trim(); this.value = ''; if (v) scanBox(v); } };
     $('btnDropBox').onclick = dropBox;
@@ -2397,6 +2451,10 @@
     document.body.classList.toggle('mode-sai', MODE === 'sai');
     load();
     if (!Array.isArray(S.boxes)) S.boxes = [];
+    try {
+      var hw = JSON.parse(sessionStorage.getItem('ozeKensaHandoffWorkers') || 'null'); sessionStorage.removeItem('ozeKensaHandoffWorkers');
+      if (Array.isArray(hw) && hw.length && !S.sessionId && !S.box && !(S.boxes || []).length) { S.workers = hw.slice(0, MAX_WORKERS); save(); }
+    } catch (e) { }
     if (MODE === 'sai') { loadPending(); setInterval(loadPending, 30000); }
     loadPrinters();
     startSse();
