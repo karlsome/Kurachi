@@ -280,10 +280,12 @@
         // Machines that physically share one mold/job and should collapse into a single
         // row when they're currently running the same 品番.
         const PAIR_GROUPS = [
-            ['OZNC04', 'OZNC06'],
-            ['OZNC08', 'OZNC10'],
-            ['OZNC03', 'OZNC05'],
-            ['OZNC07', 'OZNC09']
+            ['OZNC01', 'OZNC18'],
+            ['OZNC05', 'OZNC07'],
+            ['OZNC09', 'OZNC03'],
+            ['OZNC02', 'OZNC17'],
+            ['OZNC06', 'OZNC08'],
+            ['OZNC10', 'OZNC04']
         ];
 
         // Handled differently on the factory floor — progress toward a task isn't
@@ -389,7 +391,7 @@
                 });
             }
 
-            // Collapse paired machines (e.g. 04/06) into one row when both are
+            // Collapse paired machines (e.g. 10/04) into one row when both are
             // currently running the same 品番 — they're cutting the same job.
             for (const [idA, idB] of PAIR_GROUPS) {
                 const a = entries.get(idA);
