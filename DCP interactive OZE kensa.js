@@ -11,6 +11,10 @@
    2. Live count -> POST /api/oze-kensa/live on every change (checked every 2 s) and every 30 s:
       (+ cycles: the listener readings the count was made from, so kensa can count on while this tablet sleeps)
       pieces = Process Quantity, cutterNG = Total_NG, good = Final Quantity, lots, worker; null at submit / reset.
+      Sent only once DCP's scan workflow is complete (Step 3: sent to the machine / トムソンボード), the same point
+      where a DCP reload keeps the job. Before that (scanning, or a reload that restarts at Step 1 with the 背番号
+      still in the dropdown) kensa is told "nothing running" (+ ended:reset for a run left behind), once, after the
+      page has restored its state.
    3. Inline kensa in session for this machine (SSE 'oze_inline' on /sse/factory/<factory>, + the live reply, + a 30 s poll):
       the 検査 checkbox card and the print buttons are hidden, a note 「ラベルは検査が印刷します」 takes the print
       button's place, and printLabel() refuses (the kensa tablet prints, P5). Back to normal when no kensa session
@@ -147,7 +151,10 @@
         .map(function (r) { return { machine: r.machine || '', lotNumber: r.lotNumber, pieces: int(r.pieces) }; });
     } catch (e) { return []; }
   }
+  // scan finished (Step 3 done): only then does the product count as running for kensa
+  function scanDone() { try { return typeof window.isScanWorkflowComplete !== 'function' || window.isScanWorkflowComplete(); } catch (e) { return true; } }
   function buildLive() {
+    if (!scanDone()) return null;
     var run = ensureRun();
     if (!run) return null;
     var pieces = int(($('ProcessQuantity') || {}).value), ng = int(($('Total_NG') || {}).value), good = int(($('total') || {}).value);
@@ -171,10 +178,18 @@
       .catch(function () { lastSent = ''; })               // retry on the next tick
       .then(function () { sending = false; });
   }
+  var readyAt = 0;      // the backend restores the dropdown / step ~2 s after load: decide nothing before that
   function tick() {
-    if (sending) return;
+    if (sending || !readyAt || Date.now() < readyAt) return;
     var live = buildLive();
-    if (!live) { if (lastSent && lastSent !== 'null') sendLive(null); return; }
+    if (!live) {
+      // also right after a load (lastSent ''): the server may still hold a run this page no longer has
+      if (lastSent !== 'null') {
+        var run = readRun();
+        sendLive(null, run && run.runId && !scanDone() ? { reason: 'reset', runId: run.runId } : null);
+      }
+      return;
+    }
     var key = JSON.stringify(live);
     if (key !== lastSent || Date.now() - lastSentAt > 30000) sendLive(live);
   }
@@ -528,7 +543,8 @@
     if (cb) cb.addEventListener('change', function () { setTimeout(function () { fixPair(); renderDefects(); }, 0); });
     setTimeout(function () { fixPair(); loadDefects(); }, 800);
     setInterval(poll, 30000);
-    setTimeout(tick, 1500);
+    readyAt = Date.now() + 3000;
+    setTimeout(tick, 3100);
   }
   K.tick = tick; K.applyView = applyView; K.ensureRun = ensureRun; K.dkState = dkState; K.renderDefects = renderDefects; K.fixPair = fixPair;
   if (document.readyState === 'complete') init(); else window.addEventListener('load', init);

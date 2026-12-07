@@ -711,6 +711,14 @@
       if (ours) { S.lastLive = L; mcSync(); setProduct(L.背番号, L.品番); }
       save();
     }
+    // the cutter's run was reset before anything happened here (e.g. DCP reloaded mid-scan and starts again at Step 1):
+    // release the product and wait for the cutter again. With work done here it stays (banner: the cutter reset).
+    if (phase === 'main' && !L && cutterReset() && ngTotal() === 0 && !(S.boxes || []).length && !(S.photos || []).length &&
+        !(S.spare || []).length && receivedInfo().qty === 0) {
+      S.runId = ''; S.lastLive = null; S.finalPress = null; mcSync();
+      S.背番号 = ''; S.品番 = ''; S.モデル = ''; S.label = null; defectList = []; defectListFor = '';
+      save(); scheduleHeartbeat();
+    }
     // our run is over (DCP submitted / reset, maybe already on its next item): its submitted press record has the final count.
     // Until it is found (and after) nothing of DCP's next run is counted here: that run is followed only after this one is submitted.
     if (phase === 'main' && S.runId && !S.finalPress && !cutterReset() && (!L || (L.runId && L.runId !== S.runId))) fetchFinalPress();   // a reset run has no press record
@@ -724,8 +732,8 @@
       var id = String(m.equipment || '').toUpperCase();
       if (UNIT_MACHINES.indexOf(id) >= 0) view.machineSeb[id] = { seb: m.sebanggo || '', hinban: m.hinban || '', mode: m.mode || '' };
     });
-    // fallback product while the cutter sends no live count (before P4 / OZMANAS)
-    if (phase === 'main' && !view.live && !S.背番号) {
+    // (no product from the machine state any more: the cutter's scan may not be finished; kensa follows DCP's live run only)
+    if (false && phase === 'main' && !view.live && !S.背番号) {
       for (var i = 0; i < UNIT_MACHINES.length; i++) {
         var ms = view.machineSeb[UNIT_MACHINES[i]];
         if (ms && ms.seb) { setProduct(ms.seb, ms.hinban); break; }
