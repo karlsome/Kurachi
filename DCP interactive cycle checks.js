@@ -15,8 +15,14 @@
    - A photo that is already taken opens read-only (photo + machine / cycle / time). Retaking it needs the
      leader QR (window.verifyLeaderUI); the leader is stored on the record as editedBy. This also covers the
      normal buttons and the 画像 tab's 編集 on every DCP tablet (not only 小瀬 / CNC).
-   - Submit: blocked until every running machine (not blocked by its checklist, not stopped as broken down)
-     has 初物 and 終物.
+   - No lot: a machine with no material lot scanned in this job (window.isMachineLotScanned) is "not used":
+     its 初物 / 終物 buttons are disabled, the 画像 tab shows it with a "not used" symbol, submit does not need its
+     photos, and its cycles are not counted (OZE add-on). If it still cycles while the job is counting, a pop-up asks
+     to scan its lot and the machine is paused (pause-only command, reason=no_lot). The pause is released when its lot
+     is scanned, or after submit / reset (no job counting any more). The listener has one pause switch: while the
+     初物 reason still holds for that machine the switch stays on (and the other way round).
+   - Submit: blocked until every running machine (not blocked by its checklist, not stopped as broken down, with a
+     scanned lot) has 初物 and 終物.
      The images sent carry cycleMachine / cycleKind / cycleNo / timeStamp; the server builds
        Cycle_Checks: { first: [{ machine, image, timeStamp, cycleNo }], last: [ ... ] }
      and keeps 初物チェック画像 / 終物チェック画像 (first machine's photo) for old reports.
@@ -61,7 +67,16 @@
   }
   // stopped by the leader as broken down (or reported broken in the planner): "DCP interactive machine breakdown.js"
   function brokenDown() { try { return window.DCPBreakdown ? window.DCPBreakdown.stopped() : []; } catch (e) { return []; } }
-  function blocked() { return checklistBlocked().concat(brokenDown()); }
+  // no material lot scanned for this machine in this job = not used (only while a job is open)
+  function lotScanned(m) { try { return typeof window.isMachineLotScanned !== 'function' || window.isMachineLotScanned(m); } catch (e) { return true; } }
+  function jobOpen() { return !!String((($('sub-dropdown') || {}).value) || '').trim(); }
+  // only the CNC cutters of the OZE add-on (lots are scanned per machine there); never on press tablets
+  function noLot() {
+    var nc = NC(), cnc = nc && nc.machines || [];
+    if (!jobOpen() || !cnc.length || pressMode()) return [];
+    return MACHINES.filter(function (m) { return cnc.indexOf(m) >= 0 && !lotScanned(m); });
+  }
+  function blocked() { return checklistBlocked().concat(brokenDown()).concat(noLot()); }
   function activeMachines() { var b = blocked(); return MACHINES.filter(function (m) { return b.indexOf(m) < 0; }); }
   function db() { try { return typeof cycleCheckDB !== 'undefined' ? cycleCheckDB : null; } catch (e) { return null; } }
 
@@ -192,6 +207,7 @@
 
   /* ---------- buttons: one per machine on a grouped tablet ---------- */
   var CHECK_SVG = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M9 12l2 2 4-4" /></svg>';
+  var UNUSED_SVG = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M5.6 5.6l12.8 12.8" /></svg>';   // "not used" 
   function injectStyles() {
     if ($('ccStyles')) return;
     var st = document.createElement('style'); st.id = 'ccStyles';
@@ -207,15 +223,18 @@
       '#ccGrid .cc-col.first .cc-tag { background: #E0EAFF; color: #2E6FF2; } #ccGrid .cc-col.last .cc-tag { background: #EDE9FE; color: #6D28D9; }' +
       '#ccGrid .cc-head .cc-count { margin-left: auto; font-size: .8rem; font-weight: 700; color: var(--text-soft, #6B7280); }' +
       '#ccGrid .prod-check-btn small.cc-cyc { color: var(--text-soft); }' +
-      '#ccPrompt { position: fixed; inset: 0; z-index: 2147483000; background: rgba(16,24,40,.55); display: flex; align-items: center; justify-content: center; padding: 16px; }' +
-      '#ccPrompt .cc-box { background: #fff; border-radius: 18px; max-width: 520px; width: 100%; padding: 24px; box-shadow: 0 20px 50px rgba(0,0,0,.3); text-align: center; border-top: 6px solid #E5484D; }' +
-      '#ccPrompt .cc-ico { width: 64px; height: 64px; margin: 0 auto 10px; border-radius: 50%; background: #FDECEC; color: #E5484D; display: flex; align-items: center; justify-content: center; }' +
-      '#ccPrompt .cc-ico svg { width: 34px; height: 34px; stroke: currentColor; stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; }' +
-      '#ccPrompt h3 { margin: 0 0 8px; font-size: 1.35rem; font-weight: 800; color: #111827; }' +
-      '#ccPrompt p { margin: 0 0 16px; color: #4B5563; font-weight: 600; line-height: 1.5; }' +
-      '#ccPrompt .cc-btns { display: grid; gap: 10px; }' +
-      '#ccPrompt button { min-height: 56px; border-radius: 12px; font: inherit; font-size: 1.05rem; font-weight: 800; cursor: pointer; border: 1.5px solid #D0D5DD; background: #fff; color: #344054; }' +
-      '#ccPrompt button.cc-go { background: #E5484D; border-color: #E5484D; color: #fff; }' +
+      '#ccGrid .prod-check-btn.cc-unused { background: #F2F4F7 !important; border: 1.5px dashed #D0D5DD !important; color: #98A2B3 !important; cursor: default; }' +
+      '#ccGrid .prod-check-btn.cc-unused .check-ico { background: #E4E7EC !important; color: #98A2B3 !important; }' +
+      '#ccPrompt, #ccLotPrompt { position: fixed; inset: 0; z-index: 2147483000; background: rgba(16,24,40,.55); display: flex; align-items: center; justify-content: center; padding: 16px; }' +
+      '#ccPrompt .cc-box, #ccLotPrompt .cc-box { background: #fff; border-radius: 18px; max-width: 520px; width: 100%; padding: 24px; box-shadow: 0 20px 50px rgba(0,0,0,.3); text-align: center; border-top: 6px solid #E5484D; }' +
+      '#ccPrompt .cc-ico, #ccLotPrompt .cc-ico { width: 64px; height: 64px; margin: 0 auto 10px; border-radius: 50%; background: #FDECEC; color: #E5484D; display: flex; align-items: center; justify-content: center; }' +
+      '#ccPrompt .cc-ico svg, #ccLotPrompt .cc-ico svg { width: 34px; height: 34px; stroke: currentColor; stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; }' +
+      '#ccPrompt h3, #ccLotPrompt h3 { margin: 0 0 8px; font-size: 1.35rem; font-weight: 800; color: #111827; }' +
+      '#ccPrompt p, #ccLotPrompt p { margin: 0 0 16px; color: #4B5563; font-weight: 600; line-height: 1.5; }' +
+      '#ccPrompt .cc-btns, #ccLotPrompt .cc-btns { display: grid; gap: 10px; }' +
+      '#ccPrompt button, #ccLotPrompt button { min-height: 56px; border-radius: 12px; font: inherit; font-size: 1.05rem; font-weight: 800; cursor: pointer; border: 1.5px solid #D0D5DD; background: #fff; color: #344054; }' +
+      '#ccPrompt button.cc-go, #ccLotPrompt button.cc-go { background: #E5484D; border-color: #E5484D; color: #fff; }' +
+      '#ccLotPrompt { z-index: 2147483001; } #ccLotPrompt .cc-box { border-top-color: #F79009; } #ccLotPrompt .cc-ico { background: #FEF0C7; color: #B54708; } #ccLotPrompt button.cc-go { background: #F79009; border-color: #F79009; }' +
       '#ccView { position: fixed; inset: 0; z-index: 100200; background: rgba(16,24,40,.6); display: flex; align-items: center; justify-content: center; padding: 16px; }' +
       '#ccView .cc-vbox { background: #fff; border-radius: 18px; width: 100%; max-width: 640px; max-height: 94vh; display: flex; flex-direction: column; padding: 20px; box-shadow: 0 20px 50px rgba(0,0,0,.3); }' +
       '#ccView .cc-vhead { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }' +
@@ -257,14 +276,18 @@
       var got = need.filter(function (m) { return done(kind, m); }).length;
       html += '<div class="cc-col ' + kind + '"><div class="cc-head"><span class="cc-tag">' + esc(tag) + '</span>' + esc(title) +
         '<span class="cc-count">' + got + ' / ' + need.length + '</span></div>';
+      var nl = noLot();
       MACHINES.forEach(function (m) {
         var off = b.indexOf(m) >= 0, d = done(kind, m), info = have[kind][m];
-        var sub = off ? (brokenDown().indexOf(m) >= 0 ? tr('故障で停止中', 'stopped: broken down', 'parada: quebrada') : tr('チェックリストで停止中', 'stopped by checklist', 'parada pelo checklist'))
+        var sub = off ? (brokenDown().indexOf(m) >= 0 ? tr('故障で停止中', 'stopped: broken down', 'parada: quebrada')
+            : checklistBlocked().indexOf(m) >= 0 ? tr('チェックリストで停止中', 'stopped by checklist', 'parada pelo checklist')
+            : nl.indexOf(m) >= 0 ? tr('ロットなし', 'no lot', 'sem lote') : '')
           : d ? (info && info.cycleNo != null ? tr('撮影済み · {0} サイクル目', 'done · cycle {0}', 'feito · ciclo {0}').replace('{0}', info.cycleNo) : tr('撮影済み', 'done', 'feito'))
           : tr('未撮影', 'not taken', 'não feito');
-        html += '<button type="button" class="prod-check-btn' + (d || off ? ' done' : '') + '" data-cc-kind="' + kind + '" data-cc-m="' + esc(m) + '"' +
-          (off ? ' disabled style="opacity:.45"' : '') + '>' +
-          '<span class="check-ico">' + CHECK_SVG + '</span>' +
+        var unused = off && !d && nl.indexOf(m) >= 0;
+        html += '<button type="button" class="prod-check-btn' + (unused ? ' cc-unused' : d || off ? ' done' : '') + '" data-cc-kind="' + kind + '" data-cc-m="' + esc(m) + '"' +
+          (off ? ' disabled' + (unused ? '' : ' style="opacity:.45"') : '') + '>' +
+          '<span class="check-ico">' + (unused ? UNUSED_SVG : CHECK_SVG) + '</span>' +
           '<span class="check-txt">' + esc(title) + ' ' + esc(m) + '<small class="cc-cyc">' + esc(sub) + '</small></span></button>';
       });
       html += '</div>';
@@ -274,31 +297,36 @@
 
   /* ---------- 3 cycles without 初物: pop-up + pause-only command ---------- */
   var paused = lsGet('ccPaused', {});          // machine -> true while WE hold a first_check pause
-  function savePaused() { lsSet('ccPaused', paused); }
+  var lotPaused = lsGet('ccLotPaused', {});    // machine -> true while WE hold a no_lot pause
+  function savePaused() { lsSet('ccPaused', paused); lsSet('ccLotPaused', lotPaused); }
   function listenerBase(m) {
     var nc = NC(), st = nc && nc.cycleStatus && nc.cycleStatus[m];
     return st && st.ip && st.port ? 'http://' + st.ip + ':' + st.port : null;
   }
   function canPause(m) { var nc = NC(), st = nc && nc.cycleStatus && nc.cycleStatus[m]; return !!(st && st.checkPause); }
-  function sendPause(m, on) {
+  function sendPause(m, on, why) {
     var base = listenerBase(m);
     if (!base) return Promise.resolve(false);
-    var url = base + '/request?checkPause=' + (on ? 1 : 0) + '&reason=first_check&machine=' + encodeURIComponent(m) +
+    var url = base + '/request?checkPause=' + (on ? 1 : 0) + '&reason=' + (why === 'lot' ? 'no_lot' : 'first_check') + '&machine=' + encodeURIComponent(m) +
       '&factory=' + encodeURIComponent(FACTORY);
     var f = window.__dcpNativeFetch || fetch;
     return f(url, { cache: 'no-store', signal: AbortSignal.timeout(4000) })
       .then(function (r) { return r.ok; }).catch(function () { return false; });
   }
-  var busy = {}, pausedThisLoad = {};
-  function setPause(m, on) {
+  var busy = {}, pausedThisLoad = {}, lotPausedThisLoad = {};
+  // why: 'first' (初物 missing) or 'lot' (no lot scanned). One switch on the listener: releasing one reason while the
+  // other still holds only forgets this reason (the switch stays on).
+  function setPause(m, on, why) {
+    var map = why === 'lot' ? lotPaused : paused, other = why === 'lot' ? paused : lotPaused;
+    if (!on && other[m]) { delete map[m]; savePaused(); return; }
     if (busy[m]) return;
     busy[m] = true;
-    sendPause(m, on).then(function (ok) {
+    sendPause(m, on, why).then(function (ok) {
       busy[m] = false;
       if (!ok) { console.warn('[DCP cycle checks] pause ' + (on ? 'on' : 'off') + ' failed for', m, '(retry on next poll)'); return; }
-      if (on) { paused[m] = true; pausedThisLoad[m] = true; } else delete paused[m];
+      if (on) { map[m] = true; (why === 'lot' ? lotPausedThisLoad : pausedThisLoad)[m] = true; } else delete map[m];
       savePaused();
-      console.log('[DCP cycle checks]', m, on ? 'paused until its 初物チェック' : 'pause released');
+      console.log('[DCP cycle checks]', m, on ? (why === 'lot' ? 'paused until its lot is scanned' : 'paused until its 初物チェック') : 'pause released (' + (why || 'first') + ')');
     });
   }
 
@@ -349,20 +377,78 @@
     if (!counting()) return [];
     return activeMachines().filter(function (m) { var c = runCycles(m); return c != null && c >= FIRST_AT && !done('first', m); });
   }
+  /* ---------- a machine cycling with no lot scanned: pop-up + pause-only (reason no_lot) ---------- */
+  var lotShownFor = '', lotClosedAt = 0;
+  function lotDue() {
+    if (!counting() || pressMode()) return [];
+    var b = checklistBlocked().concat(brokenDown());
+    return noLot().filter(function (m) { var c = runCycles(m); return b.indexOf(m) < 0 && c != null && c > 0; });
+  }
+  function lotTick() {
+    var list = lotDue(), nc = NC();
+    list.forEach(function (m) {
+      if (!canPause(m)) return;
+      var st = nc.cycleStatus[m];
+      if (!lotPaused[m] || !lotPausedThisLoad[m] || (st && st.reachable && !st.checkPaused)) setPause(m, true, 'lot');
+    });
+    // release: its lot is scanned, or no job is counting any more (submit / reset). Not while the page restores itself.
+    Object.keys(lotPaused).forEach(function (m) {
+      if (list.indexOf(m) >= 0) return;
+      if (lotScanned(m) && jobOpen()) setPause(m, false, 'lot');
+      else if (!counting() && Date.now() - LOADED_AT > 15000) setPause(m, false, 'lot');
+    });
+    var key = list.join(',');
+    if (!list.length) { closeLotPrompt(); lotShownFor = ''; return; }
+    if ($('mbModal') || $('shotLeaderQr') || $('step2Modal') && $('step2Modal').style.display === 'block') { closeLotPrompt(); return; }
+    if ($('ccLotPrompt') && key === lotShownFor) return;
+    if (!$('ccLotPrompt') && key === lotShownFor && Date.now() - lotClosedAt < 120000) return;
+    showLotPrompt(list);
+  }
+  function closeLotPrompt() { var el = $('ccLotPrompt'); if (el) el.remove(); }
+  function showLotPrompt(list) {
+    closeLotPrompt();
+    var cyc = $('dcpNcCycleDone'); if (cyc) cyc.remove();
+    lotShownFor = list.join(',');
+    var anyPaused = list.some(canPause);
+    var names = list.length > 1 ? list.slice(0, -1).join(', ') + tr(' と ', ' and ', ' e ') + list[list.length - 1] : list[0];
+    var el = document.createElement('div'); el.id = 'ccLotPrompt'; el.className = 'cc-prompt';
+    el.innerHTML = '<div class="cc-box">' +
+      '<div class="cc-ico"><svg viewBox="0 0 24 24"><path d="M3 7l9-4 9 4-9 4z"/><path d="M3 7v10l9 4 9-4V7"/><path d="M12 11v10"/></svg></div>' +
+      '<h3>' + esc(tr('ロットがスキャンされていません', 'No lot scanned', 'Nenhum lote escaneado')) + ' · ' + esc(names) + '</h3>' +
+      '<p>' + esc((anyPaused
+        ? tr('{0} は材料ロットがスキャンされていないため停止しました。今すぐ {0} のロットをスキャンしてください。スキャンするまでカウントされません。',
+          '{0} {has} been stopped because no material lot is scanned for it. Please scan the lot for {0} now. Nothing is counted until it is scanned.',
+          '{0} {foi} porque nenhum lote de material foi escaneado. Escaneie agora o lote de {0}. Nada é contado até escanear.')
+        : tr('{0} は材料ロットがスキャンされていません。今すぐ {0} のロットをスキャンしてください。スキャンするまでカウントされません。',
+          'No material lot is scanned for {0}. Please scan the lot for {0} now. Nothing is counted until it is scanned.',
+          'Nenhum lote de material foi escaneado para {0}. Escaneie agora o lote de {0}. Nada é contado até escanear.'))
+        .split('{0}').join(names).replace('{has}', list.length > 1 ? 'have' : 'has').replace('{foi}', list.length > 1 ? 'foram paradas' : 'foi parada')) + '</p>' +
+      '<div class="cc-btns">' +
+      (typeof window.triggerMaterialScan === 'function' ? '<button type="button" class="cc-go" data-cc-scan="1">' + esc(tr('今すぐロットをスキャン', 'Scan the lot now', 'Escanear o lote agora')) + '</button>' : '') +
+      '<button type="button" data-cc-close="1">' + esc(tr('閉じる', 'Close', 'Fechar')) + '</button></div></div>';
+    el.addEventListener('click', function (ev) {
+      if (ev.target.closest('[data-cc-scan]')) { closeLotPrompt(); lotClosedAt = Date.now(); try { window.triggerMaterialScan(); } catch (e) { } return; }
+      if (ev.target.closest('[data-cc-close]')) { closeLotPrompt(); lotClosedAt = Date.now(); }
+    });
+    document.body.appendChild(el);
+    try { var snd = $('alert-sound'); if (snd) { snd.muted = false; snd.volume = 1; snd.currentTime = 0; snd.play().catch(function () { }); setTimeout(function () { try { snd.pause(); } catch (e) { } }, 1500); } } catch (e) { }
+  }
+
   function tick() {
     if (!enabled() || submitted()) return;
+    try { lotTick(); } catch (e) { console.warn('[DCP cycle checks] no-lot check', e); }
     var list = due(), nc = NC();
     // pause each due machine: once per page load (a reload re-sends it), and again if the listener restarted and lost it
     list.forEach(function (m) {
       if (!canPause(m)) return;
       var st = nc.cycleStatus[m];
-      if (!paused[m] || !pausedThisLoad[m] || (st && st.reachable && !st.checkPaused)) setPause(m, true);
+      if (!paused[m] || !pausedThisLoad[m] || (st && st.reachable && !st.checkPaused)) setPause(m, true, 'first');
     });
     // release ONLY when that machine's 初物 photo exists. Never because the page is still loading, a reload,
     // a reset or the checklist: a reload must not resume a machine that is waiting (e.g. for the leader).
     // A failed release stays in 'paused' and is retried on the next poll.
     Object.keys(paused).forEach(function (m) {
-      if (done('first', m)) setPause(m, false);
+      if (done('first', m)) setPause(m, false, 'first');
     });
     // pop-up: shown when a machine becomes due; after "close" again 2 minutes later while still due
     var key = list.join(',');
@@ -496,6 +582,10 @@
         '<img src="' + shot.url + '" alt="' + esc(m) + '">' +
         '<span class="thumb-tag cc-gtag"><b>' + esc(m) + '</b>' + (sub ? '<small>' + esc(sub) + '</small>' : '') + '</span></div>';
     }
+    if (isBlocked && noLot().indexOf(m) >= 0) {
+      return '<div class="gallery-thumb cc-gblocked cc-gunused" title="' + esc(tr('ロットなし', 'No lot', 'Sem lote')) + '"><b>' + esc(m) + '</b>' +
+        '<svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/></svg></div>';
+    }
     if (isBlocked) {
       return '<div class="gallery-thumb cc-gblocked"><b>' + esc(m) + '</b><small>' + esc(tr('対象外（停止中）', 'Not needed (stopped)', 'Não necessário (parada)')) + '</small></div>';
     }
@@ -503,6 +593,7 @@
       '<span class="cc-gdot"></span>' + CAM_SVG +
       '<b>' + esc(m) + '</b><small>' + esc(tr('未撮影', 'Not captured', 'Não capturada')) + '</small><small class="cc-gtap">' + esc(tr('タップで撮影', 'Tap to capture', 'Toque para capturar')) + '</small></div>';
   }
+  var gallerySig = '';
   function patchGallery() {
     if (!enabled() || !GROUPED) return;
     var g = $('imageGallery'); if (!g) return;
@@ -566,10 +657,15 @@
       if (b) b.addEventListener('click', function () { if (!pending || pending.kind !== kind) pending = GROUPED ? null : { kind: kind, machine: MACHINES[0] }; }, true);
     });
     refreshHave().then(function () { renderButtons(); tick(); });
-    document.addEventListener('dcp-nc-poll', function () { renderButtons(); tick(); });
+    document.addEventListener('dcp-nc-poll', function () {
+      renderButtons(); tick();
+      var sig = blocked().join(',');
+      if (sig !== gallerySig) { gallerySig = sig; redrawGallery(); }
+    });
     document.addEventListener('dcp-machine-stops', function () { renderButtons(); tick(); redrawGallery(); });
     setInterval(function () { refreshHave().then(function () { renderButtons(); tick(); }); }, 5000);
-    window.__dcpCycleChecks = { have: function () { return have; }, due: due, paused: function () { return paused; }, missing: missing, capture: capture };
+    window.__dcpCycleChecks = { have: function () { return have; }, due: due, paused: function () { return paused; }, missing: missing, capture: capture,
+      noLot: noLot, lotDue: lotDue, lotPaused: function () { return lotPaused; } };
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 })();

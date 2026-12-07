@@ -492,7 +492,7 @@
     return null;
   }
   function showCycleRecorded(m, count) {
-    if (document.getElementById('ccPrompt')) return;   // the 初物チェック request (cycle checks add-on) stays in front
+    if (document.getElementById('ccPrompt') || document.getElementById('ccLotPrompt')) return;   // the cycle checks add-on's requests stay in front
     var old = document.getElementById('dcpNcCycleDone');
     if (old) old.remove();
     if (cycleTimer) clearTimeout(cycleTimer);
@@ -528,6 +528,7 @@
     try { return NC.machines.length > 1 && typeof window.getChecklistBlockedMachines === 'function' && window.getChecklistBlockedMachines().indexOf(m) >= 0; }
     catch (e) { return false; }
   }
+  function hasLot(m) { try { return typeof window.isMachineLotScanned !== 'function' || window.isMachineLotScanned(m); } catch (e) { return true; } }
   var sessionProduct = '';
   function noticeCycles(m, st) {
     var prev = NC.cycleStatus[m];
@@ -535,6 +536,7 @@
     var product = paramsFinished() ? scannedProduct() : '';
     if (product !== sessionProduct) { sessionProduct = product; sessionCycles = {}; }   // new run (or reset): count from 0
     if (!product || machineBlocked(m)) return;
+    if (!hasLot(m)) return;   // no lot scanned for this machine: its cycles are not counted (cycle checks add-on pauses it)
     var from = lsGet('ncCountFrom', null);
     if (!from || from.product !== product) return;   // params just finished: counting starts at this reading
     sessionCycles[m] = (sessionCycles[m] || 0) + (st.total - prev.total);
@@ -579,11 +581,14 @@
     NC.machines.forEach(function (m) { if (flag.totals[m] == null && states[m] && states[m].auto) { flag.totals[m] = states[m].total; changed = true; } });
     if (changed) lsSet(COUNT_FROM_KEY, flag);
   }
-  // cycles of machine m in this run (since the Params tab was finished); null = no live count / not counting yet
+  // cycles of machine m in this run (since the Params tab was finished, or since its first lot when that came later:
+  // cycles made with no lot are not counted); null = no live count / not counting yet
   NC.runCycles = function (m) {
     var flag = lsGet(COUNT_FROM_KEY, null), st = NC.cycleStatus[m];
     if (!flag || !flag.totals || flag.totals[m] == null || !st || !st.auto || st.total == null) return null;
-    return Math.max(0, st.total - flag.totals[m]);
+    var base = flag.totals[m], first = (marks()[m] || [])[0];
+    if (first && first.start != null && first.start > base) base = first.start;
+    return Math.max(0, st.total - base);
   };
   NC.counting = function () { var f = lsGet(COUNT_FROM_KEY, null); return !!(f && f.product && f.product === scannedProduct()); };
 
