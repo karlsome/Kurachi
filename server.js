@@ -13735,9 +13735,12 @@ async function computeLiveProduction(factory, date) {
 // POST /api/defects/ack { factory, date, machine, 背番号, sessionID, ng, pieces, pct, defects, by, role }
 //   An admin acknowledged a machine's NG alert -> Sasaki_Coating_MasterDB.freyaAdmin2Logs (who / when / what it was).
 //   The same collection also holds the Daily Report comments / checks (dailyReports.js), told apart by `type`.
+// GET  /api/defects/live/alerts?date=2026-12-08
+//   -> { alerts: [{ factory, machine, 背番号, sessionID, worker, pieces, ng, pct, defects, ack, ackCount }], rule }
+//   Every factory's machines whose alert is on right now (freyaAdmin2 top-bar bell). Factories = those with tablet logs that day.
 // Alert: NG >= 3% of the run's pieces and at least 5 NG. After an acknowledgement it stays quiet for that run (session)
-// unless NG grows by 3+ or the % rises by 1 point more.
-const DEFECT_ALERT_RULE = { pct: 3, minNg: 5, realertNg: 3, realertPct: 1 };
+// until the % is 3 points above the % that was acknowledged (acked at 3.4% -> again at 6.4%, acked there -> again at 9.4%).
+const DEFECT_ALERT_RULE = { pct: 3, minNg: 5, realertPct: 3 };
 const DEFECT_ACK_COLLECTION = 'freyaAdmin2Logs';
 const LIVE_DEFECTS_TTL_MS = 5000;
 const liveDefectsCache = new Map(); // key -> { at, promise }
@@ -13834,8 +13837,7 @@ async function computeLiveDefects(factory, date) {
         const over = pct != null && pct >= DEFECT_ALERT_RULE.pct && ng >= DEFECT_ALERT_RULE.minNg;
         const mine = acks.filter((a) => a.machine === id && a.sessionID === v.sessionID);
         const last = mine[0] || null;
-        const stillAcked = !!last && ng < (Number(last.ng) || 0) + DEFECT_ALERT_RULE.realertNg
-            && (pct == null || pct < (Number(last.pct) || 0) + DEFECT_ALERT_RULE.realertPct);
+        const stillAcked = !!last && (pct == null || pct < (Number(last.pct) || 0) + DEFECT_ALERT_RULE.realertPct);
         const pub = (a) => ({ by: a.by, role: a.role || '', at: a.at, ng: a.ng, pct: a.pct, pieces: a.pieces });
         machines.push({
             machine: id, 背番号: v.sebanggo, sessionID: v.sessionID, worker: sess.worker, defectsPerMachine: !!perMachine,
@@ -13847,23 +13849,49 @@ async function computeLiveDefects(factory, date) {
     return { machines, rule: DEFECT_ALERT_RULE };
 }
 
+function cachedLiveDefects(factory, date) {
+    const cacheKey = `${factory}|${date}`;
+    const hit = liveDefectsCache.get(cacheKey);
+    if (hit && Date.now() - hit.at < LIVE_DEFECTS_TTL_MS) return hit.promise;
+    const promise = computeLiveDefects(factory, date);
+    liveDefectsCache.set(cacheKey, { at: Date.now(), promise });
+    promise.catch(() => { if (liveDefectsCache.get(cacheKey)?.promise === promise) liveDefectsCache.delete(cacheKey); });
+    if (liveDefectsCache.size > 50) {
+        for (const [k, v] of liveDefectsCache) if (Date.now() - v.at > LIVE_DEFECTS_TTL_MS * 4) liveDefectsCache.delete(k);
+    }
+    return promise;
+}
+
 app.get('/api/defects/live', async (req, res) => {
     try {
         const factory = String(req.query.factory || '');
         const date = String(req.query.date || '');
         if (!factory || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ success: false, error: 'factory and date are required' });
-        const cacheKey = `${factory}|${date}`;
-        const hit = liveDefectsCache.get(cacheKey);
-        if (hit && Date.now() - hit.at < LIVE_DEFECTS_TTL_MS) return res.json({ success: true, data: await hit.promise });
-        const promise = computeLiveDefects(factory, date);
-        liveDefectsCache.set(cacheKey, { at: Date.now(), promise });
-        promise.catch(() => { if (liveDefectsCache.get(cacheKey)?.promise === promise) liveDefectsCache.delete(cacheKey); });
-        if (liveDefectsCache.size > 50) {
-            for (const [k, v] of liveDefectsCache) if (Date.now() - v.at > LIVE_DEFECTS_TTL_MS * 4) liveDefectsCache.delete(k);
-        }
-        res.json({ success: true, data: await promise });
+        res.json({ success: true, data: await cachedLiveDefects(factory, date) });
     } catch (error) {
         console.error('Error computing live defects:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+app.get('/api/defects/live/alerts', async (req, res) => {
+    try {
+        const date = String(req.query.date || '');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ success: false, error: 'date is required' });
+        const factories = (await client.db('submittedDB').collection('tabletLogDB').distinct('工場', { Date: date }))
+            .map((f) => String(f || '').trim()).filter(Boolean);
+        const results = await Promise.all(factories.map((f) => cachedLiveDefects(f, date).then((d) => [f, d]).catch(() => [f, null])));
+        const alerts = [];
+        results.forEach(([factory, d]) => {
+            (d?.machines || []).filter((m) => m.alert).forEach((m) => alerts.push({
+                factory, machine: m.machine, 背番号: m.背番号, sessionID: m.sessionID, worker: m.worker,
+                pieces: m.pieces, ng: m.ng, pct: m.pct, defects: m.defects, ack: m.ack, ackCount: (m.acks || []).length,
+            }));
+        });
+        alerts.sort((a, b) => (b.pct || 0) - (a.pct || 0));
+        res.json({ success: true, data: { alerts, rule: DEFECT_ALERT_RULE } });
+    } catch (error) {
+        console.error('Error computing live defect alerts:', error);
         res.status(500).json({ success: false, error: error.message });
     }
 });
