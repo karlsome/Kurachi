@@ -5108,6 +5108,12 @@ app.post('/submitToDCP', async (req, res) => {
             _invalidateFactoryOverviewCache('kensaDB insert (DCP)');
         }
 
+        // OZE: a kensa record of this run saved with its count pending (DCP was silent) gets the real count now
+        if (formData.Run_ID && formData.工場 && formData.工場 !== "SCNA") {
+            try { await _ozeReconcilePending(formData.工場, String(formData.Run_ID), pressDBData.Total, pressResult.insertedId); }
+            catch (e) { console.warn("OZE kensa: pending reconcile on /submitToDCP failed", e.message); }
+        }
+
         // 6. Send success response
         res.status(201).json({
             status: "success",
@@ -29918,6 +29924,31 @@ async function _ozeRunTaken(factory, runId) {
   out.defects = Array.from(byId.values()).filter(d => d.count > 0);
   return out;
 }
+// "Count pending" kensa records (the kensa tablet submitted while DCP was silent: received was an estimate, a leader's
+// manual number or DCP's last count). When the cutter's press record of the run exists (pressDB Run_ID), the NEWEST kensa
+// record of the run, if pending, gets received = press Total − every other kensa part of the run; the estimate is kept.
+// An older pending record (a later kensa part exists) is left as it was (Received_Reconcile_Skipped).
+async function _ozeReconcilePending(factory, runId, pressTotal, pressId) {
+  if (!runId || factory === "SCNA") return null;
+  const col = client.db("submittedDB").collection("kensaDB");
+  const recs = await col.find({ Source_Run_ID: runId, 工場: factory, Kensa_Type: { $in: ["inline", "teleport", "dcp"] } })
+    .sort({ createdAt: 1, _id: 1 }).toArray();
+  if (!recs.some(r => r.Received_Pending)) return null;
+  const last = recs[recs.length - 1], at = new Date().toISOString();
+  let out = null;
+  if (last.Received_Pending) {
+    const others = recs.slice(0, -1).reduce((n, r) => n + (Number(r.Process_Quantity) || 0), 0);
+    const from = Number(last.Process_Quantity) || 0, to = Math.max(0, (Number(pressTotal) || 0) - others);
+    await col.updateOne({ _id: last._id, Received_Pending: true }, {
+      $set: { Process_Quantity: to, Total: Math.max(0, to - (Number(last.Total_NG) || 0)), Received_Pending: false, Received_Estimate: from,
+        Received_Reconciled: { at, pressId: pressId ? String(pressId) : null, from, to } }
+    });
+    out = { recordId: String(last._id), from, to };
+  }
+  const older = recs.filter(r => r.Received_Pending && r._id !== last._id).map(r => r._id);
+  if (older.length) await col.updateMany({ _id: { $in: older } }, { $set: { Received_Pending: false, Received_Reconcile_Skipped: at } });
+  return out;
+}
 // Carried defects taken back on the next tablet of the run (− on a carried count): corrections [{id, jp, en, count}]
 // lower that defect in the earlier kensa records of the run (newest first): Defects[].count − n, Total_NG − n, Total + n,
 // and an audit entry Defect_Corrections {id, jp, count:-n, by, at, byRecordId}. Returns what was applied.
@@ -30214,6 +30245,10 @@ async function _ozeInsertKensaRecord(body, extra) {
     Source_Run_ID: _ozeStr(f.Source_Run_ID, 80) || null, Source_Press_ID: _ozeStr(f.Source_Press_ID, 40) || null,
     Needs_SaiKensa: type === "sai" ? false : await _ozeNeedsSai(workers),
     Kensa_Handover: f.Kensa_Handover || null,
+    ...(f.Received_Pending === true && f.Source_Run_ID ? { Received_Pending: true } : {}),
+    ...(f.Received_Source ? { Received_Source: _ozeStr(f.Received_Source, 20) } : {}),
+    ...(f.Received_Manual && typeof f.Received_Manual === "object" ? { Received_Manual: {
+      qty: _ozeNum(f.Received_Manual.qty), leader: _ozeStr(f.Received_Manual.leader, 60), at: _ozeStr(f.Received_Manual.at, 40), reason: _ozeStr(f.Received_Manual.reason, 120) } } : {}),
     ...(f.Kensa_Handback ? { Kensa_Handback: f.Kensa_Handback } : {}),
     ...(f.Kensa_Handover_From ? { Kensa_Handover_From: f.Kensa_Handover_From } : {}),
     Lot_Details: Array.isArray(f.Lot_Details) ? f.Lot_Details.slice(0, 50) : undefined,
@@ -30314,6 +30349,13 @@ async function _ozeInsertKensaRecord(body, extra) {
       const applied = await _ozeApplyCorrections(factory, rec.Source_Run_ID, f.Carried_Corrections, rec.Worker_Name, result.insertedId, result.insertedId);
       if (applied.length) await kensaDB.updateOne({ _id: result.insertedId }, { $set: { Carried_Corrections: applied } });
     } catch (e) { console.warn("OZE kensa: carried corrections failed", e.message); }
+  }
+  // count pending: the cutter may already have submitted (its press record was not found by the tablet) -> fill it in now
+  if (rec.Received_Pending) {
+    try {
+      const press = await client.db("submittedDB").collection("pressDB").findOne({ Run_ID: rec.Source_Run_ID }, { projection: { Total: 1 } });
+      if (press) await _ozeReconcilePending(factory, rec.Source_Run_ID, press.Total, press._id);
+    } catch (e) { console.warn("OZE kensa: pending reconcile failed", e.message); }
   }
   return { status: 201, body: { message: "Saved to kensaDB", insertedId: result.insertedId, Needs_SaiKensa: rec.Needs_SaiKensa } };
 }

@@ -46,6 +46,8 @@
   var LS_KEY = (BOXMODE ? (MODE === 'sai' ? 'ozeKensaSai:' : 'ozeKensaSolo:') : 'ozeKensaInline:') + FACTORY + ':' + UNIT;
   var RECENT_KEY = 'ozeKensaRecentWorkers:' + FACTORY;
   var HEARTBEAT_MS = 20000, POLL_MS = 15000, MAX_WORKERS = 2;
+  // no count from the DCP tablet for this long -> a leader may enter received by hand, and a submit is "count pending"
+  var DCP_SILENT_MS = Math.max(10000, parseInt(qs.get('silentMs'), 10) || 300000);
   // the machine's IP (= its miniPC, the print PC) — same Apps Script lookup DCP interactive uses
   var IP_URL = 'https://script.google.com/macros/s/AKfycbyC6-KiT3xwGiahhzhB-L-OOL8ufG0WqnT5mjEelGBKGnbiqVAS6qjT78FlzBUHqTn3Gg/exec';
   var PRINT_PORT = 5002;
@@ -195,6 +197,19 @@
     srcLive: ['切断機からリアルタイム', 'live from the cutter'],
     srcDcp: ['DCPで入力', 'entered on DCP'],
     srcFinal: ['切断の提出データ', 'from the cutter\'s submit'],
+    srcLeader: ['手入力（リーダー承認）', 'entered by hand (leader approved)'],
+    manualBtn: ['受入数を手入力（リーダー承認）', 'Enter received by hand (leader)'],
+    manualBtnSub: ['DCPから{0}分以上更新がありません', 'No count from DCP for {0}+ min'],
+    manualEdit: ['手入力の受入数を変更（リーダー承認）', 'Change the hand-entered received (leader)'],
+    leaderScan: ['リーダーのQRコードをスキャン', 'Scan the leader\'s QR code'],
+    leaderNo: ['リーダーとして確認できません: {0}', 'Not a leader: {0}'],
+    leaderFail: ['リーダー確認に失敗しました（通信）', 'Leader check failed (network)'],
+    manualSeb: ['背番号を入力', 'Enter the 背番号'],
+    manualSebNo: ['背番号 {0} が見つかりません', '背番号 {0} not found'],
+    manualQty: ['受入数（この検査で受け取った数）', 'Received (pieces this inspection got)'],
+    manualSet: ['受入数 {0}（{1} 承認）', 'Received {0} (approved by {1})'],
+    dcpBack: ['DCPの数が戻りました。DCPの数を使います。', 'DCP is counting again: its count is used.'],
+    pendingToast: ['提出しました。受入数は切断側の提出後に自動で確定します。', 'Submitted. Received is finalised automatically once the cutter submits.'],
     srcWait: ['切断機の数待ち', 'waiting for the cutter'],
     srcMachine: ['機械から（カッターのタブレット休止中）', 'from the machine (cutter tablet asleep)'],
     kpOk: ['確認', 'OK'],
@@ -387,7 +402,12 @@
     close: 'Fechar', dupWorker: '{0} já foi selecionado', needWorker: 'Selecione um inspetor',
     newbie: 'Novo', noWorkers: 'Nenhum trabalhador encontrado',
     qty: 'Quantidade', received: 'Recebido', kensaNg: 'NG da inspeção', good: 'Boas',
-    srcLive: 'ao vivo do cortador', srcDcp: 'digitado no DCP', srcFinal: 'do envio do cortador', srcWait: 'aguardando o cortador', srcMachine: 'da máquina (tablet do cortador inativo)',
+    srcLive: 'ao vivo do cortador', srcDcp: 'digitado no DCP', srcFinal: 'do envio do cortador', srcLeader: 'digitado à mão (líder aprovou)',
+    manualBtn: 'Digitar recebido à mão (líder)', manualBtnSub: 'Sem contagem do DCP há {0}+ min', manualEdit: 'Mudar o recebido digitado (líder)',
+    leaderScan: 'Escaneie o QR do líder', leaderNo: 'Não é líder: {0}', leaderFail: 'Falha ao verificar o líder (rede)',
+    manualSeb: 'Digite o 背番号', manualSebNo: '背番号 {0} não encontrado', manualQty: 'Recebido (peças desta inspeção)',
+    manualSet: 'Recebido {0} (aprovado por {1})', dcpBack: 'O DCP voltou a contar: a contagem dele é usada.',
+    pendingToast: 'Enviado. O recebido é confirmado automaticamente quando o cortador enviar.', srcWait: 'aguardando o cortador', srcMachine: 'da máquina (tablet do cortador inativo)',
     kpOk: 'Confirmar', kpLive: 'Limpar', cutterPieces: 'Cortadas {0}', cutterNg: 'NG do cortador {0}', cutterWorker: 'Cortador {0}', lots: 'Lotes {0}',
     defects: 'Defeitos', defectsSub: 'toque = +1', defectsNone: 'A lista de defeitos aparece quando o produto é conhecido',
     defectsFail: 'Não foi possível carregar a lista de defeitos (tentando de novo)',
@@ -642,6 +662,68 @@
     var keys = Object.keys(o); if (keys.length > 20) keys.slice(0, keys.length - 20).forEach(function (k) { delete o[k]; });
     try { localStorage.setItem(OFFS_KEY, JSON.stringify(o)); } catch (e) { }
   }
+  /* ---------------- DCP silent: leader-approved received + count pending ---------------- */
+  function liveOurs() { var L = view.live; return !!(L && L.runId && (!S.runId || L.runId === S.runId)); }
+  // local time of the last count DCP sent for our run (from the server's stamp), else when our session began
+  function dcpSilentMs() {
+    if (S.finalPress) return 0;
+    return Date.now() - Math.max(num(S.dcpAt), num(S.sessionAt));
+  }
+  function dcpSilent() { return !BOXMODE && phase === 'main' && !S.finalPress && dcpSilentMs() >= DCP_SILENT_MS; }
+  function manualActive() {
+    var m = S.manualRecv; if (!m || BOXMODE || S.finalPress) return false;
+    return !(num(S.dcpAt) > (Date.parse(m.at) || 0));
+  }
+  // a submit while DCP is silent (or our run is no longer live and not proven submitted): the server finalises received later
+  function countPending() {
+    if (BOXMODE || !S.runId || S.finalPress || cutterReset()) return false;
+    var src = receivedInfo().src;
+    return dcpSilent() || src === 'leader' || src === 'machine' || !liveOurs();
+  }
+  async function manualReceived() {
+    var code = await scanDialog(t('leaderScan'), { noTyped: true });
+    if (!code || typeof code !== 'string') return;
+    var leader = '';
+    busy(true, '…');
+    try {
+      var r = await api('POST', '/verifyLeader', { username: code }, 10000);
+      busy(false);
+      if (!r.ok || !r.body || !r.body.authorized) return toast(t('leaderNo', (r.body && r.body.error) || code), 5000);
+      leader = ((r.body.lastName || '') + ' ' + (r.body.firstName || '')).trim() || code;
+    } catch (e) { busy(false); return toast(t('leaderFail'), 5000); }
+    if (!S.背番号) {
+      setTimeout(function () { var i = $('mrSeb'); if (i) i.focus(); }, 50);
+      var go = await modal(t('manualSeb'), '<input id="mrSeb" type="text" autocomplete="off" autocapitalize="characters" style="width:100%;font-size:1.4rem;padding:12px;border-radius:12px;border:1.5px solid var(--border);box-sizing:border-box">',
+        [{ label: t('ok'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
+      var seb = go ? String((($('mrSeb') || {}).value) || '').trim() : '';
+      if (!seb) return;
+      busy(true, '…');
+      var m = null;
+      try { var q = await api('POST', '/queries', { dbName: 'Sasaki_Coating_MasterDB', collectionName: 'masterDB', query: { 背番号: seb } }); m = Array.isArray(q.body) ? q.body[0] : null; } catch (e) { }
+      busy(false);
+      if (!m) return toast(t('manualSebNo', seb), 5000);
+      setProduct(seb, m.品番 || '');
+    }
+    var cur = S.manualRecv ? num(S.manualRecv.qty) : null;
+    var qty = await new Promise(function (res) { openKeypad(t('manualQty'), cur, function (v) { res(v); }, { noLive: true, onCancel: function () { res(null); } }); });
+    if (qty == null || qty === '') return;
+    S.manualRecv = { qty: num(qty), leader: leader, at: new Date().toISOString(), reason: 'dcpSilent' };
+    save(); render(); scheduleHeartbeat();
+    toast(t('manualSet', num(qty), leader), 4000);
+  }
+  function renderManualBtn() {
+    var b = $('btnManualRecv');
+    if (!b) {
+      var row = $('numsRow'); if (!row || !row.parentNode) return;
+      b = document.createElement('button'); b.type = 'button'; b.id = 'btnManualRecv'; b.className = 'btn ghost block manual-recv';
+      row.parentNode.insertBefore(b, row.nextSibling);
+      b.onclick = manualReceived;
+    }
+    var show = !BOXMODE && phase === 'main' && (dcpSilent() || manualActive());
+    b.style.display = show ? '' : 'none';
+    if (show) b.innerHTML = esc(t(S.manualRecv && manualActive() ? 'manualEdit' : 'manualBtn')) +
+      '<small>' + esc(t('manualBtnSub', Math.round(DCP_SILENT_MS / 60000))) + '</small>';
+  }
   function ngTotal() { var s = 0; Object.keys(S.defects).forEach(function (k) { s += num(S.defects[k]); }); return s; }
   // − on a carried count (an earlier inspector's defect of this run) = S.defects[id] below 0: sent as Carried_Corrections,
   // the server lowers it in that earlier record. Those pieces are good again, so they can be boxed here.
@@ -657,6 +739,8 @@
   function receivedInfo() {
     var off = runOffset();
     if (S.finalPress && S.finalPress.total != null) return { qty: Math.max(0, S.finalPress.total - off), src: 'final' };
+    // a leader's number (DCP silent): used until DCP counts again after it was entered
+    if (manualActive()) return { qty: num(S.manualRecv.qty), src: 'leader' };
     // the DCP tablet is the only count source (machine count, or 加工数 typed on DCP); kensa never types it
     if (S.lastLive && S.lastLive.source === 'listener' && mc.extra > 0 && mcBasis()) return { qty: Math.max(0, num(S.lastLive.good) + mc.extra - off), src: 'machine' };
     if (S.lastLive && S.lastLive.source !== 'none') return { qty: Math.max(0, num(S.lastLive.good) - off), src: S.lastLive.source === 'manual' ? 'dcp' : 'live' };
@@ -831,7 +915,15 @@
       // adopt the cutter's run, unless we already count another product
       if (!S.runId && L.runId && (!S.背番号 || S.背番号 === L.背番号 || ngTotal() === 0)) S.runId = L.runId;
       var ours = S.runId ? L.runId === S.runId : (!S.背番号 || S.背番号 === L.背番号);
-      if (ours) { S.lastLive = L; mcSync(); setProduct(L.背番号, L.品番); syncDcpSpare(L); }
+      if (ours) {
+        var had = manualActive();
+        S.lastLive = L; mcSync(); setProduct(L.背番号, L.品番); syncDcpSpare(L);
+        if (L.at && v.serverNow) {
+          var at = Date.now() - Math.max(0, v.serverNow - L.at);
+          if (at > num(S.dcpAt)) S.dcpAt = at;
+        }
+        if (had && !manualActive()) toast(t('dcpBack'), 5000);
+      }
       save();
     }
     // the cutter's run was reset before anything happened here (e.g. DCP reloaded mid-scan and starts again at Step 1):
@@ -917,6 +1009,7 @@
       setLink(true);
       if (r.status === 201 || r.status === 200) {
         lockKind = '';
+        if (!S.sessionAt) S.sessionAt = Date.now();
         if (r.body.adoptedSessionId) adoptSession(r.body);
         if (r.body.handbackForYou) applyHandback(r.body.handbackForYou);
         if (r.body.kensa) S.needsSai = !!r.body.kensa.needsSai;
@@ -1609,7 +1702,7 @@
       if (S.box) issues.push({ text: t('openBoxSubmit'), tab: 'kensa', warn: true });
     } else {
       var rc = receivedInfo(), ng = ngTotal(), rv = runView();
-      html += row('received', rv.received + ' <small>(' + esc(t(rc.src === 'machine' ? 'srcMachine' : rc.src === 'live' ? 'srcLive' : rc.src === 'dcp' ? 'srcDcp' : rc.src === 'final' ? 'srcFinal' : 'srcWait')) + ')</small>', '') +
+      html += row('received', rv.received + ' <small>(' + esc(t(rc.src === 'leader' ? 'srcLeader' : rc.src === 'machine' ? 'srcMachine' : rc.src === 'live' ? 'srcLive' : rc.src === 'dcp' ? 'srcDcp' : rc.src === 'final' ? 'srcFinal' : 'srcWait')) + ')</small>', '') +
         defectsBlock(rv.ng, counted(rv.perDefect), edit('kensa')) +
         row('lblGood', '<span style="color:var(--brand)">' + rv.good + '</span>') +
         (rv.hasEarlier ? row('sumThisPart', esc(t('thisPartText', rc.qty, ng, goodQty())) + (correctionTotal() ? ' · ' + esc(t('carriedFix', correctionTotal())) : '')) : '') +
@@ -1672,10 +1765,11 @@
     else {
       // numbers
       var rc = receivedInfo(), ng = ngTotal();
+      renderManualBtn();
       var rv = runView();
       $('vReceived').textContent = rv.received; $('vNg').textContent = rv.ng; $('vGood').textContent = rv.good;
       renderInlineSpare();
-      $('vSrc').textContent = t(rc.src === 'machine' ? 'srcMachine' : rc.src === 'live' ? 'srcLive' : rc.src === 'dcp' ? 'srcDcp' : rc.src === 'final' ? 'srcFinal' : 'srcWait');
+      $('vSrc').textContent = t(rc.src === 'leader' ? 'srcLeader' : rc.src === 'machine' ? 'srcMachine' : rc.src === 'live' ? 'srcLive' : rc.src === 'dcp' ? 'srcDcp' : rc.src === 'final' ? 'srcFinal' : 'srcWait');
       $('vSrc').classList.toggle('est', rc.src === 'machine');
       var L = S.lastLive, parts = [];
       if (L && L.source !== 'none') { parts.push(t('cutterPieces', L.pieces)); parts.push(t('cutterNg', L.cutterNG)); }
@@ -2152,7 +2246,7 @@
     return new Promise(function (resolve) {
       $('scanTitle').textContent = title; $('scanMsg').textContent = '';
       $('scanSub').textContent = opts.sub || ''; $('scanSub').style.display = opts.sub ? '' : 'none';
-      $('scanTyped').style.display = opts.manual ? 'none' : ''; $('scanOk').style.display = opts.manual ? 'none' : '';
+      $('scanTyped').style.display = opts.manual || opts.noTyped ? 'none' : ''; $('scanOk').style.display = opts.manual || opts.noTyped ? 'none' : '';
       $('scanManBtn').style.display = opts.manual ? '' : 'none'; $('scanManBtn').textContent = opts.manual || '';
       var mi = $('scanManual'); mi.value = ''; mi.placeholder = t('scanManualPh');
       $('scanCancel').textContent = t('cancel');
@@ -2596,7 +2690,9 @@
       Kensa_Type: 'inline', Session_ID: S.sessionId, Submit_UID: S.submitUid,
       Box_IDs: S.boxes.map(function (b) { return b.boxId; }).filter(Boolean),
       Printed_Boxes: S.boxes.map(function (b) { return { boxId: b.boxId || null, qty: b.qty, partial: !!b.partial, layout: b.layout, at: b.at, reprints: b.reprints || 0 }; }),
-      Source_Run_ID: S.runId || null, Source_Press_ID: (S.finalPress && S.finalPress.id) || null
+      Source_Run_ID: S.runId || null, Source_Press_ID: (S.finalPress && S.finalPress.id) || null,
+      Received_Source: rc.src, Received_Pending: countPending(),
+      Received_Manual: rc.src === 'leader' && S.manualRecv ? S.manualRecv : null
     };
     if (S.photos.length) body.images = photoImages(body);
     return body;
@@ -2685,7 +2781,7 @@
       var r = await api('POST', '/api/oze-kensa/submit', body, 60000);
       busy(false);
       if (r.status === 201 || r.status === 200) {
-        toast(r.body.Needs_SaiKensa ? t('submittedSai') : t('submitted'), 4500);
+        toast(r.body.Needs_SaiKensa ? t('submittedSai') : body.Received_Pending ? t('pendingToast') : t('submitted'), 5000);
         if (rc.src !== 'wait') addRunOffset(S.runId, rc.qty);   // the rest of this run starts after these
         clearRun(true); S.sessionId = ''; save();
         afterSubmit();
