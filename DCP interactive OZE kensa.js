@@ -494,6 +494,33 @@
       '<div class="dk-num ng"><div class="lbl">' + esc(tr('検査不良', 'Kensa NG')) + '</div><div class="val">' + ng + '</div></div>' +
       '<div class="dk-num good"><div class="lbl">' + esc(tr('良品', 'Good')) + '</div><div class="val">' + Math.max(0, rec - ng) + '</div></div>';
   }
+  // NG can never be more than the pieces: kensa NG (tiles) > cutter good + all spare of this run (boxed or waiting) -> stop
+  function ngOverInfo() {
+    if (!kensaOn() || !K.dyn) return null;
+    var run = readRun() || {}, sp = (run.spare || []).filter(function (x) { return x && int(x.pieces) > 0; })
+      .reduce(function (n, x) { return n + int(x.pieces); }, 0);
+    var rec = int(($('total') || {}).value), ng = kensaNgShown();
+    return ng > rec + sp ? { ng: ng, have: rec + sp, spare: sp } : null;
+  }
+  async function blockNgOver() {
+    var o = ngOverInfo(); if (!o) return false;
+    var html = esc(tr('不良 ' + o.ng + ' 個に対して、受入は ' + o.have + ' 個です（予備 ' + o.spare + ' 個を含む）。不良が受入より多いことはありえません。予備を使った場合は予備を入力してください。そうでなければ不良の数を直してください。',
+      'NG ' + o.ng + ' pcs but only ' + o.have + ' pcs received (incl. ' + o.spare + ' spare). There cannot be more NG than pieces. If spare was used, enter it; otherwise correct the defect counts.'));
+    if (typeof window.ozeDialog === 'function') await window.ozeDialog(tr('検査不良が受入数より多いです', 'Kensa NG is larger than received'), html, [{ label: tr('戻る', 'Back'), value: 'back', kind: 'primary' }]);
+    else toast(tr('検査不良が受入数より多いです', 'Kensa NG is larger than received'));
+    return true;
+  }
+  // DCP submit: the page asks ozeCheckBoxesBeforeSubmit() before sending; the NG check goes first
+  function wrapSubmitCheck() {
+    if (typeof window.ozeCheckBoxesBeforeSubmit !== 'function' || window.ozeCheckBoxesBeforeSubmit.__ozeKensa) return;
+    var orig = window.ozeCheckBoxesBeforeSubmit;
+    var w = async function () {
+      if (await blockNgOver()) return false;
+      return orig.apply(this, arguments);
+    };
+    w.__ozeKensa = true;
+    window.ozeCheckBoxesBeforeSubmit = w;
+  }
   function updateQty() { var q = $('ozeKensaQty'); if (q && K.dyn) { var h = qtyCards(); if (q.innerHTML !== h) q.innerHTML = h; } }
   // good pieces still to box = cutter good - kensa NG (here + taken over); used by the box dialog and the submit check
   function wrapGood() {
@@ -553,6 +580,7 @@
   var givingBack = false;
   async function giveBack() {
     if (givingBack || !canGiveBack()) return;
+    if (await blockNgOver()) return;
     var w = inspectors();
     if (!w.length) return toast(tr('検査者を入力してください', 'Enter the inspector first'));
     var run = readRun(), st = dkState();
@@ -707,7 +735,7 @@
   }
 
   function init() {
-    injectCss(); p6Css(); guardPrint(); wrapPrintPath(); wrapGood();
+    injectCss(); p6Css(); guardPrint(); wrapPrintPath(); wrapGood(); wrapSubmitCheck();
     poll(); startSse();
     setInterval(tick, 2000);
     setInterval(function () { if (!K.active) fixPair(); loadDefects(); updateQty(); }, 2000);

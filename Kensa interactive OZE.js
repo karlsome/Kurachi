@@ -280,6 +280,9 @@
     photoNo: ['なし', 'none'],
     cutterRunning: ['切断機はまだ動いています。今の数で提出しますか？', 'The cutter is still running. Submit with the current numbers?'],
     ngOver: ['検査不良が受入数より多いです', 'Kensa NG is larger than received'],
+    ngOverText: ['不良 {0} 個に対して、受入は {1} 個です（予備 {2} 個を含む）。不良が受入より多いことはありえません。予備を使った場合は「予備を追加」で入力してください（DCP側の予備はDCPで入力）。そうでなければ不良の数を直してください。',
+      'NG {0} pcs but only {1} pcs received (incl. {2} spare). There cannot be more NG than pieces. If spare was used, add it with 「予備を追加」 (or on DCP for the cutter\'s spare); otherwise correct the defect counts.'],
+    back: ['戻る', 'Back'],
     noProduct: ['製品がまだ決まっていません', 'The product is not known yet'],
     submitted: ['提出しました', 'Submitted'],
     submittedSai: ['提出しました（新人のため再検査が必要です）', 'Submitted (new staff: needs re-inspection)'],
@@ -419,7 +422,8 @@
     blockedScna: 'A SCNA usa "Kensa interactive.html".',
     confirmSubmit: 'Enviar?', sumProduct: 'Produto', sumInspector: 'Inspetor', sumTime: 'Horário',
     photoYes: 'sim', photoNo: 'nenhuma', cutterRunning: 'O cortador ainda está funcionando. Enviar com os números atuais?',
-    ngOver: 'O NG da inspeção é maior que o recebido', noProduct: 'O produto ainda não é conhecido',
+    ngOver: 'O NG da inspeção é maior que o recebido', back: 'Voltar',
+    ngOverText: 'NG {0} pçs, mas só {1} pçs recebidas (incl. {2} da reserva). Não pode haver mais NG que peças. Se usou reserva, adicione em 「予備を追加」 (ou no DCP para a reserva do cortador); senão corrija os defeitos.', noProduct: 'O produto ainda não é conhecido',
     submitted: 'Enviado', submittedSai: 'Enviado (funcionário novo: precisa de reinspeção)', submitFail: 'Falha no envio: {0}', saving: 'Salvando…',
     resetTitle: 'Reiniciar?', resetText: 'Apaga os defeitos, a foto e o comentário desta inspeção e a encerra (nada é enviado).',
     changeBlocked: 'Já há defeitos ou etiquetas registrados. Envie primeiro e depois troque o inspetor.',
@@ -1612,7 +1616,7 @@
         (spareTotal() || num(S.spareUsed) ? row('spareKpi', esc(t('spareUsedN', num(S.spareUsed))) + (spareTotal() ? ' · ' + esc(t('spareWillUse')) + ' ' + spareTotal() : ''), edit('kensa')) : '') +
         row('sumBoxes', esc(S.boxes.length ? t('labelsSub', S.boxes.length, boxedQty()) : t('noBoxes')), edit('label'));
       if (!S.背番号) issues.push({ text: t('noProduct'), tab: 'kensa' });
-      else if (ng > rc.qty) issues.push({ text: t('ngOver'), tab: 'kensa' });
+      else if (ngOverInfo()) issues.push({ text: t('ngOver'), tab: 'kensa' });
       if (spareTotal()) issues.push({ text: t('spareNotPrinted', spareTotal()), tab: 'label', warn: true });
     }
     html += row('sumPhoto', esc(S.photos.length ? t('defPhotoCount', S.photos.length) : t('photoNo')), edit('images'));
@@ -1886,6 +1890,18 @@
     var ng = Object.keys(per).reduce(function (n, id) { return n + num(per[id]); }, 0);
     if (!hasEarlier) { received = rc.qty; ng = ngTotal(); }
     return { received: received, ng: ng, good: Math.max(0, received - ng), perDefect: per, hasEarlier: hasEarlier, rc: rc };
+  }
+  // NG can never be more than the pieces: whole run, received + spare (used on labels + waiting). null = fine
+  function ngOverInfo() {
+    if (BOXMODE) return null;
+    var rv = runView(), sp = num(S.spareUsed) + spareTotal();
+    return rv.ng > rv.received + sp ? { ng: rv.ng, have: rv.received + sp, spare: sp } : null;
+  }
+  async function blockNgOver() {
+    var o = ngOverInfo(); if (!o) return false;
+    await modal(t('ngOver'), esc(t('ngOverText', o.ng, o.have, o.spare)), [{ label: t('back'), kind: 'primary', value: true }]);
+    goTab('kensa');
+    return true;
   }
   function boxable() { return goodQty() + num(S.spareUsed) + spareTotal() + num(S.carriedUnboxed) + correctionTotal(); }
   function unboxed() { return Math.max(0, boxable() - boxedQty()); }
@@ -2601,6 +2617,7 @@
     await photosReady;
     var why = handoverBlocked();
     if (why) return toast(why, 5000);
+    if (await blockNgOver()) return;
     var rc = receivedInfo();
     var ok = await modal(t('hoTitle'), t('hoText', rc.qty, ngTotal(), S.boxes.length, unboxed()),
       [{ label: t('hoGo'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
@@ -2628,11 +2645,8 @@
     await photosReady;
     var lv = view.live;
     if (S.runId && !S.finalPress && !cutterReset() && (!lv || (lv.runId && lv.runId !== S.runId))) { busy(true, t('saving')); await fetchFinalPress(true); busy(false); }
+    if (await blockNgOver()) return;
     var rc = receivedInfo(), ng = ngTotal();
-    if (ng > rc.qty) {
-      var go = await modal(t('ngOver'), '', [{ label: t('ok'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
-      if (!go) return;
-    }
     var live = view.live;
     if (live && (!S.runId || live.runId === S.runId) && !S.finalPress) {
       var go2 = await modal(t('cutterRunning'), '', [{ label: t('yes'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
