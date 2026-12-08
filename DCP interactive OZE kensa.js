@@ -323,6 +323,20 @@
   // in 検査者; the server answers the layout (saiPending for new staff, else final) and the label shows the mark.
   // Server unreachable -> no stage, no mark: the label stays a plain press label (never a wrong 検査済).
   var MARKS_KEY = function () { return prefix() + 'ozeKensaMarks'; };
+  // Templates with a "mark" text field: 再検査待ち prints large there (sample6 on the black bar, SRS3 in the SRS cell)
+  var MARK_FIELD_TEMPLATES = ['sample6.lbx', 'SRS3.lbx'];
+  function markToSetsubi(query) {
+    var m = /(?:^|&)text_mark=([^&]*)/.exec(query || '');
+    if (!m) return query;
+    var mark = ''; try { mark = decodeURIComponent(m[1]); } catch (e) { mark = m[1]; }
+    query = query.replace(/(^|&)text_mark=[^&]*/, '').replace(/^&/, '');
+    if (!mark) return query;
+    return query.replace(/(^|&)text_setsubi=([^&]*)/, function (all, pre, v) {
+      var name = ''; try { name = decodeURIComponent(v); } catch (e) { name = v; }
+      if (name.indexOf(mark) === 0) return all;
+      return pre + 'text_setsubi=' + encodeURIComponent(mark + (name ? ' ' + name : ''));
+    });
+  }
   function readMarks() { try { return JSON.parse(localStorage.getItem(MARKS_KEY()) || '{}') || {}; } catch (e) { return {}; } }
   function saveMark(boxId, mark) {
     var m = readMarks(); m[boxId] = mark;
@@ -373,7 +387,11 @@
           var qr = m ? decodeURIComponent(m[1]) : '';
           var boxId = qr.split(',')[2] || '';
           var mark = boxId ? readMarks()[boxId] : '';
-          if (mark) {
+          var fm = /(?:^|&)filename=([^&]*)/.exec(query || '');
+          var tplName = ''; try { tplName = fm ? decodeURIComponent(fm[1]) : ''; } catch (e) { }
+          if (mark === '再検査待ち' && MARK_FIELD_TEMPLATES.indexOf(tplName) >= 0 && !/(?:^|&)text_mark=/.test(query)) {
+            query += '&text_mark=' + encodeURIComponent(mark);   // printed large in the template's own "mark" field
+          } else if (mark) {
             query = query.replace(/&text_setsubi=([^&]*)/, function (all, v) {
               var name = ''; try { name = decodeURIComponent(v); } catch (e) { name = v; }
               if (name.indexOf(mark) === 0) return all;
@@ -386,6 +404,14 @@
       sp.__ozeKensa = true;
       window.sendBrotherPrint = sp;
       try { sendBrotherPrint = sp; } catch (e) { }
+    }
+    // Smooth Print uses the tablet's own .lbx, which may have no "mark" field: put the mark back in front of the box ID
+    if (typeof window.sendSmoothPrint === 'function' && !window.sendSmoothPrint.__ozeKensa) {
+      var origSmooth = window.sendSmoothPrint;
+      var ss = function (query) { return origSmooth.call(this, markToSetsubi(query)); };
+      ss.__ozeKensa = true;
+      window.sendSmoothPrint = ss;
+      try { sendSmoothPrint = ss; } catch (e) { }
     }
   }
   /* ====================================================================== */

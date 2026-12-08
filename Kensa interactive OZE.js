@@ -2002,6 +2002,8 @@
   function boxable() { return goodQty() + num(S.spareUsed) + spareTotal() + num(S.carriedUnboxed) + correctionTotal(); }
   function unboxed() { return Math.max(0, boxable() - boxedQty()); }
   function layoutText(l) { return t(l === 'final' ? 'layFinal' : l === 'saiPending' ? 'laySai' : l === 'spare' ? 'laySpare' : 'layNone'); }
+  // printed on the label: always Japanese, whatever the screen language
+  function labelMark(l) { return TXT[l === 'final' ? 'layFinal' : l === 'saiPending' ? 'laySai' : l === 'spare' ? 'laySpare' : 'layNone'][0]; }
   // NG counted since the previous box (per-box defects for the box's kensa stage)
   function defectsSinceLastBox() {
     var out = [], prev = S.ngAtLastBox || {};
@@ -2017,16 +2019,34 @@
     if (seb === 'RA01' || seb === 'RA02') return '311BPlr2.lbx';
     return 'sample6.lbx';
   }
+  // Templates with a "mark" text field (再検査待ち printed large: sample6 on the black bar, SRS3 in the SRS cell).
+  // Other templates, and Smooth Print (the tablet's own .lbx may be the old one), get the mark in front of the box ID.
+  var MARK_FIELD_TEMPLATES = ['sample6.lbx', 'SRS3.lbx'];
+  function markToSetsubi(query) {
+    var m = /(?:^|&)text_mark=([^&]*)/.exec(query);
+    if (!m) return query;
+    var mark = ''; try { mark = decodeURIComponent(m[1]); } catch (e) { mark = m[1]; }
+    query = query.replace(/(^|&)text_mark=[^&]*/, '').replace(/^&/, '');
+    if (!mark) return query;
+    return query.replace(/(^|&)text_setsubi=([^&]*)/, function (all, pre, v) {
+      var name = ''; try { name = decodeURIComponent(v); } catch (e) { name = v; }
+      return pre + 'text_setsubi=' + encodeURIComponent(mark + (name ? ' ' + name : ''));
+    });
+  }
   function buildQuery(qty, boxId, layout, dateText) {
     var L = S.label || {}, date = dateText || S.date || jstDate();
     var qr = (S.品番 || S.背番号) + ',' + qty + (boxId ? ',' + boxId : '');
-    var mark = layoutText(layout === 'none' ? (S.needsSai ? 'saiPending' : 'final') : layout);
+    var lay = layout === 'none' ? (S.needsSai ? 'saiPending' : 'final') : layout;
+    var mark = labelMark(lay);
     var f = {
       filename: templateName(), size: 'RollW62', copies: 1,
       text_品番: S.品番, text_車型: S.モデル, text_収容数: qty, text_背番号: S.背番号, text_RL: L.RL || '',
       text_材料: L.材料 || '', text_色: L.色 || '', text_DateT: date + ' - ' + jstHM(),
       text_setsubi: mark + (boxId ? ' ' + boxId : ''), barcode_barcode: qr
     };
+    if (lay === 'saiPending' && MARK_FIELD_TEMPLATES.indexOf(f.filename) >= 0) {   // 再検査待ち: large, in its own field
+      f.text_mark = mark; f.text_setsubi = boxId || '';
+    }
     return Object.keys(f).map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(f[k] == null ? '' : f[k]); }).join('&');
   }
 
@@ -2115,6 +2135,7 @@
         console.warn('[OZE kensa] print PC failed, Smooth Print:', j.error || res.status);
       } catch (e) { console.warn('[OZE kensa] print PC not reachable, Smooth Print:', e && e.message); }
     }
+    query = markToSetsubi(query);   // Smooth Print: the tablet's .lbx may have no "mark" field
     if (/iphone|ipad|ipod/i.test(navigator.userAgent)) {
       location.href = 'brotherwebprint://print?' + query;
       setTimeout(function () { printState('ok'); }, 2500);
