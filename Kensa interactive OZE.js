@@ -257,6 +257,8 @@
     carriedUnboxed: ['切断者が箱に入れていない良品 {0}', 'Good not boxed by the cutter {0}'],
     carriedTile: ['引継 {0}', 'carried {0}'],
     carriedFix: ['(訂正 −{0})', '(fixed −{0})'],
+    sumThisPart: ['この提出分', 'This record'],
+    thisPartText: ['受入 {0} · 不良 {1} · 良品 {2}', 'received {0} · NG {1} · good {2}'],
     busyTitle: ['別の検査タブレットが使用中です', 'Another inspection tablet is in use'],
     busyText: ['{0} がこの機械で検査中です。', '{0} is inspecting on this machine.'],
     retry: ['再試行', 'Retry'],
@@ -409,7 +411,7 @@
     dcpHoldText: 'Este item está sendo inspecionado no tablet do cortador (aba Inspeção). Aperte 「検査タブレットに戻す」 lá e este tablet continua automaticamente.',
     startAnyway: 'Começar assim mesmo (os dois inspecionam)',
     handbackToast: 'A inspeção voltou do tablet do cortador: continue de onde parou.',
-    carriedLine: 'Partes anteriores: recebido {0} · NG {1}', carriedUnboxed: 'Boas não encaixotadas pelo cortador {0}', carriedTile: 'anterior {0}', carriedFix: '(corrigido −{0})',
+    carriedLine: 'Partes anteriores: recebido {0} · NG {1}', carriedUnboxed: 'Boas não encaixotadas pelo cortador {0}', carriedTile: 'anterior {0}', carriedFix: '(corrigido −{0})', sumThisPart: 'Este registro', thisPartText: 'recebido {0} · NG {1} · boas {2}',
     busyTitle: 'Outro tablet de inspeção está em uso', busyText: '{0} está inspecionando nesta máquina.', retry: 'Tentar de novo',
     staleTitle: 'Há uma inspeção parada em aberto', staleText: 'A inspeção de {0} (boas {1}) parou no meio. Continuar neste tablet?',
     continueIt: 'Continuar', cancel: 'Cancelar', ok: 'OK',
@@ -1602,10 +1604,11 @@
       if (!S.boxes.length) issues.push({ text: t('noneDone'), tab: S.box ? 'kensa' : 'box' });
       if (S.box) issues.push({ text: t('openBoxSubmit'), tab: 'kensa', warn: true });
     } else {
-      var rc = receivedInfo(), ng = ngTotal();
-      html += row('received', rc.qty + ' <small>(' + esc(t(rc.src === 'machine' ? 'srcMachine' : rc.src === 'live' ? 'srcLive' : rc.src === 'dcp' ? 'srcDcp' : rc.src === 'final' ? 'srcFinal' : 'srcWait')) + ')</small>', '') +
-        defectsBlock(ng, counted(S.defects), edit('kensa')) +
-        row('lblGood', '<span style="color:var(--brand)">' + goodQty() + '</span>') +
+      var rc = receivedInfo(), ng = ngTotal(), rv = runView();
+      html += row('received', rv.received + ' <small>(' + esc(t(rc.src === 'machine' ? 'srcMachine' : rc.src === 'live' ? 'srcLive' : rc.src === 'dcp' ? 'srcDcp' : rc.src === 'final' ? 'srcFinal' : 'srcWait')) + ')</small>', '') +
+        defectsBlock(rv.ng, counted(rv.perDefect), edit('kensa')) +
+        row('lblGood', '<span style="color:var(--brand)">' + rv.good + '</span>') +
+        (rv.hasEarlier ? row('sumThisPart', esc(t('thisPartText', rc.qty, ng, goodQty())) + (correctionTotal() ? ' · ' + esc(t('carriedFix', correctionTotal())) : '')) : '') +
         (spareTotal() || num(S.spareUsed) ? row('spareKpi', esc(t('spareUsedN', num(S.spareUsed))) + (spareTotal() ? ' · ' + esc(t('spareWillUse')) + ' ' + spareTotal() : ''), edit('kensa')) : '') +
         row('sumBoxes', esc(S.boxes.length ? t('labelsSub', S.boxes.length, boxedQty()) : t('noBoxes')), edit('label'));
       if (!S.背番号) issues.push({ text: t('noProduct'), tab: 'kensa' });
@@ -1665,7 +1668,8 @@
     else {
       // numbers
       var rc = receivedInfo(), ng = ngTotal();
-      $('vReceived').textContent = rc.qty; $('vNg').textContent = ng; $('vGood').textContent = goodQty();
+      var rv = runView();
+      $('vReceived').textContent = rv.received; $('vNg').textContent = rv.ng; $('vGood').textContent = rv.good;
       renderInlineSpare();
       $('vSrc').textContent = t(rc.src === 'machine' ? 'srcMachine' : rc.src === 'live' ? 'srcLive' : rc.src === 'dcp' ? 'srcDcp' : rc.src === 'final' ? 'srcFinal' : 'srcWait');
       $('vSrc').classList.toggle('est', rc.src === 'machine');
@@ -1871,6 +1875,18 @@
   function boxedQty() { return (S.boxes || []).reduce(function (n, b) { return n + num(b.qty); }, 0); }
   function spareTotal() { return (S.spare || []).reduce(function (n, x) { return n + num(x.qty); }, 0); }
   // pieces that can still go into boxes: good + spare (used or waiting) - already boxed
+  // what the screen shows for an inline run inspected in parts: the WHOLE run (DCP's good so far, every defect tile),
+  // so received / NG / good match the tiles and DCP. The record still holds only this tablet's part (receivedInfo, ngTotal).
+  function runView() {
+    var rc = receivedInfo(), cr = carried(), per = {};
+    var hasEarlier = !BOXMODE && !!(S.taken && S.taken.runId === S.runId && (num(S.taken.qty) || carriedNg()));
+    Object.keys(cr).forEach(function (id) { per[id] = num(cr[id]); });
+    Object.keys(S.defects).forEach(function (id) { per[id] = Math.max(0, num(per[id]) + raw(S.defects[id])); });
+    var received = rc.src === 'wait' && !hasEarlier ? 0 : rc.qty + (hasEarlier ? runOffset() : 0);
+    var ng = Object.keys(per).reduce(function (n, id) { return n + num(per[id]); }, 0);
+    if (!hasEarlier) { received = rc.qty; ng = ngTotal(); }
+    return { received: received, ng: ng, good: Math.max(0, received - ng), perDefect: per, hasEarlier: hasEarlier, rc: rc };
+  }
   function boxable() { return goodQty() + num(S.spareUsed) + spareTotal() + num(S.carriedUnboxed) + correctionTotal(); }
   function unboxed() { return Math.max(0, boxable() - boxedQty()); }
   function layoutText(l) { return t(l === 'final' ? 'layFinal' : l === 'saiPending' ? 'laySai' : l === 'spare' ? 'laySpare' : 'layNone'); }
