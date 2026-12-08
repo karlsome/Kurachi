@@ -738,13 +738,15 @@
   }
   function receivedInfo() {
     var off = runOffset();
-    if (S.finalPress && S.finalPress.total != null) return { qty: Math.max(0, S.finalPress.total - off), src: 'final' };
+    // whole = the run's good count from the cutter (DCP), before what earlier parts already took (off).
+    // It can drop below off when DCP adds 切断不良 after a hand-over: the run then shows that lower number.
+    if (S.finalPress && S.finalPress.total != null) return { qty: Math.max(0, S.finalPress.total - off), whole: num(S.finalPress.total), src: 'final' };
     // a leader's number (DCP silent): used until DCP counts again after it was entered
-    if (manualActive()) return { qty: num(S.manualRecv.qty), src: 'leader' };
+    if (manualActive()) return { qty: num(S.manualRecv.qty), whole: num(S.manualRecv.qty) + off, src: 'leader' };
     // the DCP tablet is the only count source (machine count, or 加工数 typed on DCP); kensa never types it
-    if (S.lastLive && S.lastLive.source === 'listener' && mc.extra > 0 && mcBasis()) return { qty: Math.max(0, num(S.lastLive.good) + mc.extra - off), src: 'machine' };
-    if (S.lastLive && S.lastLive.source !== 'none') return { qty: Math.max(0, num(S.lastLive.good) - off), src: S.lastLive.source === 'manual' ? 'dcp' : 'live' };
-    return { qty: 0, src: 'wait' };
+    if (S.lastLive && S.lastLive.source === 'listener' && mc.extra > 0 && mcBasis()) { var w1 = num(S.lastLive.good) + mc.extra; return { qty: Math.max(0, w1 - off), whole: w1, src: 'machine' }; }
+    if (S.lastLive && S.lastLive.source !== 'none') return { qty: Math.max(0, num(S.lastLive.good) - off), whole: num(S.lastLive.good), src: S.lastLive.source === 'manual' ? 'dcp' : 'live' };
+    return { qty: 0, whole: off, src: 'wait' };
   }
   /* ---------------- counting on while the cutter tablet sleeps ----------------
      DCP sends, with each count, the listener readings (cycles_total per machine) it made that count from. While that
@@ -1980,7 +1982,7 @@
     var hasEarlier = !BOXMODE && !!(S.taken && S.taken.runId === S.runId && (num(S.taken.qty) || carriedNg()));
     Object.keys(cr).forEach(function (id) { per[id] = num(cr[id]); });
     Object.keys(S.defects).forEach(function (id) { per[id] = Math.max(0, num(per[id]) + raw(S.defects[id])); });
-    var received = rc.src === 'wait' && !hasEarlier ? 0 : rc.qty + (hasEarlier ? runOffset() : 0);
+    var received = rc.src === 'wait' && !hasEarlier ? 0 : hasEarlier ? Math.max(0, num(rc.whole)) : rc.qty;
     var ng = Object.keys(per).reduce(function (n, id) { return n + num(per[id]); }, 0);
     if (!hasEarlier) { received = rc.qty; ng = ngTotal(); }
     return { received: received, ng: ng, good: Math.max(0, received - ng), perDefect: per, hasEarlier: hasEarlier, rc: rc };
