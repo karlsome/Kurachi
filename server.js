@@ -15150,7 +15150,7 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
     const masterDb = client.db(DB_NAME);
     const submittedDb = client.db('submittedDB');
 
-    const [cycleDocs, setsubiDocs, logDocs, pressDocs, goalRows, recentEquipment] = await Promise.all([
+    const [cycleDocs, setsubiDocs, logDocs, pressDocs, goalRows, recentEquipment, planDocs] = await Promise.all([
       masterDb.collection('cycleCountDB').find({ factory }).toArray(),
       masterDb.collection(CHECK_FORM_EQUIPMENT_COLLECTION)
         .find({ 工場: factory, _archived: { $ne: true } })
@@ -15173,6 +15173,11 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
         .aggregate([{ $match: { 工場: factory, Date: { $gte: recentSince } } }, { $group: { _id: '$設備' } }])
         .toArray()
         .then((rows) => rows.map((r) => r._id).filter(Boolean)),
+      // Today's production plan: which machines the goal was planned on (the goal % counts only those)
+      submittedDb.collection('productionPlansDB')
+        .find({ factory, date: productionDate })
+        .project({ 'products.equipment': 1 })
+        .toArray(),
     ]);
     const recentlyUsedIds = new Set(recentEquipment.flatMap((e) => splitDigitalTwinEquipment(e)));
 
@@ -15708,6 +15713,9 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
       idleThresholdMinutes: DIGITAL_TWIN_IDLE_MS / 60000,
       hasCycleSensors: machineList.some((m) => m.hasCycleSensor),
       goal: goalRows[0]?.target || 0,
+      // Machines in today's plan ("OZNC01,OZNC18" -> both); empty = no plan with machines -> the UI counts every machine
+      plannedMachines: [...new Set(planDocs.flatMap((p) => (p.products || [])
+        .flatMap((x) => String(x.equipment || '').split(',').map((id) => id.trim().toUpperCase()).filter(Boolean))))].sort(),
       machines: machineList,
     });
   } catch (error) {
