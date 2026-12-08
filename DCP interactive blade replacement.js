@@ -4,8 +4,10 @@
 
    - Maintenance tab gets a 「刃物交換 / Blade replacement」 button (only when every machine of the tablet is
      setsubiDB machineType "CNC", same rule as isPressMachine()).
-   - It opens a full-screen picker: machine (paired tablets only, e.g. OZNC04,OZNC06), heads (SP4 / SP6 / SP3),
-     and one blade per head from Sasaki_Coating_MasterDB.NCBladeDB (thumbnail cards).
+   - It opens a step-by-step picker (a tap only highlights, OK moves on, Back goes back):
+     machine (paired tablets only, e.g. OZNC04,OZNC06) → heads (SP4 / SP6 / SP3, one or more) →
+     one step per head to pick its blade from Sasaki_Coating_MasterDB.NCBladeDB (thumbnail cards,
+     preloaded in the background when the tablet opens).
      SP4 starts on E21-1 and SP6 on Z045a; SP3 has no default.
    - 「開始」 saves the choice (localStorage, reload proof) and starts the normal maintenance timer. When the
      timer ends, showQuickMaintenanceReasonModal skips the reason list and saves the record as
@@ -75,13 +77,27 @@
         }).sort(function (a, b) { return a.name.localeCompare(b.name, 'ja', { numeric: true }); });
         try { localStorage.setItem(BLADE_CACHE_KEY, JSON.stringify(slim)); } catch (e) { }
         bladeList = slim;
+        preloadThumbs(slim);
         return slim;
       })
       .catch(function (err) {
         console.warn('NCBladeDB load failed, using cache', err);
         bladeList = readCachedBlades() || [];
+        preloadThumbs(bladeList);
         return bladeList;
       });
+  }
+
+  // Pictures are fetched once in the background so the blade step shows them at once
+  var preloaded = {};
+  function preloadThumbs(list) {
+    (list || []).forEach(function (b) {
+      if (!b.imageURL || preloaded[b.imageURL]) return;
+      var img = new Image();
+      img.decoding = 'async';
+      img.src = b.imageURL;
+      preloaded[b.imageURL] = img;
+    });
   }
 
   // ── styles ─────────────────────────────────────────────────────────────────────
@@ -89,38 +105,36 @@
     if (document.getElementById('brp-styles')) return;
     var css = [
       '.brp-overlay{position:fixed;inset:0;background:rgba(15,23,42,.6);z-index:10001;display:flex;align-items:stretch;justify-content:center;padding:16px;box-sizing:border-box;font-family:"Nunito Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;}',
-      '.brp-sheet{background:#fff;border-radius:18px;width:100%;max-width:900px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 12px 48px rgba(0,0,0,.25);}',
+      '.brp-sheet{background:#fff;border-radius:18px;width:100%;max-width:900px;max-height:100%;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 12px 48px rgba(0,0,0,.25);}',
       '.brp-head{display:flex;align-items:center;justify-content:space-between;padding:18px 22px;border-bottom:1px solid #E5E7EB;}',
       '.brp-title{font-size:1.35rem;font-weight:800;color:#1F2733;}',
       '.brp-x{width:56px;height:56px;border:none;background:#F3F4F6;border-radius:14px;display:flex;align-items:center;justify-content:center;color:#374151;cursor:pointer;}',
-      '.brp-body{flex:1;overflow-y:auto;padding:18px 22px 8px;-webkit-overflow-scrolling:touch;}',
-      '.brp-step{margin-bottom:22px;}',
-      '.brp-label{font-size:1rem;font-weight:800;color:#374151;margin-bottom:10px;display:flex;align-items:center;gap:8px;}',
-      '.brp-num{width:28px;height:28px;border-radius:50%;background:#2E6FF2;color:#fff;font-size:.9rem;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;}',
-      '.brp-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;}',
-      '.brp-tile{min-height:84px;border:2px solid #D1D5DB;background:#fff;border-radius:14px;padding:12px;font-family:inherit;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;color:#1F2733;-webkit-tap-highlight-color:transparent;touch-action:manipulation;transition:background .12s,border-color .12s;}',
-      '.brp-tile:active{transform:scale(.98);}',
-      '.brp-tile .brp-big{font-size:1.5rem;font-weight:800;}',
-      '.brp-tile .brp-small{font-size:.85rem;color:#6B7280;font-weight:600;}',
-      '.brp-tile.on{border-color:#2E6FF2;background:#E8F0FE;color:#1D4ED8;}',
-      '.brp-tile.on .brp-small{color:#1D4ED8;}',
-      '.brp-check{display:none;}',
-      '.brp-tile.on .brp-check{display:inline-flex;}',
-      '.brp-head-block{border:1.5px solid #E5E7EB;border-radius:14px;padding:14px;margin-bottom:12px;background:#F9FAFB;}',
-      '.brp-head-name{font-size:1.1rem;font-weight:800;color:#1F2733;margin-bottom:10px;}',
-      '.brp-blades{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px;}',
-      '.brp-blade{border:2px solid #D1D5DB;background:#fff;border-radius:14px;padding:8px;font-family:inherit;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:6px;-webkit-tap-highlight-color:transparent;touch-action:manipulation;position:relative;}',
-      '.brp-blade img,.brp-blade .brp-noimg{width:100%;height:104px;object-fit:contain;border-radius:10px;background:#F3F4F6;}',
-      '.brp-blade .brp-bname{font-size:1.05rem;font-weight:800;color:#1F2733;}',
-      '.brp-blade.on{border-color:#2E6FF2;background:#E8F0FE;box-shadow:0 0 0 2px #2E6FF2 inset;}',
-      '.brp-blade .brp-tick{position:absolute;top:6px;right:6px;width:30px;height:30px;border-radius:50%;background:#2E6FF2;color:#fff;display:none;align-items:center;justify-content:center;}',
-      '.brp-blade.on .brp-tick{display:flex;}',
-      '.brp-empty{padding:16px;color:#6B7280;font-size:.95rem;}',
+      '.brp-body{flex:1;overflow-y:auto;padding:22px;-webkit-overflow-scrolling:touch;}',
+      '.brp-stepno{font-size:.85rem;font-weight:800;color:#2E6FF2;letter-spacing:.02em;margin-bottom:2px;}',
+      '.brp-q{font-size:1.4rem;font-weight:800;color:#1F2733;margin-bottom:18px;line-height:1.3;}',
+      '.brp-q span{display:block;font-size:1rem;font-weight:700;color:#6B7280;margin-top:2px;}',
+      '.brp-grid{display:grid;gap:14px;}',
+      '.brp-grid-2{grid-template-columns:repeat(2,1fr);}',
+      '.brp-grid-3{grid-template-columns:repeat(3,1fr);}',
+      '.brp-grid-blades{grid-template-columns:repeat(auto-fill,minmax(170px,1fr));}',
+      '.brp-card{position:relative;min-height:120px;border:2px solid #D1D5DB;background:#fff;border-radius:16px;padding:14px;font-family:inherit;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:#1F2733;-webkit-tap-highlight-color:transparent;touch-action:manipulation;transition:background .1s,border-color .1s;}',
+      '.brp-card:active{transform:scale(.98);}',
+      '.brp-card .brp-big{font-size:1.8rem;font-weight:800;}',
+      '.brp-card .brp-small{font-size:.9rem;color:#6B7280;font-weight:700;}',
+      '.brp-card.on{border-color:#2E6FF2;background:#E8F0FE;color:#1D4ED8;box-shadow:0 0 0 2px #2E6FF2 inset;}',
+      '.brp-card.on .brp-small{color:#1D4ED8;}',
+      '.brp-tick{position:absolute;top:8px;right:8px;width:32px;height:32px;border-radius:50%;background:#2E6FF2;color:#fff;display:none;align-items:center;justify-content:center;}',
+      '.brp-card.on .brp-tick{display:flex;}',
+      '.brp-blade{padding:10px;justify-content:flex-start;}',
+      '.brp-thumb{display:block;width:100%;aspect-ratio:5/3;border-radius:10px;background:#E5E7EB;overflow:hidden;}',
+      '.brp-thumb img{width:100%;height:100%;object-fit:contain;display:block;}',
+      '.brp-bname{font-size:1.2rem;font-weight:800;}',
+      '.brp-empty{padding:16px;color:#6B7280;font-size:1rem;}',
       '.brp-foot{border-top:1px solid #E5E7EB;padding:14px 22px;display:flex;flex-direction:column;gap:10px;background:#fff;}',
-      '.brp-summary{font-size:.95rem;color:#374151;font-weight:700;min-height:1.2em;}',
-      '.brp-missing{color:#B45309;}',
+      '.brp-summary{font-size:1rem;color:#374151;font-weight:800;min-height:1.3em;}',
       '.brp-actions{display:flex;gap:12px;}',
-      '.brp-btn{flex:1;min-height:64px;border-radius:14px;font-family:inherit;font-size:1.15rem;font-weight:800;cursor:pointer;border:2px solid transparent;touch-action:manipulation;}',
+      '.brp-btn{flex:1;min-height:68px;border-radius:14px;font-family:inherit;font-size:1.25rem;font-weight:800;cursor:pointer;border:2px solid transparent;touch-action:manipulation;line-height:1.15;}',
+      '.brp-btn .brp-sub{font-size:.85rem;font-weight:700;}',
       '.brp-cancel{flex:0 0 32%;background:#F3F4F6;color:#374151;border-color:#D1D5DB;}',
       '.brp-go{background:#2E6FF2;color:#fff;}',
       '.brp-go:disabled{background:#9CA3AF;cursor:not-allowed;}',
@@ -139,8 +153,10 @@
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 
-  // ── picker ─────────────────────────────────────────────────────────────────────
-  // opts.mode: 'start' (then start the maintenance timer) | 'save' (time already measured: startStr/endStr)
+  // ── picker (step by step, like the rest of DCP) ────────────────────────────────
+  // Steps: [machine (paired tablets only)] → heads → one blade step per chosen head.
+  // A tap only highlights; OK moves on. The last OK starts the timer ('start') or saves ('save').
+  // opts.mode: 'start' | 'save' (time already measured: opts.startStr / opts.endStr)
   function openPicker(opts) {
     opts = opts || {};
     injectStyles();
@@ -149,135 +165,166 @@
     var state = {
       machines: needMachine ? [] : machines.slice(),
       heads: [],          // chosen heads, in HEADS order
-      blade: {}           // head -> blade name
+      blade: {},          // head -> blade name
+      step: 0
     };
+
+    function steps() {
+      var list = [];
+      if (needMachine) list.push({ kind: 'machine' });
+      list.push({ kind: 'heads' });
+      state.heads.forEach(function (h) { list.push({ kind: 'blade', head: h }); });
+      return list;
+    }
 
     var ov = document.createElement('div');
     ov.className = 'brp-overlay';
     ov.id = 'bladeReplacementPicker';
     ov.innerHTML =
       '<div class="brp-sheet" role="dialog" aria-modal="true">' +
-      '  <div class="brp-head"><div class="brp-title">刃物交換 / Blade replacement</div>' +
+      '  <div class="brp-head"><div><div class="brp-stepno"></div><div class="brp-title">刃物交換 / Blade replacement</div></div>' +
       '    <button type="button" class="brp-x" data-act="close" aria-label="close">' + ICON_X + '</button></div>' +
       '  <div class="brp-body"></div>' +
       '  <div class="brp-foot"><div class="brp-summary"></div>' +
       '    <div class="brp-actions">' +
-      '      <button type="button" class="brp-btn brp-cancel" data-act="close">キャンセル<br><span style="font-size:.85rem;font-weight:700">Cancel</span></button>' +
-      '      <button type="button" class="brp-btn brp-go" data-act="go"></button>' +
+      '      <button type="button" class="brp-btn brp-cancel" data-act="back"></button>' +
+      '      <button type="button" class="brp-btn brp-go" data-act="ok"></button>' +
       '    </div></div>' +
       '</div>';
     document.body.appendChild(ov);
     var body = ov.querySelector('.brp-body');
-    var go = ov.querySelector('[data-act="go"]');
+    var okBtn = ov.querySelector('[data-act="ok"]');
+    var backBtn = ov.querySelector('[data-act="back"]');
+    var stepNo = ov.querySelector('.brp-stepno');
     var summary = ov.querySelector('.brp-summary');
-    go.innerHTML = opts.mode === 'save'
-      ? '保存 / Save'
-      : '開始 / Start maintenance timer';
 
     function bladeByName(name) { return (bladeList || []).find(function (b) { return b.name === name; }) || null; }
+    function current() { return steps()[state.step]; }
 
-    function render() {
+    // Whole step is drawn once; taps only toggle classes (pictures never reload)
+    function renderStep() {
+      var list = steps();
+      var st = list[state.step];
+      // Only the current number: the total grows once the heads are chosen
+      stepNo.textContent = 'ステップ ' + (state.step + 1) + '  ·  Step ' + (state.step + 1);
       var html = '';
-      var n = 1;
-      if (needMachine) {
-        html += '<div class="brp-step"><div class="brp-label"><span class="brp-num">' + (n++) + '</span>どの機械？ / Which machine?</div><div class="brp-row">';
+      if (st.kind === 'machine') {
+        html += '<div class="brp-q">どの機械の刃物を交換しましたか？<span>Which machine? (one or both)</span></div><div class="brp-grid brp-grid-2">';
         machines.forEach(function (m) {
-          var on = state.machines.indexOf(m) >= 0;
-          html += '<button type="button" class="brp-tile' + (on ? ' on' : '') + '" data-machine="' + esc(m) + '"><span class="brp-big">' + esc(m) + '</span>' +
-            '<span class="brp-small"><span class="brp-check">' + ICON_TICK + '</span>' + (on ? '選択中 / Selected' : 'タップ / Tap') + '</span></button>';
-        });
-        html += '</div></div>';
-      }
-      html += '<div class="brp-step"><div class="brp-label"><span class="brp-num">' + (n++) + '</span>交換するヘッド（複数可） / Heads replaced (one or more)</div><div class="brp-row">';
-      HEADS.forEach(function (h) {
-        var on = state.heads.indexOf(h) >= 0;
-        html += '<button type="button" class="brp-tile' + (on ? ' on' : '') + '" data-head="' + h + '"><span class="brp-big">' + h + '</span>' +
-          '<span class="brp-small"><span class="brp-check">' + ICON_TICK + '</span>' + esc(on ? (state.blade[h] || '刃物を選択 / Pick blade') : (HEAD_HINT[h] || 'タップ / Tap')) + '</span></button>';
-      });
-      html += '</div></div>';
-
-      if (state.heads.length) {
-        html += '<div class="brp-step"><div class="brp-label"><span class="brp-num">' + (n++) + '</span>使用した刃物 / Blade used</div>';
-        state.heads.forEach(function (h) {
-          html += '<div class="brp-head-block"><div class="brp-head-name">' + h + ' の刃物 / Blade for ' + h + '</div>';
-          if (bladeList === null) {
-            html += '<div class="brp-empty">読み込み中... / Loading...</div>';
-          } else if (!bladeList.length) {
-            html += '<div class="brp-empty">刃物マスタを読み込めません / Could not load the blade list</div>';
-          } else {
-            html += '<div class="brp-blades">';
-            bladeList.forEach(function (b) {
-              var on = state.blade[h] === b.name;
-              html += '<button type="button" class="brp-blade' + (on ? ' on' : '') + '" data-pick-head="' + h + '" data-blade="' + esc(b.name) + '">' +
-                '<span class="brp-tick">' + ICON_TICK + '</span>' +
-                (b.imageURL ? '<img src="' + esc(b.imageURL) + '" alt="" loading="lazy">' : '<div class="brp-noimg"></div>') +
-                '<span class="brp-bname">' + esc(b.name) + '</span></button>';
-            });
-            html += '</div>';
-          }
-          html += '</div>';
+          html += '<button type="button" class="brp-card' + (state.machines.indexOf(m) >= 0 ? ' on' : '') + '" data-machine="' + esc(m) + '">' +
+            '<span class="brp-tick">' + ICON_TICK + '</span><span class="brp-big">' + esc(m) + '</span></button>';
         });
         html += '</div>';
+      } else if (st.kind === 'heads') {
+        html += '<div class="brp-q">どのヘッドを交換しましたか？<span>Which heads? (one or more)</span></div><div class="brp-grid brp-grid-3">';
+        HEADS.forEach(function (h) {
+          html += '<button type="button" class="brp-card' + (state.heads.indexOf(h) >= 0 ? ' on' : '') + '" data-head="' + h + '">' +
+            '<span class="brp-tick">' + ICON_TICK + '</span><span class="brp-big">' + h + '</span>' +
+            (HEAD_HINT[h] ? '<span class="brp-small">' + esc(HEAD_HINT[h]) + '</span>' : '') + '</button>';
+        });
+        html += '</div>';
+      } else {
+        var h = st.head;
+        if (!state.blade[h] && HEAD_DEFAULT[h] && bladeByName(HEAD_DEFAULT[h])) state.blade[h] = HEAD_DEFAULT[h];
+        html += '<div class="brp-q">' + h + ' に付けた刃物は？<span>Which blade did you put on ' + h + '?</span></div>';
+        if (bladeList === null) {
+          html += '<div class="brp-empty">読み込み中... / Loading...</div>';
+        } else if (!bladeList.length) {
+          html += '<div class="brp-empty">刃物マスタを読み込めません / Could not load the blade list</div>';
+        } else {
+          html += '<div class="brp-grid brp-grid-blades">';
+          bladeList.forEach(function (b) {
+            html += '<button type="button" class="brp-card brp-blade' + (state.blade[h] === b.name ? ' on' : '') + '" data-blade="' + esc(b.name) + '">' +
+              '<span class="brp-tick">' + ICON_TICK + '</span>' +
+              '<span class="brp-thumb">' + (b.imageURL ? '<img src="' + esc(b.imageURL) + '" alt="" loading="lazy" decoding="async" width="200" height="120">' : '') + '</span>' +
+              '<span class="brp-bname">' + esc(b.name) + '</span></button>';
+          });
+          html += '</div>';
+        }
       }
       body.innerHTML = html;
+      body.scrollTop = 0;
       updateFooter();
     }
 
-    function missing() {
-      if (needMachine && !state.machines.length) return '機械を選んでください / Choose the machine';
-      if (!state.heads.length) return 'ヘッドを選んでください / Choose SP4, SP6 or SP3';
-      var noBlade = state.heads.filter(function (h) { return !state.blade[h]; });
-      if (noBlade.length) return noBlade.join(', ') + ' の刃物を選んでください / Pick the blade for ' + noBlade.join(', ');
-      return '';
+    function stepDone(st) {
+      if (st.kind === 'machine') return state.machines.length > 0;
+      if (st.kind === 'heads') return state.heads.length > 0;
+      return Boolean(state.blade[st.head]);
+    }
+
+    function choiceSoFar() {
+      return {
+        machines: needMachine ? state.machines : [],
+        blades: state.heads.filter(function (h) { return state.blade[h]; }).map(function (h) { return { head: h, bladeName: state.blade[h] }; })
+      };
     }
 
     function updateFooter() {
-      var m = missing();
-      go.disabled = Boolean(m);
-      if (m) {
-        summary.innerHTML = '<span class="brp-missing">' + esc(m) + '</span>';
-      } else {
-        summary.textContent = bladeSummaryText({
-          machines: needMachine ? state.machines : [],
-          blades: state.heads.map(function (h) { return { head: h, bladeName: state.blade[h] }; })
-        });
-      }
+      var list = steps();
+      var st = list[state.step];
+      var last = state.step === list.length - 1 && st.kind === 'blade';
+      okBtn.disabled = !stepDone(st);
+      okBtn.innerHTML = last
+        ? (opts.mode === 'save' ? '保存 / Save' : '開始 / Start timer')
+        : 'OK';
+      backBtn.innerHTML = state.step === 0
+        ? 'キャンセル<br><span class="brp-sub">Cancel</span>'
+        : '戻る<br><span class="brp-sub">Back</span>';
+      var parts = [];
+      if (needMachine && state.machines.length) parts.push(state.machines.join(', '));
+      var chosen = choiceSoFar().blades.map(function (b) { return b.head + ' ' + b.bladeName; });
+      if (chosen.length) parts.push(chosen.join(', '));
+      else if (state.heads.length) parts.push(state.heads.join(', '));
+      summary.textContent = parts.join('  ·  ');
     }
 
     function close() { if (ov.parentNode) ov.parentNode.removeChild(ov); }
 
+    function toggleCard(card, on) { card.classList.toggle('on', on); }
+
     ov.addEventListener('click', function (e) {
       var t = e.target.closest('button');
       if (!t || !ov.contains(t)) return;
-      if (t.dataset.act === 'close') { close(); return; }
-      if (t.dataset.act === 'go') { finish(); return; }
+      var act = t.dataset.act;
+      if (act === 'close') { close(); return; }
+      if (act === 'back') {
+        if (state.step === 0) { close(); return; }
+        state.step--;
+        renderStep();
+        return;
+      }
+      if (act === 'ok') {
+        if (!stepDone(current())) return;
+        if (state.step < steps().length - 1) { state.step++; renderStep(); return; }
+        finish();
+        return;
+      }
       if (t.dataset.machine) {
         var m = t.dataset.machine, i = state.machines.indexOf(m);
         if (i >= 0) state.machines.splice(i, 1); else state.machines.push(m);
         state.machines.sort(function (a, b) { return machines.indexOf(a) - machines.indexOf(b); });
-        render();
+        toggleCard(t, i < 0);
+        updateFooter();
         return;
       }
       if (t.dataset.head) {
-        var h = t.dataset.head, j = state.heads.indexOf(h);
-        if (j >= 0) {
-          state.heads.splice(j, 1);
-        } else {
-          state.heads.push(h);
-          state.heads.sort(function (a, b) { return HEADS.indexOf(a) - HEADS.indexOf(b); });
-          if (!state.blade[h] && HEAD_DEFAULT[h] && bladeByName(HEAD_DEFAULT[h])) state.blade[h] = HEAD_DEFAULT[h];
-        }
-        render();
+        var hd = t.dataset.head, j = state.heads.indexOf(hd);
+        if (j >= 0) state.heads.splice(j, 1); else state.heads.push(hd);
+        state.heads.sort(function (a, b) { return HEADS.indexOf(a) - HEADS.indexOf(b); });
+        toggleCard(t, j < 0);
+        updateFooter();
         return;
       }
-      if (t.dataset.pickHead) {
-        state.blade[t.dataset.pickHead] = t.dataset.blade;
-        render();
+      if (t.dataset.blade) {
+        var head = current().head;
+        state.blade[head] = t.dataset.blade;
+        body.querySelectorAll('[data-blade]').forEach(function (c) { toggleCard(c, c === t); });
+        updateFooter();
       }
     });
 
     function finish() {
-      if (missing()) return;
       var choice = {
         blades: state.heads.map(function (h) {
           var b = bladeByName(state.blade[h]);
@@ -301,14 +348,10 @@
       }
     }
 
-    render();
+    renderStep();
     if (bladeList === null || !bladeList.length) {
       loadBlades().then(function () {
-        if (!ov.parentNode) return;
-        state.heads.forEach(function (h) {
-          if (!state.blade[h] && HEAD_DEFAULT[h] && bladeByName(HEAD_DEFAULT[h])) state.blade[h] = HEAD_DEFAULT[h];
-        });
-        render();
+        if (ov.parentNode && current().kind === 'blade') renderStep();
       });
     }
   }
