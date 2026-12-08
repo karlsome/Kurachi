@@ -329,7 +329,7 @@
     var m = /(?:^|&)text_mark=([^&]*)/.exec(query || '');
     if (!m) return query;
     var mark = ''; try { mark = decodeURIComponent(m[1]); } catch (e) { mark = m[1]; }
-    query = query.replace(/(^|&)text_mark=[^&]*/, '').replace(/^&/, '');
+    query = query.replace(/(^|&)text_mark(box)?=[^&]*/g, '').replace(/^&/, '');
     if (!mark) return query;
     return query.replace(/(^|&)text_setsubi=([^&]*)/, function (all, pre, v) {
       var name = ''; try { name = decodeURIComponent(v); } catch (e) { name = v; }
@@ -390,7 +390,7 @@
           var fm = /(?:^|&)filename=([^&]*)/.exec(query || '');
           var tplName = ''; try { tplName = fm ? decodeURIComponent(fm[1]) : ''; } catch (e) { }
           if (mark === '再検査待ち' && MARK_FIELD_TEMPLATES.indexOf(tplName) >= 0 && !/(?:^|&)text_mark=/.test(query)) {
-            query += '&text_mark=' + encodeURIComponent(mark);   // printed large in the template's own "mark" field
+            query += '&text_mark=' + encodeURIComponent(mark) + '&text_markbox=%20';   // own field + sign/hanko box
           } else if (mark) {
             query = query.replace(/&text_setsubi=([^&]*)/, function (all, v) {
               var name = ''; try { name = decodeURIComponent(v); } catch (e) { name = v; }

@@ -2019,14 +2019,15 @@
     if (seb === 'RA01' || seb === 'RA02') return '311BPlr2.lbx';
     return 'sample6.lbx';
   }
-  // Templates with a "mark" text field (再検査待ち printed large: sample6 on the black bar, SRS3 in the SRS cell).
+  // Templates with a "mark" text field + "markbox" (a box for the re-inspector's name / inkan): 再検査待ち on
+  // sample6's black bar, SRS3's SRS cell. The box prints only when markbox is sent (brotherPrinterSend.py 1.5.3).
   // Other templates, and Smooth Print (the tablet's own .lbx may be the old one), get the mark in front of the box ID.
   var MARK_FIELD_TEMPLATES = ['sample6.lbx', 'SRS3.lbx'];
   function markToSetsubi(query) {
     var m = /(?:^|&)text_mark=([^&]*)/.exec(query);
     if (!m) return query;
     var mark = ''; try { mark = decodeURIComponent(m[1]); } catch (e) { mark = m[1]; }
-    query = query.replace(/(^|&)text_mark=[^&]*/, '').replace(/^&/, '');
+    query = query.replace(/(^|&)text_mark(box)?=[^&]*/g, '').replace(/^&/, '');
     if (!mark) return query;
     return query.replace(/(^|&)text_setsubi=([^&]*)/, function (all, pre, v) {
       var name = ''; try { name = decodeURIComponent(v); } catch (e) { name = v; }
@@ -2045,7 +2046,7 @@
       text_setsubi: mark + (boxId ? ' ' + boxId : ''), barcode_barcode: qr
     };
     if (lay === 'saiPending' && MARK_FIELD_TEMPLATES.indexOf(f.filename) >= 0) {   // 再検査待ち: large, in its own field
-      f.text_mark = mark; f.text_setsubi = boxId || '';
+      f.text_mark = mark; f.text_markbox = ' '; f.text_setsubi = boxId || '';   // markbox: the sign/hanko box
     }
     return Object.keys(f).map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(f[k] == null ? '' : f[k]); }).join('&');
   }
