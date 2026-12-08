@@ -12,6 +12,8 @@
 //   node scripts/replace-nc-type-from-folder.js --type 1h_25 --dir "<folder>"            dry run (writes nothing)
 //   node scripts/replace-nc-type-from-folder.js --type 1h_25 --dir "<folder>" --apply    do it
 //   options: --by <uploadedBy>  --parser <path to freyaAdmin2 src/utils/pceParser.js>
+//            --replace-only   skip step 1: only the slots of the folder's 背番号 are replaced (their current version
+//                             goes to _history inside _ncSaveProgram); every other program of the type is left alone
 // Before --apply, the current records (no points) are saved to scripts/nc-backup-<type>-<time>.json.
 const fs = require("fs");
 const path = require("path");
@@ -30,6 +32,7 @@ const APPLY = args.includes("--apply");
 const TYPE = opt("--type");
 const DIR = opt("--dir");
 const BY = opt("--by") || "ranile2 (folder replace)";
+const REPLACE_ONLY = args.includes("--replace-only");
 const PARSER = path.resolve(opt("--parser") || path.join(ROOT, "../freyaAdmin2/src/utils/pceParser.js"));
 if (!/^\d+h_\d{2}$/.test(TYPE || "") || !DIR) {
   console.error('usage: --type 1h_25 --dir "<folder>" [--apply]');
@@ -100,7 +103,7 @@ function loadServerHelpers(client, drive) {
   console.log(`machine type ${TYPE}: ${machines.join(", ") || "(no machines)"}`);
 
   // ---- 1. Remove ----
-  const active = await programs.find(
+  const active = REPLACE_ONLY ? [] : await programs.find(
     { isActive: true, $or: [{ machineType: TYPE }, { machine: { $in: machines } }] }, { projection: { points: 0 } }).toArray();
   if (APPLY) {
     const backup = path.join(ROOT, "scripts", `nc-backup-${TYPE}-${stamp}.json`);
@@ -129,10 +132,10 @@ function loadServerHelpers(client, drive) {
   // Stray files: <x>_<TYPE>.pce in the root and anything in a machine subfolder of this type, not owned by a record
   const ownedIds = new Set(active.map((d) => d.driveFileId).filter(Boolean));
   const stray = [];
-  for (const f of await listChildren(drive, root)) {
+  for (const f of REPLACE_ONLY ? [] : await listChildren(drive, root)) {
     if (f.name.toLowerCase().endsWith(`_${TYPE}.pce`.toLowerCase()) && !ownedIds.has(f.id)) stray.push({ ...f, where: "" });
   }
-  const subfolders = (await listChildren(drive, root, true)).filter((f) => machines.includes(f.name));
+  const subfolders = REPLACE_ONLY ? [] : (await listChildren(drive, root, true)).filter((f) => machines.includes(f.name));
   for (const sf of subfolders) {
     for (const f of await listChildren(drive, sf.id)) if (!ownedIds.has(f.id)) stray.push({ ...f, where: `${sf.name}/` });
   }
@@ -160,6 +163,8 @@ function loadServerHelpers(client, drive) {
       const error = nc._validateScnaNcPoints(parsed.points);
       if (error) throw new Error(error);
       const entry = { name, sebanggo, 工場: item.工場, points: parsed.pointCount, slot: `${sebanggo}_${TYPE}.pce` };
+      const cur = await programs.findOne({ 背番号: sebanggo, machineType: TYPE, machine: null, isActive: true }, { projection: { _id: 1, fileName: 1 } });
+      entry.replaces = cur ? { id: String(cur._id), fileName: cur.fileName } : null;
       if (APPLY) {
         const saved = await nc._ncSaveProgram(database, drive, {
           item, sebanggo, machineType: TYPE, machine: null, fileName: name, buffer,
@@ -176,6 +181,7 @@ function loadServerHelpers(client, drive) {
   }
   console.log(`${APPLY ? "uploaded" : "would upload"}: ${report.uploaded.length} · failed: ${report.failed.length} · skipped: ${report.skipped.length}`);
   report.skipped.forEach((s) => console.log(`  skip ${s.name}: ${s.reason}`));
+  console.log(`replaces an existing program: ${report.uploaded.filter((u) => u.replaces).length} · new slot: ${report.uploaded.filter((u) => !u.replaces).length}`);
   const out = path.join(ROOT, "scripts", `nc-replace-${TYPE}-report-${report.mode}-${stamp}.json`);
   fs.writeFileSync(out, JSON.stringify(report, null, 1));
   console.log(`report: ${out}`);
