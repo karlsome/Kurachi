@@ -14866,6 +14866,7 @@ function buildDigitalTwinTimelineSegments({
   extraBreaks = [],
   extraStops = [],
   currentModeStartMin = null, // when the current break / maintenance / stop call began (JST minutes)
+  nowMin = null, // JST minutes now: time after it is 'upcoming' (not idle), the segment holding it is marked live
 }) {
   const segments = [];
   const addSegment = (type, sMin, eMin, meta = {}) => {
@@ -15007,10 +15008,15 @@ function buildDigitalTwinTimelineSegments({
     cursor = activeRun.endMin;
   }
 
+  // Up to now: idle / off as before. After now: 'upcoming' (has not happened yet, so not idle and not in the uptime %;
+  // same type name freyaAdmin2 already uses for it).
+  const hasNow = Number.isFinite(nowMin) && nowMin >= minShiftStart;
   if (cursor < maxShiftEnd) {
-    addSegment(currentStatus === 'off' ? 'off' : 'idle', cursor, maxShiftEnd, {
+    const pastEnd = hasNow ? Math.min(Math.max(nowMin, cursor), maxShiftEnd) : maxShiftEnd;
+    addSegment(currentStatus === 'off' ? 'off' : 'idle', cursor, pastEnd, {
       label: currentStatus === 'off' ? '停止' : '待機',
     });
+    if (pastEnd < maxShiftEnd) addSegment('upcoming', pastEnd, maxShiftEnd, { label: '' });
   }
 
   // Overlay breaks reported by the tablet (Break started / Break ended). pressDB.Break_Time_Data is usually empty,
@@ -15082,6 +15088,12 @@ function buildDigitalTwinTimelineSegments({
       segments.length = 0;
       carved.forEach((seg) => segments.push(seg));
     }
+  }
+
+  // The segment going on right now (the dashboard draws it filling up, like a charging battery)
+  if (hasNow) {
+    const live = segments.find((x) => x.type !== 'upcoming' && x.startMin < nowMin && x.endMin >= nowMin);
+    if (live) live.live = true;
   }
 
   const summary = {
@@ -15555,6 +15567,7 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
         runs: completedRuns,
         activeRun,
         currentStatus: status,
+        nowMin: (() => { const d = new Date(nowMs + DIGITAL_TWIN_JST_OFFSET_MS); return d.getUTCHours() * 60 + d.getUTCMinutes(); })(),
         currentModeStartMin: (() => {
           const ms = status === 'break' ? m.breakAt
             : status === 'maintenance' ? m.maintenanceAt
