@@ -195,47 +195,60 @@
   function injectStyles() {
     if (document.getElementById('brp-styles')) return;
     var css = [
-      '.brp-overlay{position:fixed;inset:0;background:rgba(15,23,42,.6);z-index:10001;display:flex;align-items:stretch;justify-content:center;padding:16px;box-sizing:border-box;font-family:"Nunito Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;}',
-      '.brp-sheet{background:#fff;border-radius:18px;width:100%;max-width:900px;max-height:100%;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 12px 48px rgba(0,0,0,.25);}',
-      '.brp-head{display:flex;align-items:center;justify-content:space-between;padding:18px 22px;border-bottom:1px solid #E5E7EB;}',
-      '.brp-title{font-size:1.35rem;font-weight:800;color:#1F2733;}',
-      '.brp-x{width:56px;height:56px;border:none;background:#F3F4F6;border-radius:14px;display:flex;align-items:center;justify-content:center;color:#374151;cursor:pointer;}',
-      '.brp-body{flex:1;overflow-y:auto;padding:22px;-webkit-overflow-scrolling:touch;}',
-      '.brp-stepno{font-size:.85rem;font-weight:800;color:#2E6FF2;letter-spacing:.02em;margin-bottom:2px;}',
-      '.brp-q{font-size:1.4rem;font-weight:800;color:#1F2733;margin-bottom:18px;line-height:1.3;}',
-      '.brp-q span{display:block;font-size:1rem;font-weight:700;color:#6B7280;margin-top:2px;}',
-      '.brp-grid{display:grid;gap:14px;}',
+      // ── pickers: same look as the DCP cards / modals (design tokens from DCP interactive.html) ──
+      '.brp-overlay{position:fixed;inset:0;background:rgba(16,24,40,.45);z-index:10001;display:flex;align-items:center;justify-content:center;padding:20px;box-sizing:border-box;font-family:inherit;}',
+      '.brp-sheet{background:var(--bg-surface,#fff);border:1px solid var(--border,#E6E8EF);border-radius:var(--card-radius,12px);width:100%;max-width:760px;max-height:calc(100vh - 40px);display:flex;flex-direction:column;overflow:hidden;box-shadow:var(--shadow-pop,0 12px 32px rgba(16,24,40,.14));}',
+      '.brp-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 20px;border-bottom:1px solid var(--border,#E6E8EF);}',
+      '.brp-stepno{font-size:.75rem;font-weight:700;color:var(--text-soft,#64748B);margin-bottom:2px;}',
+      '.brp-title{font-size:1rem;font-weight:800;letter-spacing:-.01em;color:var(--text-main,#0F172A);}',
+      '.brp-x{width:44px;height:44px;flex:none;border:1px solid var(--border-strong,#D6DAE3);background:var(--bg-surface,#fff);border-radius:var(--btn-radius,8px);display:flex;align-items:center;justify-content:center;color:var(--text-muted,#475569);cursor:pointer;}',
+      '.brp-x svg{width:20px;height:20px;}',
+      '.brp-body{flex:1 1 auto;overflow-y:auto;padding:20px;-webkit-overflow-scrolling:touch;}',
+      '.brp-q{font-size:1.15rem;font-weight:800;letter-spacing:-.01em;color:var(--text-main,#0F172A);margin-bottom:16px;line-height:1.3;}',
+      '.brp-q span{display:block;font-size:.85rem;font-weight:600;color:var(--text-soft,#64748B);margin-top:4px;}',
+      '.brp-grid{display:grid;gap:12px;}',
       '.brp-grid-2{grid-template-columns:repeat(2,1fr);}',
       '.brp-grid-3{grid-template-columns:repeat(3,1fr);}',
-      '.brp-grid-blades{grid-template-columns:repeat(auto-fill,minmax(170px,1fr));}',
-      '.brp-card{position:relative;min-height:120px;border:2px solid #D1D5DB;background:#fff;border-radius:16px;padding:14px;font-family:inherit;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:#1F2733;-webkit-tap-highlight-color:transparent;touch-action:manipulation;transition:background .1s,border-color .1s;}',
-      '.brp-card:active{transform:scale(.98);}',
-      '.brp-card .brp-big{font-size:1.8rem;font-weight:800;}',
-      '.brp-card .brp-small{font-size:.9rem;color:#6B7280;font-weight:700;}',
-      '.brp-card.on{border-color:#2E6FF2;background:#E8F0FE;color:#1D4ED8;box-shadow:0 0 0 2px #2E6FF2 inset;}',
-      '.brp-card.on .brp-small{color:#1D4ED8;}',
-      '.brp-tick{position:absolute;top:8px;right:8px;width:32px;height:32px;border-radius:50%;background:#2E6FF2;color:#fff;display:none;align-items:center;justify-content:center;}',
+      '.brp-grid-blades{grid-template-columns:repeat(auto-fill,minmax(160px,1fr));}',
+      '.brp-card{position:relative;min-height:96px;border:1px solid var(--border-strong,#D6DAE3);background:var(--bg-surface,#fff);border-radius:var(--btn-radius,8px);padding:14px;font-family:inherit;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;color:var(--text-main,#0F172A);-webkit-tap-highlight-color:transparent;touch-action:manipulation;transition:background .18s ease,border-color .18s ease;}',
+      '.brp-card:active{transform:translateY(1px);}',
+      '.brp-card .brp-big{font-size:1.5rem;font-weight:800;letter-spacing:-.01em;}',
+      '.brp-card .brp-small{font-size:.75rem;color:var(--text-soft,#64748B);font-weight:600;}',
+      '.brp-card.on{border-color:var(--brand,#1F9D6B);background:var(--brand-soft,#E7F5EF);color:var(--brand,#1F9D6B);box-shadow:inset 0 0 0 1px var(--brand,#1F9D6B);}',
+      '.brp-card.on .brp-small{color:var(--brand,#1F9D6B);}',
+      '.brp-tick{position:absolute;top:8px;right:8px;width:24px;height:24px;border-radius:50%;background:var(--brand,#1F9D6B);color:#fff;display:none;align-items:center;justify-content:center;}',
+      '.brp-tick svg{width:14px;height:14px;}',
       '.brp-card.on .brp-tick{display:flex;}',
       '.brp-blade{padding:10px;justify-content:flex-start;}',
-      '.brp-thumb{display:block;width:100%;aspect-ratio:5/3;border-radius:10px;background:#E5E7EB;overflow:hidden;}',
+      '.brp-thumb{display:block;width:100%;aspect-ratio:5/3;border-radius:6px;background:var(--bg-inset,#EEF1F6);overflow:hidden;}',
       '.brp-thumb img{width:100%;height:100%;object-fit:contain;display:block;}',
-      '.brp-bname{font-size:1.2rem;font-weight:800;}',
-      '.brp-empty{padding:16px;color:#6B7280;font-size:1rem;}',
-      '.brp-foot{border-top:1px solid #E5E7EB;padding:14px 22px;display:flex;flex-direction:column;gap:10px;background:#fff;}',
-      '.brp-summary{font-size:1rem;color:#374151;font-weight:800;min-height:1.3em;}',
-      '.brp-actions{display:flex;gap:12px;}',
-      '.brp-btn{flex:1;min-height:68px;border-radius:14px;font-family:inherit;font-size:1.25rem;font-weight:800;cursor:pointer;border:2px solid transparent;touch-action:manipulation;line-height:1.15;}',
-      '.brp-btn .brp-sub{font-size:.85rem;font-weight:700;}',
-      '.brp-cancel{flex:0 0 32%;background:#F3F4F6;color:#374151;border-color:#D1D5DB;}',
-      '.brp-go{background:#2E6FF2;color:#fff;}',
-      '.brp-go:disabled{background:#9CA3AF;cursor:not-allowed;}',
-      '#bladeReplacementButton{height:56px;font-size:1.05rem;margin-bottom:12px;display:flex;align-items:center;justify-content:center;gap:8px;width:100%;border-radius:var(--btn-radius,12px);border:2px solid #2E6FF2;background:#E8F0FE;color:#1D4ED8;font-weight:800;font-family:inherit;cursor:pointer;touch-action:manipulation;}',
-      'body.brp-cnc-layout #bladeReplacementButton,body.brp-cnc-layout #maintenanceStartButton,body.brp-cnc-layout #mbBtn{height:auto!important;min-height:72px;flex-wrap:wrap;row-gap:2px;padding:10px 14px;}',
-      'body.brp-cnc-layout #bladeReplacementButton{min-height:84px;font-size:1.2rem;}',
-      '.brp-hint{flex-basis:100%;text-align:center;font-size:.85rem;font-weight:600;opacity:.85;}',
-      'body.brp-cnc-layout #mbBox{margin-bottom:12px;}',
-      'body.brp-cnc-layout #add-maintenance-btn{background:none!important;border:none!important;box-shadow:none!important;min-height:48px;width:100%;color:#4B5563;font-size:.95rem;font-weight:700;text-decoration:underline;margin-bottom:16px!important;}',
-      '#maintenanceBladeInfo{margin:6px 0 0;font-size:1.15rem;font-weight:800;color:#fff;background:rgba(255,255,255,.15);padding:8px 16px;border-radius:12px;}'
+      '.brp-bname{font-size:1rem;font-weight:800;}',
+      '.brp-empty{padding:16px;color:var(--text-soft,#64748B);font-size:.95rem;}',
+      '.brp-foot{border-top:1px solid var(--border,#E6E8EF);padding:14px 20px;display:flex;flex-direction:column;gap:10px;background:var(--bg-surface,#fff);}',
+      '.brp-summary{font-size:.85rem;color:var(--text-muted,#475569);font-weight:700;min-height:1.2em;}',
+      '.brp-summary:empty{display:none;}',
+      '.brp-actions{display:flex;gap:10px;}',
+      '.brp-btn{flex:1;min-height:56px;border-radius:var(--btn-radius,8px);font-family:inherit;font-size:1rem;font-weight:700;letter-spacing:-.01em;cursor:pointer;border:1px solid transparent;touch-action:manipulation;line-height:1.2;}',
+      '.brp-btn:active{transform:translateY(1px);}',
+      '.brp-cancel{flex:0 0 32%;background:var(--bg-surface,#fff);color:var(--text-main,#0F172A);border-color:var(--border-strong,#D6DAE3);}',
+      '.brp-go{background:var(--brand,#1F9D6B);color:#fff;}',
+      '.brp-go:disabled{background:var(--bg-inset,#EEF1F6);color:var(--text-soft,#64748B);cursor:not-allowed;transform:none;}',
+      // ── maintenance tab buttons (non-CNC fallback look) ──
+      '#bladeReplacementButton{min-height:56px;font-size:1.05rem;margin-bottom:12px;display:flex;align-items:center;justify-content:center;gap:8px;width:100%;border-radius:var(--btn-radius,8px);border:1px solid var(--blue,#2E6FF2);background:var(--blue,#2E6FF2);color:#fff;font-weight:700;font-family:inherit;cursor:pointer;touch-action:manipulation;}',
+      // ── CNC layout: Production-tab style action cards ──
+      '#brpActionGrid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-bottom:12px;}',
+      'body.brp-cnc-layout #bladeReplacementButton,body.brp-cnc-layout #maintenanceStartButton{display:grid!important;grid-template-columns:auto 1fr;grid-template-rows:auto auto;align-content:center;align-items:center;column-gap:14px;row-gap:2px;text-align:left;justify-items:start;height:auto!important;min-height:120px;margin:0!important;padding:16px 18px;border-radius:var(--btn-radius,8px);font-size:1.05rem!important;font-weight:700;width:100%;}',
+      'body.brp-cnc-layout #bladeReplacementButton svg,body.brp-cnc-layout #maintenanceStartButton svg{grid-row:1 / 3;width:28px;height:28px;margin:0!important;stroke-width:1.7;}',
+      'body.brp-cnc-layout #maintenanceStartButton{background:var(--bg-surface,#fff);border:1px solid var(--border-strong,#D6DAE3);color:var(--text-main,#0F172A);}',
+      'body.brp-cnc-layout #maintenanceStartButton:hover{background:var(--bg-subtle,#F7F8FB);border-color:var(--brand,#1F9D6B);}',
+      'body.brp-cnc-layout #maintenanceStartButton svg{stroke:var(--brand,#1F9D6B);}',
+      'body.brp-cnc-layout #bladeReplacementButton:hover{background:var(--blue-hover,#1F5DD8);border-color:var(--blue-hover,#1F5DD8);}',
+      '.brp-hint{font-size:.75rem;font-weight:600;line-height:1.3;}',
+      'body.brp-cnc-layout #bladeReplacementButton .brp-hint{color:rgba(255,255,255,.85);}',
+      'body.brp-cnc-layout #maintenanceStartButton .brp-hint{color:var(--text-soft,#64748B);}',
+      'body.brp-cnc-layout #mbBox{margin-bottom:4px;}',
+      'body.brp-cnc-layout #add-maintenance-btn{background:none!important;border:none!important;box-shadow:none!important;min-height:44px;width:100%;color:var(--text-soft,#64748B);font-size:.85rem;font-weight:700;text-decoration:underline;text-underline-offset:3px;margin-bottom:12px!important;}',
+      '#maintenanceBladeInfo{margin:6px 0 0;font-size:1.15rem;font-weight:800;color:#fff;background:rgba(255,255,255,.15);padding:8px 16px;border-radius:8px;}'
     ].join('\n');
     var st = document.createElement('style');
     st.id = 'brp-styles';
@@ -638,14 +651,23 @@
       var mbBtn = document.getElementById('mbBtn');
       if (!cnc) {
         document.body.classList.remove('brp-cnc-layout');
+        var g = document.getElementById('brpActionGrid');
+        if (g) { while (g.firstChild) g.parentNode.insertBefore(g.firstChild, g); g.remove(); }
         if (typeof _t === 'function') { setText(startLabel, _t('maintenance_start_btn')); setText(addBtn, _t('maintenance_add_manual')); }
         return;
       }
       document.body.classList.add('brp-cnc-layout');
-      // order: blade, timer, broken down, add-manually link
-      if (bladeBtn.nextSibling !== startBtn) parent.insertBefore(bladeBtn, startBtn);
-      if (mbBox && startBtn.nextSibling !== mbBox) parent.insertBefore(mbBox, startBtn.nextSibling);
-      var afterBroken = mbBox || startBtn;
+      // order: [blade | other repair] side by side, broken down, add-manually link
+      var grid = document.getElementById('brpActionGrid');
+      if (!grid) {
+        grid = document.createElement('div'); grid.id = 'brpActionGrid';
+        startBtn.parentNode.insertBefore(grid, startBtn);
+      }
+      if (bladeBtn.parentNode !== grid || grid.firstChild !== bladeBtn) grid.insertBefore(bladeBtn, grid.firstChild);
+      if (startBtn.parentNode !== grid || bladeBtn.nextSibling !== startBtn) grid.insertBefore(startBtn, bladeBtn.nextSibling);
+      parent = grid.parentNode;
+      if (mbBox && grid.nextSibling !== mbBox) parent.insertBefore(mbBox, grid.nextSibling);
+      var afterBroken = mbBox || grid;
       if (addBtn && afterBroken.nextSibling !== addBtn) parent.insertBefore(addBtn, afterBroken.nextSibling);
       // labels + hints in the dropdown's language
       var hb = hintEl('brpHintBlade'); setText(hb, T('hint_blade')); if (hb.parentNode !== bladeBtn) bladeBtn.appendChild(hb);
@@ -662,7 +684,7 @@
     var startBtn = document.getElementById('maintenanceStartButton');
     if (!startBtn || typeof MutationObserver === 'undefined') return;
     new MutationObserver(function () { if (!layoutBusy) applyLayout(); })
-      .observe(startBtn.parentNode, { childList: true, subtree: true });
+      .observe(startBtn.closest('.glass-card') || startBtn.parentNode, { childList: true, subtree: true });
   }
 
   window.isBladePickerTablet = isBladePickerTablet;
