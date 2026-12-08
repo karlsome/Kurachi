@@ -135,7 +135,7 @@
     if (run && run.runId && run.inlineKensa) out.Inline_Kensa = run.inlineKensa;
     if (run && run.runId && kensaOn() && K.dyn) {
       var st = dkState();
-      out.Oze_Kensa = { runId: run.runId, defects: dkPayload(), handover: st.handover || null };
+      out.Oze_Kensa = { runId: run.runId, defects: dkPayload(), corrections: dkCorrections(), handover: st.handover || null };
     }
     return out;
   };
@@ -408,6 +408,17 @@
     return dkList.filter(function (d) { return int(c[d.id]) > 0; }).map(function (d) { return { id: d.id, jp: d.jp, en: d.en, count: int(c[d.id]) }; });
   }
   function dkTotal() { return dkPayload().reduce(function (n, d) { return n + d.count; }, 0); }
+  // − on a carried tile below this tablet's own count = counts[id] < 0: a correction of an earlier inspector's record,
+  // sent as corrections; the server lowers that defect there. Those pieces are good again (boxable here).
+  function rawInt(v) { var n = parseInt(v, 10); return isFinite(n) ? n : 0; }
+  function dkCorrections() {
+    var c = dkState().counts || {}, names = {};
+    dkList.forEach(function (d) { names[d.id] = d; });
+    return Object.keys(c).filter(function (id) { return rawInt(c[id]) < 0; }).map(function (id) {
+      var d = names[id] || {}; return { id: id, jp: d.jp || id, en: d.en || '', count: -rawInt(c[id]) };
+    });
+  }
+  function dkCorrectionTotal() { return dkCorrections().reduce(function (n, d) { return n + d.count; }, 0); }
   // defects earlier kensa records of this run hold (shown in the tiles, never sent again)
   function dkCarriedTotal() { var c = dkState().carried || {}; return Object.keys(c).reduce(function (n, k) { return n + int(c[k]); }, 0); }
   function carriedFrom(rt) {
@@ -448,22 +459,23 @@
         var tile = ev.target.closest('[data-dk]'); if (!tile) return;
         if (!kensaOn()) return toast(tr('「検査」にチェックしてください', 'Tick 検査 first'));
         var st = dkState(), id = tile.getAttribute('data-dk'), minus = !!ev.target.closest('.dk-minus');
-        st.counts[id] = Math.max(0, int(st.counts[id]) + (minus ? -1 : 1));
+        st.counts[id] = Math.max(-int((st.carried || {})[id]), rawInt(st.counts[id]) + (minus ? -1 : 1));
         dkSave(st); renderDefects();
       });
     }
     var st0 = dkState(), c = st0.counts || {}, cc = st0.carried || {}, h = st0.handover, rt = h && h.runTaken;
     var carried = dkCarriedTotal();
-    box.innerHTML = '<div class="dk-head"><span>' + esc(tr('検査不良', 'Kensa defects')) + '</span><b>' + (dkTotal() + carried) + '</b></div>' +
+    box.innerHTML = '<div class="dk-head"><span>' + esc(tr('検査不良', 'Kensa defects')) + '</span><b>' + Math.max(0, dkTotal() + carried - dkCorrectionTotal()) + '</b></div>' +
       (h ? '<div class="dk-ho">' + esc(tr('インライン検査から引き継ぎ', 'Taken over from inline kensa')) + ' · ' +
         esc(tr('検査済み', 'already inspected')) + ' ' + int(rt ? rt.qty : h.qtyTaken) + ' · ' + esc(tr('不良', 'NG')) + ' ' + int(rt ? rt.ng : h.ngTaken) + '</div>'
         : carried ? '<div class="dk-ho">' + esc(tr('前の検査分を含む', 'Includes the earlier kensa parts')) + ' · ' + esc(tr('不良', 'NG')) + ' ' + carried + '</div>' : '') +
       '<div class="dk-grid">' + dkList.map(function (d) {
-        var own = int(c[d.id]), n = own + int(cc[d.id]);
+        var own = rawInt(c[d.id]), n = Math.max(0, own + int(cc[d.id]));
         return '<div class="dk-tile' + (n ? ' on' : '') + '" data-dk="' + esc(d.id) + '">' +
-          (own ? '<button type="button" class="dk-minus" aria-label="minus">−</button>' : '') +
+          (n ? '<button type="button" class="dk-minus" aria-label="minus">−</button>' : '') +
           '<div class="dk-n">' + n + '</div><div class="dk-name">' + esc(isJa() ? d.jp : (d.en || d.jp)) + '</div>' +
-          (int(cc[d.id]) ? '<div class="dk-from">' + esc(tr('引継', 'carried')) + ' ' + int(cc[d.id]) + '</div>' : '') + '</div>';
+          (int(cc[d.id]) ? '<div class="dk-from">' + esc(tr('引継', 'carried')) + ' ' + int(cc[d.id]) +
+            (own < 0 ? ' ' + esc(tr('(訂正 −', '(fixed −')) + (-own) + ')' : '') + '</div>' : '') + '</div>';
       }).join('') + '</div>' +
       (canGiveBack() ? '<button type="button" id="ozeKensaGiveBack">' + esc(tr('検査タブレットに戻す', 'Give back to the kensa tablet')) +
         '<small>' + esc(tr('ここまでの検査を記録して、続きは検査タブレットで', 'Saves the kensa done here; the kensa tablet continues')) + '</small></button>' : '');
@@ -475,7 +487,7 @@
     var orig = window.ozeGoodNow;
     var g = function () {
       var n = orig.apply(this, arguments), st = dkState();
-      var ng = (kensaOn() && K.dyn ? dkTotal() : 0) + dkTakenNg(st);
+      var ng = (kensaOn() && K.dyn ? dkTotal() - dkCorrectionTotal() : 0) + dkTakenNg(st);
       return Math.max(0, n - ng);
     };
     g.__ozeKensa = true;
@@ -550,7 +562,7 @@
       record: {
         品番: hinban() || sebanggo(), 背番号: sebanggo(), モデル: (($('model') || {}).value || '').trim(), Worker_Name: w.join(', '),
         Date: jstDate(), Time_start: (($('KStart Time') || {}).value || '').trim() || hhmm(), Time_end: hhmm(),
-        Defects: dkPayload(), 製造ロット: lotList.join(', '), Comment: ''
+        Defects: dkPayload(), Carried_Corrections: dkCorrections(), 製造ロット: lotList.join(', '), Comment: ''
       }
     };
     givingBack = true;

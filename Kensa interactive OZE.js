@@ -256,6 +256,7 @@
     carriedLine: ['前の検査分: 受入 {0} · 不良 {1}', 'Earlier kensa parts: received {0} · NG {1}'],
     carriedUnboxed: ['切断者が箱に入れていない良品 {0}', 'Good not boxed by the cutter {0}'],
     carriedTile: ['引継 {0}', 'carried {0}'],
+    carriedFix: ['(訂正 −{0})', '(fixed −{0})'],
     busyTitle: ['別の検査タブレットが使用中です', 'Another inspection tablet is in use'],
     busyText: ['{0} がこの機械で検査中です。', '{0} is inspecting on this machine.'],
     retry: ['再試行', 'Retry'],
@@ -408,7 +409,7 @@
     dcpHoldText: 'Este item está sendo inspecionado no tablet do cortador (aba Inspeção). Aperte 「検査タブレットに戻す」 lá e este tablet continua automaticamente.',
     startAnyway: 'Começar assim mesmo (os dois inspecionam)',
     handbackToast: 'A inspeção voltou do tablet do cortador: continue de onde parou.',
-    carriedLine: 'Partes anteriores: recebido {0} · NG {1}', carriedUnboxed: 'Boas não encaixotadas pelo cortador {0}', carriedTile: 'anterior {0}',
+    carriedLine: 'Partes anteriores: recebido {0} · NG {1}', carriedUnboxed: 'Boas não encaixotadas pelo cortador {0}', carriedTile: 'anterior {0}', carriedFix: '(corrigido −{0})',
     busyTitle: 'Outro tablet de inspeção está em uso', busyText: '{0} está inspecionando nesta máquina.', retry: 'Tentar de novo',
     staleTitle: 'Há uma inspeção parada em aberto', staleText: 'A inspeção de {0} (boas {1}) parou no meio. Continuar neste tablet?',
     continueIt: 'Continuar', cancel: 'Cancelar', ok: 'OK',
@@ -636,6 +637,17 @@
     try { localStorage.setItem(OFFS_KEY, JSON.stringify(o)); } catch (e) { }
   }
   function ngTotal() { var s = 0; Object.keys(S.defects).forEach(function (k) { s += num(S.defects[k]); }); return s; }
+  // − on a carried count (an earlier inspector's defect of this run) = S.defects[id] below 0: sent as Carried_Corrections,
+  // the server lowers it in that earlier record. Those pieces are good again, so they can be boxed here.
+  function raw(v) { var n = parseInt(v, 10); return isFinite(n) ? n : 0; }
+  function correctionTotal() { var s = 0; Object.keys(S.defects).forEach(function (k) { var v = raw(S.defects[k]); if (v < 0) s -= v; }); return s; }
+  function correctionsPayload() {
+    var byId = {}; defectList.forEach(function (d) { byId[d.id] = d; });
+    return Object.keys(S.defects).filter(function (id) { return raw(S.defects[id]) < 0; }).map(function (id) {
+      var d = byId[id] || {}, nm = (S._defectNames && S._defectNames[id]) || {};
+      return { id: id, jp: d.jp || nm.jp || id, en: d.en || nm.en || '', count: -raw(S.defects[id]) };
+    });
+  }
   function receivedInfo() {
     var off = runOffset();
     if (S.finalPress && S.finalPress.total != null) return { qty: Math.max(0, S.finalPress.total - off), src: 'final' };
@@ -707,7 +719,7 @@
   function snapshot() {
     return {
       runId: S.runId, 背番号: S.背番号, 品番: S.品番, モデル: S.モデル, workers: S.workers, timeStart: S.timeStart, date: S.date,
-      received: receivedInfo().qty, good: goodQty(), ngTotal: ngTotal(), defects: defectsPayload(),
+      received: receivedInfo().qty, good: goodQty(), ngTotal: ngTotal(), defects: defectsPayload(), corrections: correctionsPayload(),
       boxes: (S.boxes || []).filter(function (b) { return b.boxId; }).map(function (b) { return { boxId: b.boxId, qty: b.qty, partial: !!b.partial, layout: b.layout }; }),
       spare: S.keptStock || 0, carriedUnboxed: num(S.carriedUnboxed),
       lots: lotNumbers(), comment: S.comment,
@@ -925,6 +937,7 @@
     if (s.背番号) { S.背番号 = s.背番号; S.品番 = s.品番 || ''; S.モデル = s.モデル || ''; defectListFor = ''; loadProduct(S.背番号).then(loadDefects); }
     S.defects = {}; S._defectNames = {};
     (s.defects || []).forEach(function (d) { S.defects[d.id] = num(d.count); S._defectNames[d.id] = { jp: d.jp, en: d.en, pt: d.pt || ((S._defectNames[d.id] || {}).pt) || '' }; });
+    (s.corrections || []).forEach(function (d) { S.defects[d.id] = -num(d.count); S._defectNames[d.id] = S._defectNames[d.id] || { jp: d.jp, en: d.en }; });
     save();
   }
   function startHeartbeat() {
@@ -1691,13 +1704,13 @@
     else {
       grid.innerHTML = '';
       defectList.forEach(function (d) {
-        var c = num(S.defects[d.id]), cr = BOXMODE ? 0 : num(carried()[d.id]);
-        var el = document.createElement('div'); el.className = 'dtile' + (c + cr ? ' has' : ''); el.dataset.id = d.id;
-        // carried = earlier kensa parts of this run (shown, never sent again); − only takes back what was counted here
-        el.innerHTML = (c ? '<button class="dminus" type="button" aria-label="-1">−</button>' : '') + '<div class="dcount">' + (c + cr) + '</div><div class="dname">' +
-          esc(dName(d)).replace(/\//g, '/<wbr>') + '</div>' + (cr ? '<div class="dcarried">' + esc(t('carriedTile', cr)) + '</div>' : '');
+        var c = raw(S.defects[d.id]), cr = BOXMODE ? 0 : num(carried()[d.id]), shown = Math.max(0, c + cr);
+        var el = document.createElement('div'); el.className = 'dtile' + (shown ? ' has' : ''); el.dataset.id = d.id;
+        // carried = earlier kensa parts of this run; − below this tablet's own count lowers the carried part (correction)
+        el.innerHTML = (shown ? '<button class="dminus" type="button" aria-label="-1">−</button>' : '') + '<div class="dcount">' + shown + '</div><div class="dname">' +
+          esc(dName(d)).replace(/\//g, '/<wbr>') + '</div>' + (cr ? '<div class="dcarried">' + esc(t('carriedTile', cr)) + (c < 0 ? ' ' + esc(t('carriedFix', -c)) : '') + '</div>' : '');
         el.onclick = function (ev) {
-          if (ev.target.classList.contains('dminus')) { S.defects[d.id] = Math.max(0, c - 1); if (!S.defects[d.id]) delete S.defects[d.id]; }
+          if (ev.target.classList.contains('dminus')) { S.defects[d.id] = Math.max(-cr, c - 1); if (!S.defects[d.id]) delete S.defects[d.id]; }
           else S.defects[d.id] = c + 1;
           save(); render(); scheduleHeartbeat();
         };
@@ -1858,7 +1871,7 @@
   function boxedQty() { return (S.boxes || []).reduce(function (n, b) { return n + num(b.qty); }, 0); }
   function spareTotal() { return (S.spare || []).reduce(function (n, x) { return n + num(x.qty); }, 0); }
   // pieces that can still go into boxes: good + spare (used or waiting) - already boxed
-  function boxable() { return goodQty() + num(S.spareUsed) + spareTotal() + num(S.carriedUnboxed); }
+  function boxable() { return goodQty() + num(S.spareUsed) + spareTotal() + num(S.carriedUnboxed) + correctionTotal(); }
   function unboxed() { return Math.max(0, boxable() - boxedQty()); }
   function layoutText(l) { return t(l === 'final' ? 'layFinal' : l === 'saiPending' ? 'laySai' : l === 'spare' ? 'laySpare' : 'layNone'); }
   // NG counted since the previous box (per-box defects for the box's kensa stage)
@@ -2545,7 +2558,7 @@
     var body = {
       品番: S.品番 || S.背番号, 背番号: S.背番号, モデル: S.モデル, 工場: FACTORY, Worker_Name: S.workers.join(', '),
       Date: S.date || jstDate(), Time_start: start, Time_end: end, 設備: UNIT, machines: UNIT,
-      Process_Quantity: rc.qty, Total: good, Remaining_Quantity: 0, Defects: defectsPayload(), Total_NG: ng,
+      Process_Quantity: rc.qty, Total: good, Remaining_Quantity: 0, Defects: defectsPayload(), Total_NG: ng, Carried_Corrections: correctionsPayload(),
       Cycle_Time: good > 0 ? Math.round((mins * 60 / good) * 100) / 100 : 0,
       製造ロット: lotNumbers().join(', '), Comment: S.comment || '', Spare: S.keptStock || 0,
       Kensa_Type: 'inline', Session_ID: S.sessionId, Submit_UID: S.submitUid,

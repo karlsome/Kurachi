@@ -29870,6 +29870,7 @@ function _ozeSanitizeSnapshot(raw) {
     runId: _ozeStr(raw.runId, 80), 背番号: _ozeStr(raw.背番号, 40), 品番: _ozeStr(raw.品番, 60), モデル: _ozeStr(raw.モデル, 40),
     workers: _ozeWorkers(raw.workers), timeStart: _ozeStr(raw.timeStart, 8), date: _ozeStr(raw.date, 10),
     received: _ozeNum(raw.received), good: _ozeNum(raw.good), ngTotal: _ozeNum(raw.ngTotal), defects: _ozeDefects(raw.defects),
+    corrections: _ozeDefects(raw.corrections),
     boxes: (Array.isArray(raw.boxes) ? raw.boxes : []).slice(0, 100).map(b => ({
       boxId: _ozeStr(b && b.boxId, 80), qty: _ozeNum(b && b.qty), partial: !!(b && b.partial), layout: _ozeStr(b && b.layout, 12)
     })).filter(b => b.boxId),
@@ -29916,6 +29917,37 @@ async function _ozeRunTaken(factory, runId) {
   }
   out.defects = Array.from(byId.values()).filter(d => d.count > 0);
   return out;
+}
+// Carried defects taken back on the next tablet of the run (− on a carried count): corrections [{id, jp, en, count}]
+// lower that defect in the earlier kensa records of the run (newest first): Defects[].count − n, Total_NG − n, Total + n,
+// and an audit entry Defect_Corrections {id, jp, count:-n, by, at, byRecordId}. Returns what was applied.
+async function _ozeApplyCorrections(factory, runId, corrections, by, byRecordId, excludeId) {
+  const list = _ozeDefects(corrections);
+  if (!runId || !list.length) return [];
+  const col = client.db("submittedDB").collection("kensaDB");
+  const q = { Source_Run_ID: runId, 工場: factory, Kensa_Type: { $in: ["inline", "teleport", "dcp"] } };
+  if (excludeId) q._id = { $ne: excludeId };
+  const recs = await col.find(q).sort({ createdAt: -1, _id: -1 }).toArray();
+  const applied = [], at = new Date().toISOString();
+  for (const c of list) {
+    let left = c.count;
+    for (const r of recs) {
+      if (!left) break;
+      const d = (Array.isArray(r.Defects) ? r.Defects : []).find(x => x && x.id === c.id && (Number(x.count) || 0) > 0);
+      if (!d) continue;
+      const k = Math.min(left, Number(d.count) || 0);
+      const res = await col.updateOne({ _id: r._id, Defects: { $elemMatch: { id: c.id, count: { $gte: k } } } }, {
+        $inc: { "Defects.$.count": -k, Total_NG: -k, Total: k },
+        $push: { Defect_Corrections: { id: c.id, jp: d.jp || c.jp, count: -k, by: _ozeWorkers(by), at, byRecordId: byRecordId ? String(byRecordId) : null } }
+      });
+      if (!res.modifiedCount) continue;
+      d.count -= k; left -= k;
+      applied.push({ id: c.id, jp: d.jp || c.jp, count: k, recordId: String(r._id) });
+    }
+    // a corrected defect at 0 drops out of the record's list
+    await col.updateMany({ Source_Run_ID: runId, 工場: factory }, { $pull: { Defects: { id: c.id, count: { $lte: 0 } } } });
+  }
+  return applied;
 }
 function _ozeBroadcast(factory, unit) {
   try { broadcastToFactory(factory, _ozeUnitView(factory, unit)); } catch (e) { console.warn("oze_inline broadcast failed:", e.message); }
@@ -30276,6 +30308,13 @@ async function _ozeInsertKensaRecord(body, extra) {
         { arrayFilters: [{ "s.sessionId": sessionId, "s.process": { $in: ["kensa", "saiKensa"] } }] });
     } catch (e) { console.warn("OZE kensa: box link failed", e.message); }
   }
+  // carried defects taken back on this tablet: lower them in the earlier records of the run (best effort, logged on both)
+  if (Array.isArray(f.Carried_Corrections) && f.Carried_Corrections.length && rec.Source_Run_ID && ["inline", "teleport", "dcp"].includes(type)) {
+    try {
+      const applied = await _ozeApplyCorrections(factory, rec.Source_Run_ID, f.Carried_Corrections, rec.Worker_Name, result.insertedId, result.insertedId);
+      if (applied.length) await kensaDB.updateOne({ _id: result.insertedId }, { $set: { Carried_Corrections: applied } });
+    } catch (e) { console.warn("OZE kensa: carried corrections failed", e.message); }
+  }
   return { status: 201, body: { message: "Saved to kensaDB", insertedId: result.insertedId, Needs_SaiKensa: rec.Needs_SaiKensa } };
 }
 
@@ -30351,7 +30390,7 @@ app.post("/api/oze-kensa/handover", async (req, res) => {
         Date: s.date || jst(cur.lastSeen || now).slice(0, 10), Time_start: s.timeStart || "", Time_end: jst(cur.lastSeen || now).slice(11, 16),
         Process_Quantity: s.received || 0, Total: s.good || 0, Defects: s.defects || [], Total_NG: s.ngTotal || 0,
         Box_IDs: (s.boxes || []).map(x => x.boxId), 製造ロット: (s.lots || []).join(", "), Spare: s.spare || 0,
-        Comment: s.comment || "", Source_Run_ID: s.runId || null
+        Comment: s.comment || "", Source_Run_ID: s.runId || null, Carried_Corrections: s.corrections || []
       };
     }
     const out = await _ozeInsertKensaRecord(record, {
@@ -30426,7 +30465,7 @@ app.post("/api/oze-kensa/handback", async (req, res) => {
     const handbackInfo = { at: now, by: _ozeWorkers(r.Worker_Name) };
     const out = await _ozeInsertKensaRecord({
       ...r, Defects: defects, Total_NG: ng, Process_Quantity: pq, Total: Math.max(0, pq - ng), Remaining_Quantity: Math.max(0, pq - ng),
-      Box_IDs: boxIds, Source_Run_ID: runId
+      Box_IDs: boxIds, Source_Run_ID: runId, Carried_Corrections: r.Carried_Corrections || []
     }, {
       工場: factory, 設備: unit, Kensa_Type: h ? "teleport" : "dcp", Session_ID: `dcp-${runId}`.slice(0, 64), Submit_UID: uid,
       Kensa_Handback: handbackInfo,
@@ -30501,6 +30540,13 @@ async function _ozeDcpKensaFields(doc, formData, database) {
     doc.Box_IDs = boxes.map(b => b.boxId);
   }
   doc.Oze_Kensa_Version = 1;
+  // carried defects taken back on DCP (− on a carried tile): lower them in the earlier records of the run now
+  if (runId && Array.isArray(k.corrections) && k.corrections.length) {
+    try {
+      const applied = await _ozeApplyCorrections(formData.工場, runId, k.corrections, doc.Worker_Name, null, null);
+      if (applied.length) doc.Carried_Corrections = applied;
+    } catch (e) { console.warn("OZE kensa: carried corrections (DCP) failed", e.message); }
+  }
 }
 
 // ---- boxes: stages, sai pending ----------------------------------------------
