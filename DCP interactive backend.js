@@ -2103,6 +2103,32 @@ function showQuickMaintenanceReasonModal(startStr, endStr) {
     </div>
   `;
 
+  // CNC tablets: the timer is "Other repair" (blades have their own button), so offer the common
+  // non-blade reasons as quick taps, in the dropdown's language. The saved comment stays Japanese.
+  if (typeof window.isBladePickerTablet === 'function' && window.isBladePickerTablet()) {
+    const lang = (typeof getCurrentLanguage === 'function') ? getCurrentLanguage() : 'ja';
+    const L = (ja, en, pt, vi) => ({ ja, en, pt, vi })[lang] || ja;
+    const quick = [
+      ['ベルト', L('ベルト', 'Belt', 'Correia', 'Băng tải')],
+      ['バキューム', L('バキューム', 'Vacuum', 'Vácuo', 'Hút chân không')],
+      ['配管・エアー', L('配管・エアー', 'Pipe / air', 'Tubulação / ar', 'Ống / khí')],
+      ['機械に送信できない', L('機械に送信できない', 'Cannot send to machine', 'Não envia para a máquina', 'Không gửi được tới máy')],
+      ['清掃', L('清掃', 'Cleaning', 'Limpeza', 'Vệ sinh')]
+    ];
+    const btnCss = 'display:flex;align-items:center;justify-content:center;min-height:64px;padding:10px;border-radius:12px;font-family:inherit;font-size:1.1rem;font-weight:800;cursor:pointer;touch-action:manipulation;';
+    modalContent.style.maxWidth = '560px';
+    modalContent.innerHTML = `
+      <div style="text-align:center;margin-bottom:18px;">
+        <div style="font-size:1.3rem;font-weight:800;color:#1F2733;">${L('何をしましたか？', 'What did you do?', 'O que foi feito?', 'Bạn đã làm gì?')}</div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        ${quick.map(([value, label]) => `<button type="button" class="quick-reason-btn" data-reason="${value}" style="${btnCss}background:#F0FDF4;border:1.5px solid #4A9D6C;color:#1E6B42;">${label}</button>`).join('')}
+        <button type="button" id="manual-reason-btn" style="${btnCss}background:#F7F8FB;border:1.5px solid #9AA1AC;color:#374151;">${L('その他（入力）', 'Other (type it)', 'Outro (digitar)', 'Khác (nhập)')}</button>
+      </div>
+      <button type="button" class="quick-reason-btn" data-reason="刃物交換" style="${btnCss}width:100%;margin-top:14px;background:#E8F0FE;border:1.5px solid #2E6FF2;color:#1D4ED8;">${L('刃物交換だった', 'It was a blade replacement', 'Foi troca de lâmina', 'Là thay lưỡi dao')}</button>
+    `;
+  }
+
   modal.appendChild(modalContent);
   document.body.appendChild(modal);
 

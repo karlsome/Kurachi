@@ -35,7 +35,9 @@
       head_SP4: 'フルカット', head_SP6: 'ハーフカット', head_SP3: 'パンチ刃', head_name_SP3: 'SP3（パンチ刃）',
       loading: '読み込み中...', no_blades: '刃物マスタを読み込めません',
       ok: 'OK', start: '開始', save: '保存', cancel: 'キャンセル', back: '戻る',
-      overlay: '刃物交換'
+      overlay: '刃物交換',
+      hint_blade: '刃物を交換した時', other_repair: 'その他の修理（タイマー）', hint_other: 'ベルト・バキューム・配管・送信など',
+      hint_broken: '長時間の停止・リーダー承認', add_manual_link: 'タイマーを忘れた場合：手動で追加'
     },
     en: {
       title: 'Blade replacement', button: 'Blade replacement',
@@ -46,7 +48,9 @@
       head_SP4: 'Full cut', head_SP6: 'Half cut', head_SP3: 'Punch blade', head_name_SP3: 'SP3 (punch blade)',
       loading: 'Loading...', no_blades: 'Could not load the blade list',
       ok: 'OK', start: 'Start timer', save: 'Save', cancel: 'Cancel', back: 'Back',
-      overlay: 'Blade replacement'
+      overlay: 'Blade replacement',
+      hint_blade: 'When you changed a blade', other_repair: 'Other repair (timer)', hint_other: 'Belt, vacuum, pipe, sending...',
+      hint_broken: 'Long stop, leader QR', add_manual_link: 'Forgot the timer? Add manually'
     },
     pt: {
       title: 'Troca de lâmina', button: 'Troca de lâmina',
@@ -57,7 +61,9 @@
       head_SP4: 'Corte total', head_SP6: 'Meio corte', head_SP3: 'Lâmina de punção', head_name_SP3: 'SP3 (lâmina de punção)',
       loading: 'Carregando...', no_blades: 'Não foi possível carregar a lista de lâminas',
       ok: 'OK', start: 'Iniciar timer', save: 'Salvar', cancel: 'Cancelar', back: 'Voltar',
-      overlay: 'Troca de lâmina'
+      overlay: 'Troca de lâmina',
+      hint_blade: 'Quando trocou uma lâmina', other_repair: 'Outro reparo (timer)', hint_other: 'Correia, vácuo, tubulação, envio...',
+      hint_broken: 'Parada longa, QR do líder', add_manual_link: 'Esqueceu o timer? Adicionar manualmente'
     },
     vi: {
       title: 'Thay lưỡi dao', button: 'Thay lưỡi dao',
@@ -68,7 +74,9 @@
       head_SP4: 'Cắt đứt', head_SP6: 'Cắt nửa', head_SP3: 'Lưỡi đột', head_name_SP3: 'SP3 (lưỡi đột)',
       loading: 'Đang tải...', no_blades: 'Không tải được danh sách lưỡi dao',
       ok: 'OK', start: 'Bắt đầu', save: 'Lưu', cancel: 'Hủy', back: 'Quay lại',
-      overlay: 'Thay lưỡi dao'
+      overlay: 'Thay lưỡi dao',
+      hint_blade: 'Khi thay lưỡi dao', other_repair: 'Sửa chữa khác (hẹn giờ)', hint_other: 'Băng tải, hút, ống, gửi dữ liệu...',
+      hint_broken: 'Dừng lâu, cần QR tổ trưởng', add_manual_link: 'Quên bấm giờ? Thêm thủ công'
     }
   };
   function lang() {
@@ -199,6 +207,11 @@
       '.brp-go{background:#2E6FF2;color:#fff;}',
       '.brp-go:disabled{background:#9CA3AF;cursor:not-allowed;}',
       '#bladeReplacementButton{height:56px;font-size:1.05rem;margin-bottom:12px;display:flex;align-items:center;justify-content:center;gap:8px;width:100%;border-radius:var(--btn-radius,12px);border:2px solid #2E6FF2;background:#E8F0FE;color:#1D4ED8;font-weight:800;font-family:inherit;cursor:pointer;touch-action:manipulation;}',
+      'body.brp-cnc-layout #bladeReplacementButton,body.brp-cnc-layout #maintenanceStartButton,body.brp-cnc-layout #mbBtn{height:auto!important;min-height:72px;flex-wrap:wrap;row-gap:2px;padding:10px 14px;}',
+      'body.brp-cnc-layout #bladeReplacementButton{min-height:84px;font-size:1.2rem;}',
+      '.brp-hint{flex-basis:100%;text-align:center;font-size:.85rem;font-weight:600;opacity:.85;}',
+      'body.brp-cnc-layout #mbBox{margin-bottom:12px;}',
+      'body.brp-cnc-layout #add-maintenance-btn{background:none!important;border:none!important;box-shadow:none!important;min-height:48px;width:100%;color:#4B5563;font-size:.95rem;font-weight:700;text-decoration:underline;margin-bottom:16px!important;}',
       '#maintenanceBladeInfo{margin:6px 0 0;font-size:1.15rem;font-weight:800;color:#fff;background:rgba(255,255,255,.15);padding:8px 16px;border-radius:12px;}'
     ].join('\n');
     var st = document.createElement('style');
@@ -454,6 +467,61 @@
   function refreshButton() {
     var btn = ensureButton();
     if (btn) btn.style.display = isBladePickerTablet() ? '' : 'none';
+    applyLayout();
+  }
+
+  // ── CNC maintenance tab layout ─────────────────────────────────────────────────
+  // Blade replacement (most used) → Other repair (the normal timer) → Machine broken down,
+  // each with a one-line hint; Add Manually becomes a small "forgot the timer?" link.
+  // Press tablets keep the original layout.
+  var layoutBusy = false;
+  // Only touch the DOM when something differs, so the layout watcher never feeds itself
+  function setText(el, txt) { if (el && txt != null && el.textContent !== txt) el.textContent = txt; }
+  function hintEl(id) {
+    var el = document.getElementById(id);
+    if (!el) { el = document.createElement('span'); el.id = id; el.className = 'brp-hint'; }
+    return el;
+  }
+  function applyLayout() {
+    if (layoutBusy) return;
+    var startBtn = document.getElementById('maintenanceStartButton');
+    var bladeBtn = document.getElementById('bladeReplacementButton');
+    var addBtn = document.getElementById('add-maintenance-btn');
+    if (!startBtn || !bladeBtn) return;
+    var parent = startBtn.parentNode;
+    var cnc = isBladePickerTablet();
+    layoutBusy = true;
+    try {
+      var startLabel = startBtn.querySelector('[data-i18n="maintenance_start_btn"]');
+      var mbBox = document.getElementById('mbBox');
+      var mbBtn = document.getElementById('mbBtn');
+      if (!cnc) {
+        document.body.classList.remove('brp-cnc-layout');
+        if (typeof _t === 'function') { setText(startLabel, _t('maintenance_start_btn')); setText(addBtn, _t('maintenance_add_manual')); }
+        return;
+      }
+      document.body.classList.add('brp-cnc-layout');
+      // order: blade, timer, broken down, add-manually link
+      if (bladeBtn.nextSibling !== startBtn) parent.insertBefore(bladeBtn, startBtn);
+      if (mbBox && startBtn.nextSibling !== mbBox) parent.insertBefore(mbBox, startBtn.nextSibling);
+      var afterBroken = mbBox || startBtn;
+      if (addBtn && afterBroken.nextSibling !== addBtn) parent.insertBefore(addBtn, afterBroken.nextSibling);
+      // labels + hints in the dropdown's language
+      var hb = hintEl('brpHintBlade'); setText(hb, T('hint_blade')); if (hb.parentNode !== bladeBtn) bladeBtn.appendChild(hb);
+      setText(startLabel, T('other_repair'));
+      var ho = hintEl('brpHintOther'); setText(ho, T('hint_other')); if (ho.parentNode !== startBtn) startBtn.appendChild(ho);
+      if (mbBtn) { var hm = hintEl('brpHintBroken'); setText(hm, T('hint_broken')); if (hm.parentNode !== mbBtn) mbBtn.appendChild(hm); }
+      setText(addBtn, T('add_manual_link'));
+    } finally {
+      layoutBusy = false;
+    }
+  }
+  // The broken-down box is added (and redrawn) by its own script: keep the order and hints
+  function watchLayout() {
+    var startBtn = document.getElementById('maintenanceStartButton');
+    if (!startBtn || typeof MutationObserver === 'undefined') return;
+    new MutationObserver(function () { if (!layoutBusy) applyLayout(); })
+      .observe(startBtn.parentNode, { childList: true, subtree: true });
   }
 
   window.isBladePickerTablet = isBladePickerTablet;
@@ -467,6 +535,7 @@
 
   function init() {
     refreshButton();
+    watchLayout();
     updateOverlayInfo();
     if (isBladePickerTablet()) loadBlades();
   }
