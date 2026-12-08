@@ -255,7 +255,7 @@
     handbackToast: ['切断者のタブレットから検査が戻りました。続きから検査してください。', 'Kensa is back from the cutter\'s tablet: continue from where it left off.'],
     carriedLine: ['前の検査分: 受入 {0} · 不良 {1}', 'Earlier kensa parts: received {0} · NG {1}'],
     carriedUnboxed: ['切断者が箱に入れていない良品 {0}', 'Good not boxed by the cutter {0}'],
-    carriedTile: ['+{0} 前回分', '+{0} earlier'],
+    carriedTile: ['引継 {0}', 'carried {0}'],
     busyTitle: ['別の検査タブレットが使用中です', 'Another inspection tablet is in use'],
     busyText: ['{0} がこの機械で検査中です。', '{0} is inspecting on this machine.'],
     retry: ['再試行', 'Retry'],
@@ -408,7 +408,7 @@
     dcpHoldText: 'Este item está sendo inspecionado no tablet do cortador (aba Inspeção). Aperte 「検査タブレットに戻す」 lá e este tablet continua automaticamente.',
     startAnyway: 'Começar assim mesmo (os dois inspecionam)',
     handbackToast: 'A inspeção voltou do tablet do cortador: continue de onde parou.',
-    carriedLine: 'Partes anteriores: recebido {0} · NG {1}', carriedUnboxed: 'Boas não encaixotadas pelo cortador {0}', carriedTile: '+{0} anterior',
+    carriedLine: 'Partes anteriores: recebido {0} · NG {1}', carriedUnboxed: 'Boas não encaixotadas pelo cortador {0}', carriedTile: 'anterior {0}',
     busyTitle: 'Outro tablet de inspeção está em uso', busyText: '{0} está inspecionando nesta máquina.', retry: 'Tentar de novo',
     staleTitle: 'Há uma inspeção parada em aberto', staleText: 'A inspeção de {0} (boas {1}) parou no meio. Continuar neste tablet?',
     continueIt: 'Continuar', cancel: 'Cancelar', ok: 'OK',
@@ -1692,9 +1692,9 @@
       grid.innerHTML = '';
       defectList.forEach(function (d) {
         var c = num(S.defects[d.id]), cr = BOXMODE ? 0 : num(carried()[d.id]);
-        var el = document.createElement('div'); el.className = 'dtile' + (c ? ' has' : ''); el.dataset.id = d.id;
-        // big number = counted on this tablet (what this record holds); earlier kensa parts of the run apart, small (never sent again)
-        el.innerHTML = (c ? '<button class="dminus" type="button" aria-label="-1">−</button>' : '') + '<div class="dcount">' + c + '</div><div class="dname">' +
+        var el = document.createElement('div'); el.className = 'dtile' + (c + cr ? ' has' : ''); el.dataset.id = d.id;
+        // carried = earlier kensa parts of this run (shown, never sent again); − only takes back what was counted here
+        el.innerHTML = (c ? '<button class="dminus" type="button" aria-label="-1">−</button>' : '') + '<div class="dcount">' + (c + cr) + '</div><div class="dname">' +
           esc(dName(d)).replace(/\//g, '/<wbr>') + '</div>' + (cr ? '<div class="dcarried">' + esc(t('carriedTile', cr)) + '</div>' : '');
         el.onclick = function (ev) {
           if (ev.target.classList.contains('dminus')) { S.defects[d.id] = Math.max(0, c - 1); if (!S.defects[d.id]) delete S.defects[d.id]; }

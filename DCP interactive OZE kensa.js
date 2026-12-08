@@ -454,18 +454,16 @@
     }
     var st0 = dkState(), c = st0.counts || {}, cc = st0.carried || {}, h = st0.handover, rt = h && h.runTaken;
     var carried = dkCarriedTotal();
-    box.innerHTML = '<div class="dk-head"><span>' + esc(tr('検査不良', 'Kensa defects')) + '</span><b>' + dkTotal() +
-      (carried ? ' <small class="dk-prev">(+' + carried + ' ' + esc(tr('前回分', 'earlier')) + ')</small>' : '') + '</b></div>' +
+    box.innerHTML = '<div class="dk-head"><span>' + esc(tr('検査不良', 'Kensa defects')) + '</span><b>' + (dkTotal() + carried) + '</b></div>' +
       (h ? '<div class="dk-ho">' + esc(tr('インライン検査から引き継ぎ', 'Taken over from inline kensa')) + ' · ' +
         esc(tr('検査済み', 'already inspected')) + ' ' + int(rt ? rt.qty : h.qtyTaken) + ' · ' + esc(tr('不良', 'NG')) + ' ' + int(rt ? rt.ng : h.ngTaken) + '</div>'
         : carried ? '<div class="dk-ho">' + esc(tr('前の検査分を含む', 'Includes the earlier kensa parts')) + ' · ' + esc(tr('不良', 'NG')) + ' ' + carried + '</div>' : '') +
       '<div class="dk-grid">' + dkList.map(function (d) {
-        // big number = counted on this tablet (this record); earlier kensa parts of the run apart, small
-        var own = int(c[d.id]), n = own;
+        var own = int(c[d.id]), n = own + int(cc[d.id]);
         return '<div class="dk-tile' + (n ? ' on' : '') + '" data-dk="' + esc(d.id) + '">' +
           (own ? '<button type="button" class="dk-minus" aria-label="minus">−</button>' : '') +
           '<div class="dk-n">' + n + '</div><div class="dk-name">' + esc(isJa() ? d.jp : (d.en || d.jp)) + '</div>' +
-          (int(cc[d.id]) ? '<div class="dk-from">+' + int(cc[d.id]) + ' ' + esc(tr('前回分', 'earlier')) + '</div>' : '') + '</div>';
+          (int(cc[d.id]) ? '<div class="dk-from">' + esc(tr('引継', 'carried')) + ' ' + int(cc[d.id]) + '</div>' : '') + '</div>';
       }).join('') + '</div>' +
       (canGiveBack() ? '<button type="button" id="ozeKensaGiveBack">' + esc(tr('検査タブレットに戻す', 'Give back to the kensa tablet')) +
         '<small>' + esc(tr('ここまでの検査を記録して、続きは検査タブレットで', 'Saves the kensa done here; the kensa tablet continues')) + '</small></button>' : '');
@@ -647,7 +645,6 @@
       '#ozeKensaDefects .dk-tile.on { border-color:#d33; background:#fff3f3; }' +
       '#ozeKensaDefects .dk-n { font-size:1.6rem; font-weight:900; }' +
       '#ozeKensaDefects .dk-name { font-size:.85rem; font-weight:700; }' +
-      '#ozeKensaDefects .dk-prev { font-size:.8rem; color:#8a5a06; font-weight:800; }' +
       '#ozeKensaDefects .dk-from { font-size:.72rem; font-weight:700; color:#8a5a06; margin-top:2px; }' +
       '#ozeKensaGiveBack { display:block; width:100%; margin-top:12px; border:1.5px solid #e0900e; border-radius:14px; background:#FBF0DC;' +
       ' color:#8a5a06; font-weight:900; font-size:1.05rem; padding:12px 14px; text-align:center; }' +
