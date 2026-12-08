@@ -15150,7 +15150,7 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
     const masterDb = client.db(DB_NAME);
     const submittedDb = client.db('submittedDB');
 
-    const [cycleDocs, setsubiDocs, logDocs, pressDocs, goalRows, recentEquipment, planDocs] = await Promise.all([
+    const [cycleDocs, setsubiDocs, logDocs, pressDocs, goalRows, recentEquipment, planDocs, goalDocs] = await Promise.all([
       masterDb.collection('cycleCountDB').find({ factory }).toArray(),
       masterDb.collection(CHECK_FORM_EQUIPMENT_COLLECTION)
         .find({ 工場: factory, _archived: { $ne: true } })
@@ -15176,7 +15176,12 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
       // Today's production plan: which machines the goal was planned on (the goal % counts only those)
       submittedDb.collection('productionPlansDB')
         .find({ factory, date: productionDate })
-        .project({ 'products.equipment': 1 })
+        .project({ 'products.equipment': 1, 'products.goalId': 1, 'products.背番号': 1, 'products.quantity': 1 })
+        .toArray(),
+      // The goals behind `goal` (for the "how was this calculated" pop-up)
+      submittedDb.collection('productionGoalsDB')
+        .find({ factory, date: productionDate })
+        .project({ 背番号: 1, 品番: 1, targetQuantity: 1 })
         .toArray(),
     ]);
     const recentlyUsedIds = new Set(recentEquipment.flatMap((e) => splitDigitalTwinEquipment(e)));
@@ -15716,6 +15721,16 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
       // Machines in today's plan ("OZNC01,OZNC18" -> both); empty = no plan with machines -> the UI counts every machine
       plannedMachines: [...new Set(planDocs.flatMap((p) => (p.products || [])
         .flatMap((x) => String(x.equipment || '').split(',').map((id) => id.trim().toUpperCase()).filter(Boolean))))].sort(),
+      // Each goal + the machine(s) the plan put it on: [{ 背番号, 品番, target, machines: [{ equipment, quantity }] }]
+      goalItems: goalDocs.map((g) => {
+        const id = String(g._id);
+        const slots = planDocs.flatMap((p) => (p.products || []).filter((x) => (x.goalId ? String(x.goalId) === id : x.背番号 === g.背番号)));
+        const t = Number(g.targetQuantity);
+        return {
+          背番号: g.背番号 || '', 品番: g.品番 || '', target: Number.isFinite(t) ? t : 0,
+          machines: slots.map((x) => ({ equipment: String(x.equipment || ''), quantity: Number(x.quantity) || 0 })),
+        };
+      }).sort((a, b) => String(a.背番号).localeCompare(String(b.背番号), 'ja', { numeric: true })),
       machines: machineList,
     });
   } catch (error) {
