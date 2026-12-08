@@ -6139,7 +6139,7 @@ window.getOzeRunPayload = function () {
     out.Printed_Boxes = prints.map(p => ({ boxId: p.boxId || null, qty: p.qty, partial: !!p.partial, sparePieces: p.sparePieces || 0, at: p.at, reprints: p.reprints || 0 }));
     out.Boxed_Pieces = prints.reduce((n, p) => n + Math.max(0, (p.qty || 0) - (p.sparePieces || 0)), 0);
   }
-  if (spare.length) out.Spare_Lots = spare.map(s => ({ lotNumber: s.lotNumber, pieces: s.pieces, at: s.at, worker: s.worker || '', boxId: s.boxId || null, used: !!s.used, sourceBoxId: s.sourceBoxId || null, lots: Array.isArray(s.lots) ? s.lots : undefined }));
+  if (spare.length) out.Spare_Lots = spare.map(s => ({ lotNumber: s.lotNumber, pieces: s.pieces, at: s.at, worker: s.worker || '', boxId: s.boxId || null, used: !!s.used, toKensa: s.toKensa ? true : undefined, sourceBoxId: s.sourceBoxId || null, lots: Array.isArray(s.lots) ? s.lots : undefined }));
   if (run.leftover) out.Leftover_Spare = run.leftover;
   if (run.mismatch) out.Box_Mismatch = run.mismatch;
   return out;
@@ -6667,7 +6667,7 @@ async function ozeOpenSpareManager() {
   for (;;) {
     const run = getOzeRun(ozeSebanggo());
     const rows = run.spare.map((s, i) => `<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--border,#eee);">` +
-      `<span style="color:var(--text-main,#101828);"><b>${s.pieces}</b> ${ozeL('個', 'pcs')} · ${ozeEsc(s.lotNumber)}${s.sourceBoxId ? `<span style="display:block;font-size:13px;color:var(--text-muted,#475467);">${ozeL('元の箱', 'From box')} ${ozeEsc(s.sourceBoxId)}</span>` : ''}</span><span style="font-size:14px;">${s.used ? '→ ' + ozeEsc(s.boxId || ozeL('IDなし', 'no ID')) : ozeL('次の箱', 'next box')}</span></div>`).join('');
+      `<span style="color:var(--text-main,#101828);"><b>${s.pieces}</b> ${ozeL('個', 'pcs')} · ${ozeEsc(s.lotNumber)}${s.sourceBoxId ? `<span style="display:block;font-size:13px;color:var(--text-muted,#475467);">${ozeL('元の箱', 'From box')} ${ozeEsc(s.sourceBoxId)}</span>` : ''}</span><span style="font-size:14px;">${s.toKensa && !s.kensaPrinted ? '→ ' + ozeL('検査 (次のラベル)', 'Kensa (next label)') : s.used ? '→ ' + (s.toKensa ? ozeL('検査 ', 'Kensa ') : '') + ozeEsc(s.boxId || ozeL('IDなし', 'no ID')) : ozeL('次の箱', 'next box')}</span></div>`).join('');
     const pending = ozePendingSpare(run);
     const html = (rows || `<div>${ozeL('なし', 'None')}</div>`) +
       `<div style="text-align:right;font-weight:800;margin-top:8px;color:var(--text-main,#101828);">${ozeL('次の箱に入る', 'Goes into the next box')}: ${ozeSum(pending, 'pieces')} ${ozeL('個', 'pcs')}</div>` +

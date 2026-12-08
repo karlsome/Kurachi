@@ -165,6 +165,10 @@
     // machines without a live count (miniPC broken / off): kensa says the count comes with DCP's typed shots
     try { var man = window.DCPNC && typeof window.DCPNC.manualMachines === 'function' ? window.DCPNC.manualMachines() : []; if (man.length) live.manual = man; } catch (e) { }
     if (live.source === 'listener' && Array.isArray(basis) && basis.length) live.cycles = basis.map(function (b) { return { machine: b.machine, total: b.total, pc: b.pc, ip: b.ip, port: b.port }; });
+    // spare added here that no DCP label used: the inline kensa takes it into its next label (handed ones stay listed,
+    // so kensa can tell "handed to kensa" from "removed here")
+    var sp = (Array.isArray(run.spare) ? run.spare : []).filter(function (x) { return x && x.id && int(x.pieces) > 0 && (!x.used || x.toKensa); });
+    if (sp.length) live.spare = sp.map(function (x) { return { id: x.id, pieces: int(x.pieces), lotNumber: x.lotNumber || '', sourceBoxId: x.sourceBoxId || null, worker: x.worker || '', at: x.at || '' }; });
     return live;
   }
   var lastSent = '', lastSentAt = 0, sending = false;
@@ -260,9 +264,41 @@
   function applyView(v) {
     if (!v || v.type !== 'oze_inline' || v.unit !== UNIT) return;
     K.view = v;
+    // the server lost our live count (Render restart / deploy) or holds an old one: send it again on the next tick,
+    // not after 30 s (meanwhile the kensa tablet would think this run had ended)
+    if (lastSent && lastSent !== 'null' && (!v.live || !v.live.runId || v.live.runId !== (readRun() || {}).runId)) lastSent = '';
     if (v.handover && !v.kensa) applyHandover(v.handover);
+    syncSpareWithKensa(v);
     setActive(!!v.kensa);                    // open session (fresh or stale) = kensa owns printing
     renderResume();
+  }
+  // DCP spare <-> inline kensa: kensa lists the spare it took in its snapshot (dcpSpare [{id, boxId, printed}]).
+  // Taken -> 「→ 検査」 here (used, so no DCP label and no leftover warning at submit; boxId = kensa's box once printed).
+  // No open kensa session any more (ended / handed over) or kensa dropped it, before it went into a kensa label
+  // -> back to waiting here, so DCP's next label (or its submit check) sees it again.
+  function syncSpareWithKensa(v) {
+    var run = readRun();
+    if (!run || !run.runId || !Array.isArray(run.spare) || !run.spare.length) return;
+    var k = v.kensa, snap = k && k.snapshot;
+    if (k && (!snap || snap.runId !== run.runId)) return;          // kensa is on another run (or has not said yet): leave it
+    var taken = {};
+    ((snap && snap.dcpSpare) || []).forEach(function (x) { if (x && x.id) taken[x.id] = x; });
+    var changed = false;
+    run.spare.forEach(function (s) {
+      if (!s || !s.id) return;
+      var t = taken[s.id];
+      if (t && (!s.used || s.toKensa)) {
+        var box = t.printed ? (t.boxId || null) : null;
+        if (!s.toKensa || !s.used || (s.kensaPrinted || false) !== !!t.printed || (s.boxId || null) !== box) {
+          s.used = true; s.toKensa = true; s.kensaPrinted = !!t.printed; s.boxId = box; changed = true;
+        }
+      } else if (!t && s.toKensa && !s.kensaPrinted) {
+        s.used = false; s.toKensa = false; s.boxId = null; delete s.kensaPrinted; changed = true;
+      }
+    });
+    if (!changed) return;
+    try { localStorage.setItem(RUN_KEY(), JSON.stringify(run)); } catch (e) { }
+    try { if (typeof window.ozeRefreshSpareField === 'function') window.ozeRefreshSpareField(); } catch (e) { }
   }
   // printLabel() is a global function of the backend: refuse while kensa owns printing
   function guardPrint() {

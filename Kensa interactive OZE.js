@@ -236,6 +236,11 @@
     linkBad: ['オフライン', 'Offline'],
     runChanged: ['切断機は次の製品（{0}）を始めました。先にこの検査を提出してください。', 'The cutter started the next product ({0}). Submit this inspection first.'],
     runEnded: ['切断は提出済みです。検査を終えたら提出してください。', 'The cutter has submitted. Submit when your inspection is done.'],
+    runEndCheck: ['切断側の提出を確認しています…', 'Checking that the cutter has submitted…'],
+    cutterQuiet: ['切断タブレットからの更新を待っています（提出はまだ確認できていません）', 'Waiting for the cutter tablet (its submit is not confirmed)'],
+    cutterNotConfirmed: ['切断側の提出がまだ確認できません。今の数で提出しますか？', 'The cutter\'s submit is not confirmed yet. Submit with the current numbers?'],
+    spareFromDcp: ['DCPから', 'From DCP'],
+    spareFromDcpToast: ['DCPで予備 {0} 個が追加されました（次のラベルで使用）', 'DCP added {0} spare pcs (used on the next label)'],
     runReset: ['切断側でリセットされました（提出なし）。検査した分は提出できます。リセットする場合は、ラベルと数量を確認してください。', 'The cutter was reset without submitting. You can still submit what you inspected; if you reset too, check the labels and quantity first.'],
     noLive: ['DCPタブレットの数を待っています。受入数はDCPから自動で入ります。', 'Waiting for the count from the DCP tablet. Received comes from DCP automatically.'],
     manualMc: ['{0}: ミニPC未接続のため自動カウントなし。受入数はDCPでショット数が入力されたとき（ロット交換・送信）に増えます。', '{0}: mini PC not connected, no automatic count. Received goes up when DCP enters the shot count (lot change / submit).'],
@@ -382,6 +387,10 @@
     backInline: 'Voltar à inspeção em linha (aguardar o cortador)', backInlineBusy: 'Termine ou envie as caixas primeiro', model: 'Modelo {0}', capacity: 'Qtd da caixa {0}', linkOk: 'Online', linkBad: 'Offline',
     runChanged: 'O cortador começou o próximo produto ({0}). Envie esta inspeção primeiro.',
     runEnded: 'O cortador já enviou. Envie quando terminar sua inspeção.',
+    runEndCheck: 'Verificando se o cortador enviou…',
+    cutterQuiet: 'Aguardando o tablet do cortador (o envio ainda não foi confirmado)',
+    cutterNotConfirmed: 'O envio do cortador ainda não foi confirmado. Enviar com os números atuais?',
+    spareFromDcp: 'Do DCP', spareFromDcpToast: 'O DCP adicionou {0} pçs de reserva (usadas na próxima etiqueta)',
     runReset: 'O cortador foi reiniciado sem enviar. Você ainda pode enviar o que inspecionou; se reiniciar também, confira as etiquetas e a quantidade antes.',
     noLive: 'Aguardando a contagem do tablet DCP. O recebido vem do DCP automaticamente.',
     manualMc: '{0}: mini PC desconectado, sem contagem automática. O recebido aumenta quando o DCP digita as batidas (troca de lote / envio).',
@@ -533,8 +542,9 @@
     box: null,              // box modes: the box being inspected
     ngAtLastBox: {},        // defect counts when the previous box was printed (per-box NG)
     keptStock: 0,           // good pieces left unboxed as 在庫 at submit
-    spare: [],              // inline: spare added, not yet on a label { lotNumber, sourceBoxId, qty, at }
-    spareUsed: 0            // inline: spare pieces already put on printed labels
+    spare: [],              // inline: spare added, not yet on a label { lotNumber, sourceBoxId, qty, at, fromDcp? }
+    spareUsed: 0,           // inline: spare pieces already put on printed labels
+    dcpSpareSeen: []        // inline: ids of the cutter's spare already taken (never taken twice)
   };
   var view = { live: null, ended: null, kensa: null, handover: null, machineSeb: {} };  // latest server view (not persisted)
   var defectList = [], defectListFor = '', defectListFailed = false;
@@ -555,7 +565,7 @@
       sessionId: '', workers: keepWorkers ? w : [], needsSai: keepWorkers ? n : false,
       runId: '', 背番号: '', 品番: '', モデル: '', 収容数: 0, productName: '', timeStart: '', date: '', comment: '',
       defects: {}, lastLive: null, finalPress: null, photo: '', photos: [], submitUid: '',
-      label: null, boxes: [], ngAtLastBox: {}, keptStock: 0, box: null, spare: [], spareUsed: 0
+      label: null, boxes: [], ngAtLastBox: {}, keptStock: 0, box: null, spare: [], spareUsed: 0, dcpSpareSeen: []
     };
     defectList = []; defectListFor = '';
     save();
@@ -647,8 +657,40 @@
       received: receivedInfo().qty, good: goodQty(), ngTotal: ngTotal(), defects: defectsPayload(),
       boxes: (S.boxes || []).filter(function (b) { return b.boxId; }).map(function (b) { return { boxId: b.boxId, qty: b.qty, partial: !!b.partial, layout: b.layout }; }),
       spare: S.keptStock || 0,
-      lots: lotNumbers(), comment: S.comment
+      lots: lotNumbers(), comment: S.comment,
+      dcpSpare: dcpSpareTaken()
     };
+  }
+  // the cutter's spare we took: waiting for our next label (printed false) or in a printed box -> DCP shows 「→ 検査」
+  function dcpSpareTaken() {
+    var out = [];
+    (S.spare || []).forEach(function (x) { if (x && x.fromDcp) out.push({ id: x.fromDcp, boxId: null, printed: false }); });
+    (S.boxes || []).forEach(function (b) { (b.spare || []).forEach(function (x) { if (x && x.fromDcp) out.push({ id: x.fromDcp, boxId: b.boxId || null, printed: true }); }); });
+    return out;
+  }
+  // spare added on the cutter tablet (live.spare): it goes into OUR next label, like spare added here. Removed on DCP
+  // before it went into one of our labels -> removed here too. Each id is taken once (S.dcpSpareSeen).
+  function syncDcpSpare(L) {
+    if (!S.sessionId || !L || !S.runId || L.runId !== S.runId) return;
+    var list = Array.isArray(L.spare) ? L.spare : [], ids = {}, added = 0, changed = false;
+    if (!Array.isArray(S.dcpSpareSeen)) S.dcpSpareSeen = [];
+    list.forEach(function (x) {
+      if (!x || !x.id) return;
+      ids[x.id] = true;
+      if (S.dcpSpareSeen.indexOf(x.id) >= 0) return;
+      S.dcpSpareSeen.push(x.id);
+      S.spare = (S.spare || []).concat([{ lotNumber: String(x.lotNumber || '').slice(0, 60), sourceBoxId: x.sourceBoxId || null, qty: num(x.pieces),
+        at: x.at || new Date().toISOString(), fromDcp: x.id, worker: x.worker || '' }]);
+      added += num(x.pieces); changed = true;
+    });
+    if (!_printBusy) {
+      var before = (S.spare || []).length;
+      S.spare = (S.spare || []).filter(function (x) { return !x.fromDcp || ids[x.fromDcp]; });
+      if (S.spare.length !== before) changed = true;
+    }
+    if (!changed) return;
+    save(); scheduleHeartbeat();
+    if (added) toast(t('spareFromDcpToast', added), 5000);
   }
 
   /* ---------------- product (masterDB) + defect list ---------------- */
@@ -710,7 +752,7 @@
       // adopt the cutter's run, unless we already count another product
       if (!S.runId && L.runId && (!S.背番号 || S.背番号 === L.背番号 || ngTotal() === 0)) S.runId = L.runId;
       var ours = S.runId ? L.runId === S.runId : (!S.背番号 || S.背番号 === L.背番号);
-      if (ours) { S.lastLive = L; mcSync(); setProduct(L.背番号, L.品番); }
+      if (ours) { S.lastLive = L; mcSync(); setProduct(L.背番号, L.品番); syncDcpSpare(L); }
       save();
     }
     // the cutter's run was reset before anything happened here (e.g. DCP reloaded mid-scan and starts again at Step 1):
@@ -723,11 +765,13 @@
     }
     // our run is over (DCP submitted / reset, maybe already on its next item): its submitted press record has the final count.
     // Until it is found (and after) nothing of DCP's next run is counted here: that run is followed only after this one is submitted.
-    if (phase === 'main' && S.runId && !S.finalPress && !cutterReset() && (!L || (L.runId && L.runId !== S.runId))) fetchFinalPress();   // a reset run has no press record
+    if (phase === 'main' && S.runId && !S.finalPress && !cutterReset() && (!L || (L.runId && L.runId !== S.runId))) fetchFinalPress(cutterSaidSubmit() && Date.now() - _fpLast > 5000);   // a reset run has no press record
     render();
   }
   // the cutter ended our run with Reset (no press record), not Submit
   function cutterReset() { var e = view.ended; return !!(e && e.reason === 'reset' && S.runId && e.runId === S.runId); }
+  // the cutter says it submitted our run (still only a claim: the press record with our Run_ID is the proof, S.finalPress)
+  function cutterSaidSubmit() { var e = view.ended; return !!(e && e.reason === 'submit' && S.runId && e.runId === S.runId); }
   function applyMachineState(msg) {
     if (BOXMODE) return;
     (msg.machines || []).forEach(function (m) {
@@ -1547,7 +1591,11 @@
       if (S.runId && live && live.runId && live.runId !== S.runId) msg = t('runChanged', live.背番号 || '?');
       else if (!S.runId && live && S.背番号 && live.背番号 && live.背番号 !== S.背番号) msg = t('runChanged', live.背番号);
       else if (S.runId && !live && S.lastLive && cutterReset()) { msg = t('runReset'); kind = 'warn'; }
-      else if (S.runId && !live && S.lastLive) { msg = t('runEnded'); kind = 'ok'; }
+      // 「提出済み」 only with the proof (the cutter's press record of our run). No live count alone is not a submit:
+      // the server may have restarted, or the cutter tablet reloaded / lost its connection.
+      else if (S.runId && !live && S.lastLive && S.finalPress) { msg = t('runEnded'); kind = 'ok'; }
+      else if (S.runId && !live && S.lastLive && cutterSaidSubmit()) msg = t('runEndCheck');
+      else if (S.runId && !live && S.lastLive) msg = t('cutterQuiet');
       bn.textContent = msg;
       bn.className = 'banner ' + kind + (msg ? ' show' : '');
       // a cutter whose miniPC is broken / off: no live count, received comes with the shots typed on DCP
@@ -1955,7 +2003,7 @@
       if (!boxId) toast(t('noIdPrinted'), 5000);
       var query = buildQuery(qty, boxId, layout);
       S.boxes.push({ boxId: boxId, qty: qty, partial: partial, layout: layout, query: query, at: body.printedAt, reprints: 0, spare: useSpare });
-      S.spareUsed = num(S.spareUsed) + usePcs; S.spare = (S.spare || []).slice(useSpare.length);
+      S.spareUsed = num(S.spareUsed) + usePcs; S.spare = (S.spare || []).filter(function (x) { return useSpare.indexOf(x) < 0; });
       S.ngAtLastBox = {}; defectsPayload().forEach(function (x) { S.ngAtLastBox[x.id] = x.count; });
       save(); render(); scheduleHeartbeat();
       await sendPrint(query);
@@ -2178,7 +2226,7 @@
       var pend = S.spare || [];
       var line = function (x, where, at, pending) {
         return '<div class="sph-row' + (pending ? ' pending' : '') + '"><div class="sph-main"><b>' + num(x.qty) + '</b> ' + esc(t('pcs')) + ' · ' + esc(x.lotNumber || '—') +
-          (x.sourceBoxId ? '<small>' + esc(t('spareFromBox', x.sourceBoxId)) + '</small>' : '') + '</div>' +
+          (x.sourceBoxId || x.fromDcp ? '<small>' + esc([x.fromDcp ? t('spareFromDcp') + (x.worker ? ' (' + x.worker + ')' : '') : '', x.sourceBoxId ? t('spareFromBox', x.sourceBoxId) : ''].filter(Boolean).join(' · ')) + '</small>' : '') + '</div>' +
           '<div class="sph-where">' + (pending ? esc(where) : '→ ' + esc(where)) + (at ? '<small>' + esc(jstShort(at)) + '</small>' : '') + '</div></div>';
       };
       var html = '<div class="sph">' +
@@ -2204,7 +2252,7 @@
     $('numSpare').title = t('spareHistTap'); $('numSpare').setAttribute('role', 'button');
     $('btnAddSpareText').textContent = t('spareAddBtn');
     $('spareList').innerHTML = (S.spare || []).map(function (x, i) {
-      var txt = x.sourceBoxId ? t('spareRowBox', x.sourceBoxId, x.lotNumber || '—', x.qty) : t('spareRow', x.lotNumber || '—', x.qty);
+      var txt = (x.fromDcp ? t('spareFromDcp') + ' · ' : '') + (x.sourceBoxId ? t('spareRowBox', x.sourceBoxId, x.lotNumber || '—', x.qty) : t('spareRow', x.lotNumber || '—', x.qty));
       return '<div class="sprow"><span>' + esc(txt) + '</span><button type="button" class="x" data-sp="' + i + '" aria-label="remove">&times;</button></div>';
     }).join('');
   }
@@ -2480,6 +2528,9 @@
     if (live && (!S.runId || live.runId === S.runId) && !S.finalPress) {
       var go2 = await modal(t('cutterRunning'), '', [{ label: t('yes'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
       if (!go2) return;
+    } else if (!live && S.runId && S.lastLive && !S.finalPress && !cutterReset()) {
+      var go3 = await modal(t('cutterNotConfirmed'), '', [{ label: t('yes'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
+      if (!go3) return;
     }
     // boxes vs good: leftover -> print a partial box or keep it as 在庫; more labelled than good -> warn
     var left = unboxed(), boxed = boxedQty(), good0 = goodQty();

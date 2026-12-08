@@ -29855,6 +29855,11 @@ function _ozeSanitizeLive(raw) {
     })).filter(c => c.machine && c.total != null && c.pc != null && c.ip),
     // machines without a live count (miniPC broken / off): their pieces come only with the shots typed on DCP
     manual: (Array.isArray(raw.manual) ? raw.manual : []).slice(0, 4).map(m => _ozeStr(m, 20)).filter(Boolean),
+    // spare added on the cutter tablet for this run (not yet in a DCP box): the inline kensa takes it into its next label
+    spare: (Array.isArray(raw.spare) ? raw.spare : []).slice(0, 30).map(x => ({
+      id: _ozeStr(x && x.id, 40), pieces: _ozeNum(x && x.pieces), lotNumber: _ozeStr(x && x.lotNumber, 60),
+      sourceBoxId: _ozeStr(x && x.sourceBoxId, 80) || null, worker: _ozeStr(x && x.worker, 60), at: _ozeStr(x && x.at, 40)
+    })).filter(x => x.id && x.pieces > 0),
     at: Date.now()
   };
 }
@@ -29869,7 +29874,11 @@ function _ozeSanitizeSnapshot(raw) {
       boxId: _ozeStr(b && b.boxId, 80), qty: _ozeNum(b && b.qty), partial: !!(b && b.partial), layout: _ozeStr(b && b.layout, 12)
     })).filter(b => b.boxId),
     spare: _ozeNum(raw.spare), lots: (Array.isArray(raw.lots) ? raw.lots : []).slice(0, 20).map(l => _ozeStr(l, 60)).filter(Boolean),
-    comment: _ozeStr(raw.comment, 300)
+    comment: _ozeStr(raw.comment, 300),
+    // cutter spare the kensa took: { id, boxId, printed } (printed false = waiting for kensa's next label) -> DCP marks it 「→ 検査」
+    dcpSpare: (Array.isArray(raw.dcpSpare) ? raw.dcpSpare : []).slice(0, 60).map(x => ({
+      id: _ozeStr(x && x.id, 40), boxId: (x && x.boxId) ? _ozeStr(x.boxId, 80) : null, printed: !!(x && x.printed)
+    })).filter(x => x.id)
   };
 }
 function _ozeKensaView(k) {
