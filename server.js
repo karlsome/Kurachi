@@ -15693,6 +15693,25 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
       r.pair.completedRuns = r.completedRuns.length >= partner.completedRuns.length ? r.completedRuns : partner.completedRuns;
     });
 
+    // A pair running together is one job, but each machine's timeline comes from its OWN cycle counter: when one
+    // counter is dead or stalls (OZNC03's last cycle was 2026-10-21) that machine shows idle while the pair runs.
+    // Both machines show the timeline of the one whose counter really counts (more running minutes today).
+    const sharedTimelineDone = new Set();
+    results.forEach((r) => {
+      if (!r.pair?.together || sharedTimelineDone.has(r.id)) return;
+      const partner = results.get(r.pair.partner);
+      if (!partner || !partner.pair?.together) return;
+      sharedTimelineDone.add(r.id);
+      sharedTimelineDone.add(partner.id);
+      const runMin = (x) => Number(x.timelineSummary?.runningMin) || 0;
+      const [best, other] = runMin(partner) > runMin(r) ? [partner, r] : [r, partner];
+      if (runMin(best) <= runMin(other)) return; // same picture already
+      other.ownTimelineSummary = other.timelineSummary; // the machine's own counter view, kept for debugging
+      other.timeline = best.timeline.map((seg) => ({ ...seg }));
+      other.timelineSummary = { ...best.timelineSummary };
+      other.timelineFrom = best.id;
+    });
+
     const machineList = [...results.values()]
       .map(({ _sessionEquipment, ...rest }) => rest)
       .sort((a, b) => a.id.localeCompare(b.id));
