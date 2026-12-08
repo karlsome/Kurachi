@@ -2642,7 +2642,7 @@
                 </svg></span>
             <span class="tab-label" data-i18n="images_tab">Images</span>
         </button>
-        <button type="button" class="tab-btn" data-tab="5">
+        <button type="button" class="tab-btn" id="maintenanceTabBtn" data-tab="5">
             <span class="tab-icon"><svg viewBox="0 0 24 24">
                     <path d="M14.7 6.3a4 4 0 0 0 5 5l-7.6 7.6a2.1 2.1 0 0 1-3-3L16.7 8.3" />
                     <path d="M14.7 6.3 18 3l3 3-3.3 3.3" />
@@ -4312,8 +4312,11 @@
             if (index === 4 && document.getElementById('kensaTabBtn')?.style.display === 'none') {
                 index = 3;
             }
+            // The Maintenance tab is never locked (repairs happen before the checklist / scan too).
+            // Set by "DCP interactive maintenance only.js" (never on SCNA).
+            const maintAlwaysOpen = window.DCP_MAINT_ALWAYS_OPEN === true && tabs[index] && tabs[index].id === 'maintenanceTabBtn';
             // Lock: cannot leave Checklist tab (0) if pre-production checklist is incomplete or has open tickets
-            if (index !== 0 && isChecklistLocked()) {
+            if (index !== 0 && !maintAlwaysOpen && isChecklistLocked()) {
                 if (!isRestore && typeof window.showAppToast === 'function') {
                     const toastMsg = getChecklistLockReason() === 'ng'
                         ? ((typeof _t === 'function' ? _t('please_wait_for_maintenance') : null) || 'Please wait for maintenance team approval')
@@ -4324,7 +4327,7 @@
                 return;
             }
             // Lock: cannot leave the Scan tab (index 1) until the 3-step scan is complete
-            if (index > 1 && !TEMP_TABS_UNLOCKED && !isScanComplete() && !isRestore) {
+            if (index > 1 && !maintAlwaysOpen && !TEMP_TABS_UNLOCKED && !isScanComplete() && !isRestore) {
                 if (typeof window.showAppToast === 'function') {
                     window.showAppToast(_t('toast_complete_3steps'));
                 }
@@ -4333,7 +4336,7 @@
             }
             checkParamsLockState();
             // Lock: cannot visit pages beyond Scan (1) and Params (2) until "Values changed" is pressed
-            if (index > 2 && !TEMP_TABS_UNLOCKED && window.paramsLocked && !isRestore) {
+            if (index > 2 && !maintAlwaysOpen && !TEMP_TABS_UNLOCKED && window.paramsLocked && !isRestore) {
                 if (typeof window.showAppToast === 'function') {
                     window.showAppToast(_t('toast_press_values_changed'));
                 }
@@ -6399,7 +6402,7 @@
     <script>
         // 初物 / 終物 per machine + 3-cycle 初物 prompt / pause (OZE 小瀬 or CNC tablets; never SCNA)
         if (new URLSearchParams(location.search).get('filter') !== 'SCNA') document.write('<script src="DCP interactive machine breakdown.js?v=mb2"><\/script><script src="DCP interactive cycle checks.js?v=cc13"><\/script>');
-        if (new URLSearchParams(location.search).get('filter') !== 'SCNA') document.write('<script src="DCP interactive blade replacement.js?v=br5"><\/script>');
+        if (new URLSearchParams(location.search).get('filter') !== 'SCNA') document.write('<script src="DCP interactive blade replacement.js?v=br5"><\/script><script src="DCP interactive maintenance only.js?v=mo1"><\/script>');
     </script>
     <!-- leftover photos on this tablet (other pages unused 3+ days / this page's job from 3+ days ago): tablet storage cleanup.js -->
     <script>

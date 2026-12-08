@@ -4577,6 +4577,90 @@ app.post('/logPrintAndUpdateMaterialRequest', async (req, res) => {
 
 //this is the route for DCP submit, it has pressDB and kensaDB combined and handles image upload
 // DCP Combined Route - Handles image upload + document creation in one transaction
+// Maintenance done while no production run is in progress (e.g. a belt change before the first
+// product scan): saved on its own into submittedDB.maintenanceSubmitted, never into pressDB, so
+// approvals / analytics / live counts only ever see production runs. Same Maintenance_Data shape.
+app.post('/submitMaintenanceOnly', async (req, res) => {
+    try {
+        await client.connect();
+        const body = req.body || {};
+        const factory = String(body.工場 || '').trim();
+        const machine = String(body.設備 || '').trim();
+        const records = Array.isArray(body.Maintenance_Data?.records) ? body.Maintenance_Data.records : [];
+        if (!factory || !machine || !records.length) {
+            return res.status(400).json({ success: false, error: '工場, 設備 and at least one maintenance record are required' });
+        }
+        const workerName = normalizeWorkerName(body.Worker_Name);
+        const date = String(body.Date || '').trim() || new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
+        const images = Array.isArray(body.maintenanceImages) ? body.maintenanceImages : [];
+        console.log(`🟢 POST /submitMaintenanceOnly ${factory} / ${machine}: ${records.length} record(s), ${images.length} photo(s)`);
+
+        const photoUrls = [];
+        const safe = v => String(v).replace(/[^a-zA-Z0-9_-]/g, '_');
+        for (const img of images) {
+            if (!img || !img.base64 || !img.id || !img.timestamp) continue;
+            try {
+                const buffer = Buffer.from(img.base64, 'base64');
+                const fileName = `maintenanceOnly_${date}_${safe(img.timestamp)}_${safe(img.id)}_maintenanceImage.jpg`;
+                const filePath = `maintenance/${factory}/${machine}/${fileName}`;
+                const file = bucket.file(filePath);
+                const downloadToken = "masterDBToken69";
+                await uploadToFirebaseWithRetry(file, buffer, {
+                    metadata: { contentType: "image/jpeg", metadata: { firebaseStorageDownloadTokens: downloadToken } },
+                    validation: false
+                });
+                photoUrls.push({
+                    url: `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/${encodeURIComponent(filePath)}?alt=media&token=${downloadToken}`,
+                    maintenanceRecordId: img.maintenanceRecordId
+                });
+            } catch (e) {
+                console.error(`❌ /submitMaintenanceOnly photo ${img.id} failed:`, e);
+            }
+        }
+
+        const outRecords = records.map(record => {
+            const out = {
+                id: record.id,
+                startTime: record.startTime,
+                endTime: record.endTime,
+                comment: record.comment,
+                timestamp: record.timestamp,
+                photos: photoUrls.filter(p => p.maintenanceRecordId === record.id).map(p => p.url)
+            };
+            if (record.type === 'bladeReplacement') {
+                out.type = 'bladeReplacement';
+                if (Array.isArray(record.blades)) {
+                    out.blades = record.blades.filter(b => b && b.head)
+                        .map(b => ({ head: String(b.head), bladeId: String(b.bladeId || ''), bladeName: String(b.bladeName || '') }));
+                }
+            }
+            if (Array.isArray(record.machines) && record.machines.length) out.machines = record.machines.map(String);
+            return out;
+        });
+
+        const doc = {
+            工場: factory,
+            設備: machine,
+            Date: date,
+            Worker_Name: workerName,
+            Maintenance_Data: {
+                records: outRecords,
+                totalMinutes: Number(body.Maintenance_Data?.totalMinutes) || 0,
+                totalHours: Number(body.Maintenance_Data?.totalHours) || 0
+            },
+            source: 'DCP',
+            deviceId: body.deviceId ? String(body.deviceId) : undefined,
+            createdAt: new Date()
+        };
+        if (doc.deviceId === undefined) delete doc.deviceId;
+        const result = await client.db('submittedDB').collection('maintenanceSubmitted').insertOne(doc);
+        res.json({ success: true, insertedId: result.insertedId, records: outRecords.length, photos: photoUrls.length });
+    } catch (error) {
+        console.error('❌ /submitMaintenanceOnly error:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
 app.post('/submitToDCP', async (req, res) => {
     console.log("🟢 POST /submitToDCP received");
     
