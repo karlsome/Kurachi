@@ -463,9 +463,13 @@
         dkSave(st); renderDefects();
       });
     }
+    document.body.classList.add('oze-k-dyn');
+    var cutterNg = $('Total_NG'), cutterGood = $('total');
+    [cutterNg, cutterGood].forEach(function (el) { var g = el && el.closest('.form-group'); if (g) g.classList.add('oze-k-cutterfield'); });
     var st0 = dkState(), c = st0.counts || {}, cc = st0.carried || {}, h = st0.handover, rt = h && h.runTaken;
     var carried = dkCarriedTotal();
-    box.innerHTML = '<div class="dk-head"><span>' + esc(tr('検査不良', 'Kensa defects')) + '</span><b>' + Math.max(0, dkTotal() + carried - dkCorrectionTotal()) + '</b></div>' +
+    box.innerHTML = '<div class="dk-nums" id="ozeKensaQty">' + qtyCards() + '</div>' +
+      '<div class="dk-head"><span>' + esc(tr('検査不良', 'Kensa defects')) + '</span><small>' + esc(tr('タップ = +1', 'tap = +1')) + '</small></div>' +
       (h ? '<div class="dk-ho">' + esc(tr('インライン検査から引き継ぎ', 'Taken over from inline kensa')) + ' · ' +
         esc(tr('検査済み', 'already inspected')) + ' ' + int(rt ? rt.qty : h.qtyTaken) + ' · ' + esc(tr('不良', 'NG')) + ' ' + int(rt ? rt.ng : h.ngTaken) + '</div>'
         : carried ? '<div class="dk-ho">' + esc(tr('前の検査分を含む', 'Includes the earlier kensa parts')) + ' · ' + esc(tr('不良', 'NG')) + ' ' + carried + '</div>' : '') +
@@ -481,6 +485,16 @@
         '<small>' + esc(tr('ここまでの検査を記録して、続きは検査タブレットで', 'Saves the kensa done here; the kensa tablet continues')) + '</small></button>' : '');
     var gb = $('ozeKensaGiveBack'); if (gb) gb.onclick = giveBack;
   }
+  // the same three cards as the kensa tablet, for the whole run: received = the cutter's good so far (Final Quantity),
+  // kensa NG = the tiles (carried + here − corrections), good = received − NG
+  function kensaNgShown() { return Math.max(0, dkTotal() + dkCarriedTotal() - dkCorrectionTotal()); }
+  function qtyCards() {
+    var rec = int(($('total') || {}).value), ng = kensaNgShown();
+    return '<div class="dk-num"><div class="lbl">' + esc(tr('受入数', 'Received')) + '</div><div class="val">' + rec + '</div></div>' +
+      '<div class="dk-num ng"><div class="lbl">' + esc(tr('検査不良', 'Kensa NG')) + '</div><div class="val">' + ng + '</div></div>' +
+      '<div class="dk-num good"><div class="lbl">' + esc(tr('良品', 'Good')) + '</div><div class="val">' + Math.max(0, rec - ng) + '</div></div>';
+  }
+  function updateQty() { var q = $('ozeKensaQty'); if (q && K.dyn) { var h = qtyCards(); if (q.innerHTML !== h) q.innerHTML = h; } }
   // good pieces still to box = cutter good - kensa NG (here + taken over); used by the box dialog and the submit check
   function wrapGood() {
     if (typeof window.ozeGoodNow !== 'function' || window.ozeGoodNow.__ozeKensa) return;
@@ -649,19 +663,31 @@
       ' background:#e0900e; color:#fff; font-weight:900; font-size:1.15rem; padding:14px 26px; box-shadow:0 8px 24px rgba(0,0,0,.25); text-align:center; }' +
       '#ozeKensaResume small { display:block; font-weight:700; font-size:.78rem; opacity:.9; }' +
       '#ozeKensaDefects { margin-top:10px; }' +
-      '#ozeKensaDefects .dk-head { display:flex; justify-content:space-between; font-weight:800; margin-bottom:8px; }' +
-      '#ozeKensaDefects .dk-head b { color:#d33; font-size:1.2rem; }' +
+      '#ozeKensaDefects .dk-nums { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-bottom:14px; }' +
+      '#ozeKensaDefects .dk-num { border-radius:12px; padding:12px 10px; background:#fff; border:1px solid #e4e7ec; text-align:center; }' +
+      '#ozeKensaDefects .dk-num .lbl { font-size:.8rem; font-weight:800; color:#667085; }' +
+      '#ozeKensaDefects .dk-num .val { font-size:2.2rem; font-weight:900; line-height:1.15; font-variant-numeric:tabular-nums; color:#101828; }' +
+      '#ozeKensaDefects .dk-num.ng { background:#FDECEC; border-color:#f4c7c9; } #ozeKensaDefects .dk-num.ng .val { color:#E5484D; }' +
+      '#ozeKensaDefects .dk-num.good { background:#E7F5EF; border-color:#bfe6d4; } #ozeKensaDefects .dk-num.good .val { color:#12805c; }' +
+      '#ozeKensaDefects .dk-head { display:flex; align-items:baseline; gap:8px; font-weight:800; margin-bottom:8px; }' +
+      '#ozeKensaDefects .dk-head small { font-weight:700; color:#98a2b3; font-size:.8rem; }' +
       '#ozeKensaDefects .dk-ho { background:#E7F5EF; color:#136b49; border-radius:10px; padding:8px 10px; font-weight:800; font-size:.85rem; margin-bottom:8px; }' +
-      '#ozeKensaDefects .dk-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(120px,1fr)); gap:8px; }' +
-      '#ozeKensaDefects .dk-tile { position:relative; border:1.5px solid #e3d3b5; background:#fff; border-radius:12px; padding:12px 8px 10px; text-align:center; cursor:pointer; user-select:none; }' +
-      '#ozeKensaDefects .dk-tile.on { border-color:#d33; background:#fff3f3; }' +
-      '#ozeKensaDefects .dk-n { font-size:1.6rem; font-weight:900; }' +
-      '#ozeKensaDefects .dk-name { font-size:.85rem; font-weight:700; }' +
-      '#ozeKensaDefects .dk-from { font-size:.72rem; font-weight:700; color:#8a5a06; margin-top:2px; }' +
+      '#ozeKensaDefects .dk-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(140px,1fr)); gap:10px; }' +
+      '#ozeKensaDefects .dk-tile { position:relative; min-height:104px; border-radius:12px; border:1.5px solid #F4C9CB; background:#FFF8F8; cursor:pointer; user-select:none;' +
+      ' display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; padding:10px 10px 12px; text-align:center; box-shadow:0 1px 2px rgba(229,72,77,.08); }' +
+      '#ozeKensaDefects .dk-tile:active { transform:scale(.97); background:#FDE7E8; }' +
+      '#ozeKensaDefects .dk-tile.on { border-color:#E5484D; background:#FDECEC; box-shadow:0 2px 8px rgba(229,72,77,.18); }' +
+      '#ozeKensaDefects .dk-n { font-size:1.7rem; font-weight:900; line-height:1.1; color:#EBA9AC; font-variant-numeric:tabular-nums; }' +
+      '#ozeKensaDefects .dk-tile.on .dk-n { color:#E5484D; }' +
+      '#ozeKensaDefects .dk-name { font-size:.9rem; font-weight:800; line-height:1.25; color:#7A2E31; overflow-wrap:anywhere; max-width:100%; }' +
+      '#ozeKensaDefects .dk-tile.on .dk-name { color:#B42318; }' +
+      '#ozeKensaDefects .dk-from { font-size:.72rem; font-weight:800; color:#8a5a06; }' +
+      '#ozeKensaDefects .dk-minus { position:absolute; top:6px; right:6px; width:30px; height:30px; border-radius:8px; border:1px solid #F4C9CB; background:#fff;' +
+      ' font-size:1.1rem; font-weight:900; color:#E5484D; line-height:1; padding:0; }' +
       '#ozeKensaGiveBack { display:block; width:100%; margin-top:12px; border:1.5px solid #e0900e; border-radius:14px; background:#FBF0DC;' +
       ' color:#8a5a06; font-weight:900; font-size:1.05rem; padding:12px 14px; text-align:center; }' +
       '#ozeKensaGiveBack small { display:block; font-weight:700; font-size:.78rem; }' +
-      '#ozeKensaDefects .dk-minus { position:absolute; top:4px; left:4px; width:28px; height:28px; border-radius:8px; border:1px solid #ccc; background:#f6f6f6; font-weight:900; }';
+      '.oze-k-dyn .oze-k-cutterfield { display:none !important; }';
     document.head.appendChild(st);
   }
 
@@ -684,7 +710,7 @@
     injectCss(); p6Css(); guardPrint(); wrapPrintPath(); wrapGood();
     poll(); startSse();
     setInterval(tick, 2000);
-    setInterval(function () { if (!K.active) fixPair(); loadDefects(); }, 2000);
+    setInterval(function () { if (!K.active) fixPair(); loadDefects(); updateQty(); }, 2000);
     var cb = $('enable-inputs');
     if (cb) cb.addEventListener('change', function () { setTimeout(function () { fixPair(); renderDefects(); }, 0); });
     setTimeout(function () { fixPair(); loadDefects(); }, 800);
