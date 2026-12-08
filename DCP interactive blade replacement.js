@@ -2,7 +2,8 @@
    DCP interactive: blade replacement (刃物交換) on CNC tablets.
    Loaded after "DCP interactive backend.js"; never on ?filter=SCNA.
 
-   - Maintenance tab gets a 「刃物交換 / Blade replacement」 button (only when every machine of the tablet is
+   - Text follows the tablet's language dropdown (ja / en / pt / vi, i18n.js appLanguage + languageChanged).
+   - Maintenance tab gets a 「刃物交換」 button (only when every machine of the tablet is
      setsubiDB machineType "CNC", same rule as isPressMachine()).
    - It opens a step-by-step picker (a tap only highlights, OK moves on, Back goes back):
      machine (paired tablets only, e.g. OZNC04,OZNC06) → heads (SP4 / SP6 / SP3, one or more) →
@@ -22,7 +23,66 @@
 
   var HEADS = ['SP4', 'SP6', 'SP3'];
   var HEAD_DEFAULT = { SP4: 'E21-1', SP6: 'Z045a' };
-  var HEAD_HINT = { SP4: 'フルカット / Full cut', SP6: 'ハーフカット / Half cut', SP3: 'パンチ刃 / Punch blade' };
+
+  // ── text, in the language of the tablet's dropdown (i18n.js: appLanguage) ──────
+  var TEXT = {
+    ja: {
+      title: '刃物交換', button: '刃物交換',
+      step: 'ステップ {n}',
+      q_machine: 'どの機械の刃物を交換しましたか？', q_machine_sub: '1台または両方を選んでください',
+      q_heads: 'どのヘッドを交換しましたか？', q_heads_sub: '複数選択できます',
+      q_blade: '{head} に付けた刃物は？', q_blade_sub: '使用した刃物をタップしてください',
+      head_SP4: 'フルカット', head_SP6: 'ハーフカット', head_SP3: 'パンチ刃', head_name_SP3: 'SP3（パンチ刃）',
+      loading: '読み込み中...', no_blades: '刃物マスタを読み込めません',
+      ok: 'OK', start: '開始', save: '保存', cancel: 'キャンセル', back: '戻る',
+      overlay: '刃物交換'
+    },
+    en: {
+      title: 'Blade replacement', button: 'Blade replacement',
+      step: 'Step {n}',
+      q_machine: 'Which machine got the new blade?', q_machine_sub: 'Choose one or both',
+      q_heads: 'Which heads were replaced?', q_heads_sub: 'You can choose more than one',
+      q_blade: 'Which blade did you put on {head}?', q_blade_sub: 'Tap the blade you used',
+      head_SP4: 'Full cut', head_SP6: 'Half cut', head_SP3: 'Punch blade', head_name_SP3: 'SP3 (punch blade)',
+      loading: 'Loading...', no_blades: 'Could not load the blade list',
+      ok: 'OK', start: 'Start timer', save: 'Save', cancel: 'Cancel', back: 'Back',
+      overlay: 'Blade replacement'
+    },
+    pt: {
+      title: 'Troca de lâmina', button: 'Troca de lâmina',
+      step: 'Etapa {n}',
+      q_machine: 'Em qual máquina a lâmina foi trocada?', q_machine_sub: 'Escolha uma ou as duas',
+      q_heads: 'Quais cabeçotes foram trocados?', q_heads_sub: 'Pode escolher mais de um',
+      q_blade: 'Qual lâmina foi colocada no {head}?', q_blade_sub: 'Toque na lâmina usada',
+      head_SP4: 'Corte total', head_SP6: 'Meio corte', head_SP3: 'Lâmina de punção', head_name_SP3: 'SP3 (lâmina de punção)',
+      loading: 'Carregando...', no_blades: 'Não foi possível carregar a lista de lâminas',
+      ok: 'OK', start: 'Iniciar timer', save: 'Salvar', cancel: 'Cancelar', back: 'Voltar',
+      overlay: 'Troca de lâmina'
+    },
+    vi: {
+      title: 'Thay lưỡi dao', button: 'Thay lưỡi dao',
+      step: 'Bước {n}',
+      q_machine: 'Đã thay lưỡi dao ở máy nào?', q_machine_sub: 'Chọn một hoặc cả hai',
+      q_heads: 'Đã thay đầu dao nào?', q_heads_sub: 'Có thể chọn nhiều',
+      q_blade: 'Lưỡi dao nào đã lắp vào {head}?', q_blade_sub: 'Chạm vào lưỡi dao đã dùng',
+      head_SP4: 'Cắt đứt', head_SP6: 'Cắt nửa', head_SP3: 'Lưỡi đột', head_name_SP3: 'SP3 (lưỡi đột)',
+      loading: 'Đang tải...', no_blades: 'Không tải được danh sách lưỡi dao',
+      ok: 'OK', start: 'Bắt đầu', save: 'Lưu', cancel: 'Hủy', back: 'Quay lại',
+      overlay: 'Thay lưỡi dao'
+    }
+  };
+  function lang() {
+    try { if (typeof getCurrentLanguage === 'function') return getCurrentLanguage(); } catch (e) { }
+    try { return localStorage.getItem('appLanguage') || 'ja'; } catch (e) { return 'ja'; }
+  }
+  function T(key, vars) {
+    var dict = TEXT[lang()] || TEXT.ja;
+    var str = (key in dict) ? dict[key] : TEXT.ja[key];
+    if (vars) Object.keys(vars).forEach(function (k) { str = str.replace('{' + k + '}', vars[k]); });
+    return str;
+  }
+  function headHint(h) { return T('head_' + h) || ''; }
+  function headName(h) { return h === 'SP3' ? T('head_name_SP3') : h; }
   var BLADE_CACHE_KEY = 'DCP_NCBladeDB';
 
   function prefix() { return window.breakPrefix || 'kurachi_'; }
@@ -182,7 +242,7 @@
     ov.id = 'bladeReplacementPicker';
     ov.innerHTML =
       '<div class="brp-sheet" role="dialog" aria-modal="true">' +
-      '  <div class="brp-head"><div><div class="brp-stepno"></div><div class="brp-title">刃物交換 / Blade replacement</div></div>' +
+      '  <div class="brp-head"><div><div class="brp-stepno"></div><div class="brp-title"></div></div>' +
       '    <button type="button" class="brp-x" data-act="close" aria-label="close">' + ICON_X + '</button></div>' +
       '  <div class="brp-body"></div>' +
       '  <div class="brp-foot"><div class="brp-summary"></div>' +
@@ -196,6 +256,7 @@
     var okBtn = ov.querySelector('[data-act="ok"]');
     var backBtn = ov.querySelector('[data-act="back"]');
     var stepNo = ov.querySelector('.brp-stepno');
+    var titleEl = ov.querySelector('.brp-title');
     var summary = ov.querySelector('.brp-summary');
 
     function bladeByName(name) { return (bladeList || []).find(function (b) { return b.name === name; }) || null; }
@@ -206,32 +267,32 @@
       var list = steps();
       var st = list[state.step];
       // Only the current number: the total grows once the heads are chosen
-      stepNo.textContent = 'ステップ ' + (state.step + 1) + '  ·  Step ' + (state.step + 1);
+      stepNo.textContent = T('step', { n: state.step + 1 });
+      titleEl.textContent = T('title');
       var html = '';
       if (st.kind === 'machine') {
-        html += '<div class="brp-q">どの機械の刃物を交換しましたか？<span>Which machine? (one or both)</span></div><div class="brp-grid brp-grid-2">';
+        html += '<div class="brp-q">' + esc(T('q_machine')) + '<span>' + esc(T('q_machine_sub')) + '</span></div><div class="brp-grid brp-grid-2">';
         machines.forEach(function (m) {
           html += '<button type="button" class="brp-card' + (state.machines.indexOf(m) >= 0 ? ' on' : '') + '" data-machine="' + esc(m) + '">' +
             '<span class="brp-tick">' + ICON_TICK + '</span><span class="brp-big">' + esc(m) + '</span></button>';
         });
         html += '</div>';
       } else if (st.kind === 'heads') {
-        html += '<div class="brp-q">どのヘッドを交換しましたか？<span>Which heads? (one or more)</span></div><div class="brp-grid brp-grid-3">';
+        html += '<div class="brp-q">' + esc(T('q_heads')) + '<span>' + esc(T('q_heads_sub')) + '</span></div><div class="brp-grid brp-grid-3">';
         HEADS.forEach(function (h) {
           html += '<button type="button" class="brp-card' + (state.heads.indexOf(h) >= 0 ? ' on' : '') + '" data-head="' + h + '">' +
             '<span class="brp-tick">' + ICON_TICK + '</span><span class="brp-big">' + h + '</span>' +
-            (HEAD_HINT[h] ? '<span class="brp-small">' + esc(HEAD_HINT[h]) + '</span>' : '') + '</button>';
+            (headHint(h) ? '<span class="brp-small">' + esc(headHint(h)) + '</span>' : '') + '</button>';
         });
         html += '</div>';
       } else {
         var h = st.head;
         if (!state.blade[h] && HEAD_DEFAULT[h] && bladeByName(HEAD_DEFAULT[h])) state.blade[h] = HEAD_DEFAULT[h];
-        var headJa = h === 'SP3' ? 'SP3（パンチ刃）' : h, headEn = h === 'SP3' ? 'SP3 (punch blade)' : h;
-        html += '<div class="brp-q">' + headJa + ' に付けた刃物は？<span>Which blade did you put on ' + headEn + '?</span></div>';
+        html += '<div class="brp-q">' + esc(T('q_blade', { head: headName(h) })) + '<span>' + esc(T('q_blade_sub')) + '</span></div>';
         if (bladeList === null) {
-          html += '<div class="brp-empty">読み込み中... / Loading...</div>';
+          html += '<div class="brp-empty">' + esc(T('loading')) + '</div>';
         } else if (!bladeList.length) {
-          html += '<div class="brp-empty">刃物マスタを読み込めません / Could not load the blade list</div>';
+          html += '<div class="brp-empty">' + esc(T('no_blades')) + '</div>';
         } else {
           html += '<div class="brp-grid brp-grid-blades">';
           bladeList.forEach(function (b) {
@@ -266,12 +327,8 @@
       var st = list[state.step];
       var last = state.step === list.length - 1 && st.kind === 'blade';
       okBtn.disabled = !stepDone(st);
-      okBtn.innerHTML = last
-        ? (opts.mode === 'save' ? '保存 / Save' : '開始 / Start timer')
-        : 'OK';
-      backBtn.innerHTML = state.step === 0
-        ? 'キャンセル<br><span class="brp-sub">Cancel</span>'
-        : '戻る<br><span class="brp-sub">Back</span>';
+      okBtn.textContent = last ? T(opts.mode === 'save' ? 'save' : 'start') : T('ok');
+      backBtn.textContent = state.step === 0 ? T('cancel') : T('back');
       var parts = [];
       if (needMachine && state.machines.length) parts.push(state.machines.join(', '));
       var chosen = choiceSoFar().blades.map(function (b) { return b.head + ' ' + b.bladeName; });
@@ -349,6 +406,10 @@
       }
     }
 
+    // Dropdown changed while the picker is open: redraw the step in the new language
+    function onLang() { if (ov.parentNode) renderStep(); else document.removeEventListener('languageChanged', onLang); }
+    document.addEventListener('languageChanged', onLang);
+
     renderStep();
     if (bladeList === null || !bladeList.length) {
       loadBlades().then(function () {
@@ -370,7 +431,7 @@
       var timer = document.getElementById('maintenanceTimerDisplay');
       if (timer) timer.parentNode.insertBefore(el, timer); else ov.appendChild(el);
     }
-    el.textContent = '刃物交換: ' + bladeSummaryText(p);
+    el.textContent = T('overlay') + ': ' + bladeSummaryText(p);
   }
 
   // ── button on the maintenance tab ──────────────────────────────────────────────
@@ -383,10 +444,11 @@
       btn = document.createElement('button');
       btn.type = 'button';
       btn.id = 'bladeReplacementButton';
-      btn.innerHTML = ICON_CUT + '<span>刃物交換 / Blade replacement</span>';
+      btn.innerHTML = ICON_CUT + '<span class="brp-btn-label"></span>';
       btn.addEventListener('click', function () { openPicker({ mode: 'start' }); });
       anchor.parentNode.insertBefore(btn, anchor.nextSibling);
     }
+    btn.querySelector('.brp-btn-label').textContent = T('button');
     return btn;
   }
   function refreshButton() {
@@ -400,6 +462,8 @@
   window.clearPendingBladeReplacement = clearPending;
   window.bladeSummaryText = bladeSummaryText;
   window.refreshBladeReplacementButton = refreshButton;
+
+  document.addEventListener('languageChanged', function () { refreshButton(); updateOverlayInfo(); });
 
   function init() {
     refreshButton();
