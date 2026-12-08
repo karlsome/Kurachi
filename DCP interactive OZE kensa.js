@@ -28,6 +28,12 @@
         press NG); sent as Oze_Kensa in the press payload -> /submitToDCP writes Defects, Kensa_Type teleport|dcp and
         Process_Quantity = run good - what inline kensa already recorded for this run (server side).
       - Pair pages: the 検査 card is shown too (the page hides it on grouped machines).
+   6. Hand-over both ways (2026-12-08):
+      - The defects kensa records of this run already hold (server runTaken, sent with the hand-over) show in the tiles:
+        tile = carried + counted here, − only takes back what was counted here. The record still holds only this
+        tablet's own defects (one record per inspector).
+      - 「検査タブレットに戻す」 on the Kensa tab: POST /api/oze-kensa/handback saves this tablet's part as its own kensaDB
+        record now, 検査 goes off here, and the next kensa session on this machine continues the run after it.
    ============================================================================ */
 (function () {
   'use strict';
@@ -271,6 +277,7 @@
     syncSpareWithKensa(v);
     setActive(!!v.kensa);                    // open session (fresh or stale) = kensa owns printing
     renderResume();
+    renderDefects();                         // the give-back button follows the kensa session
   }
   // DCP spare <-> inline kensa: kensa lists the spare it took in its snapshot (dcpSpare [{id, boxId, printed}]).
   // Taken -> 「→ 検査」 here (used, so no DCP label and no leftover warning at submit; boxId = kensa's box once printed).
@@ -391,6 +398,7 @@
     try { st = JSON.parse(localStorage.getItem(DK_KEY()) || 'null'); } catch (e) { }
     var rid = run && run.runId || '';
     if (!st || st.runId !== rid) st = { runId: rid, counts: {}, handover: null, appliedAt: 0, ngAtLastBox: {} };
+    if (!st.carried) st.carried = {};
     return st;
   }
   function dkSave(st) { try { localStorage.setItem(DK_KEY(), JSON.stringify(st)); } catch (e) { } }
@@ -400,6 +408,18 @@
     return dkList.filter(function (d) { return int(c[d.id]) > 0; }).map(function (d) { return { id: d.id, jp: d.jp, en: d.en, count: int(c[d.id]) }; });
   }
   function dkTotal() { return dkPayload().reduce(function (n, d) { return n + d.count; }, 0); }
+  // defects earlier kensa records of this run hold (shown in the tiles, never sent again)
+  function dkCarriedTotal() { var c = dkState().carried || {}; return Object.keys(c).reduce(function (n, k) { return n + int(c[k]); }, 0); }
+  function carriedFrom(rt) {
+    var out = {};
+    ((rt && rt.defects) || []).forEach(function (d) { if (d && d.id && int(d.count)) out[d.id] = int(d.count); });
+    return out;
+  }
+  // NG the run's earlier kensa records took (not boxable here)
+  function dkTakenNg(st) {
+    if (st.takenNg != null) return int(st.takenNg);
+    return st.handover ? int(st.handover.ngTaken) : 0;
+  }
   function loadDefects() {
     var seb = sebanggo(), model = (($('model') || {}).value || '').trim();
     var key = model ? 'model=' + encodeURIComponent(model) : (seb ? '背番号=' + encodeURIComponent(seb) : '');
@@ -424,6 +444,7 @@
       box = document.createElement('div'); box.id = 'ozeKensaDefects';
       old.parentNode.insertBefore(box, old);
       box.addEventListener('click', function (ev) {
+        if (ev.target.closest('#ozeKensaGiveBack')) return;
         var tile = ev.target.closest('[data-dk]'); if (!tile) return;
         if (!kensaOn()) return toast(tr('「検査」にチェックしてください', 'Tick 検査 first'));
         var st = dkState(), id = tile.getAttribute('data-dk'), minus = !!ev.target.closest('.dk-minus');
@@ -431,15 +452,22 @@
         dkSave(st); renderDefects();
       });
     }
-    var c = dkState().counts || {}, h = dkState().handover;
-    box.innerHTML = '<div class="dk-head"><span>' + esc(tr('検査不良', 'Kensa defects')) + '</span><b>' + dkTotal() + '</b></div>' +
+    var st0 = dkState(), c = st0.counts || {}, cc = st0.carried || {}, h = st0.handover, rt = h && h.runTaken;
+    var carried = dkCarriedTotal();
+    box.innerHTML = '<div class="dk-head"><span>' + esc(tr('検査不良', 'Kensa defects')) + '</span><b>' + (dkTotal() + carried) + '</b></div>' +
       (h ? '<div class="dk-ho">' + esc(tr('インライン検査から引き継ぎ', 'Taken over from inline kensa')) + ' · ' +
-        esc(tr('検査済み', 'already inspected')) + ' ' + int(h.qtyTaken) + ' · ' + esc(tr('不良', 'NG')) + ' ' + int(h.ngTaken) + '</div>' : '') +
+        esc(tr('検査済み', 'already inspected')) + ' ' + int(rt ? rt.qty : h.qtyTaken) + ' · ' + esc(tr('不良', 'NG')) + ' ' + int(rt ? rt.ng : h.ngTaken) + '</div>'
+        : carried ? '<div class="dk-ho">' + esc(tr('前の検査分を含む', 'Includes the earlier kensa parts')) + ' · ' + esc(tr('不良', 'NG')) + ' ' + carried + '</div>' : '') +
       '<div class="dk-grid">' + dkList.map(function (d) {
-        var n = int(c[d.id]);
-        return '<div class="dk-tile' + (n ? ' on' : '') + '" data-dk="' + esc(d.id) + '"><button type="button" class="dk-minus" aria-label="minus">−</button>' +
-          '<div class="dk-n">' + n + '</div><div class="dk-name">' + esc(isJa() ? d.jp : (d.en || d.jp)) + '</div></div>';
-      }).join('') + '</div>';
+        var own = int(c[d.id]), n = own + int(cc[d.id]);
+        return '<div class="dk-tile' + (n ? ' on' : '') + '" data-dk="' + esc(d.id) + '">' +
+          (own ? '<button type="button" class="dk-minus" aria-label="minus">−</button>' : '') +
+          '<div class="dk-n">' + n + '</div><div class="dk-name">' + esc(isJa() ? d.jp : (d.en || d.jp)) + '</div>' +
+          (int(cc[d.id]) ? '<div class="dk-from">' + esc(tr('引継', 'carried')) + ' ' + int(cc[d.id]) + '</div>' : '') + '</div>';
+      }).join('') + '</div>' +
+      (canGiveBack() ? '<button type="button" id="ozeKensaGiveBack">' + esc(tr('検査タブレットに戻す', 'Give back to the kensa tablet')) +
+        '<small>' + esc(tr('ここまでの検査を記録して、続きは検査タブレットで', 'Saves the kensa done here; the kensa tablet continues')) + '</small></button>' : '');
+    var gb = $('ozeKensaGiveBack'); if (gb) gb.onclick = giveBack;
   }
   // good pieces still to box = cutter good - kensa NG (here + taken over); used by the box dialog and the submit check
   function wrapGood() {
@@ -447,7 +475,7 @@
     var orig = window.ozeGoodNow;
     var g = function () {
       var n = orig.apply(this, arguments), st = dkState();
-      var ng = (kensaOn() && K.dyn ? dkTotal() : 0) + (st.handover ? int(st.handover.ngTaken) : 0);
+      var ng = (kensaOn() && K.dyn ? dkTotal() : 0) + dkTakenNg(st);
       return Math.max(0, n - ng);
     };
     g.__ozeKensa = true;
@@ -462,7 +490,10 @@
     if (h.runId && h.runId !== run.runId) return;
     var st = dkState();
     if (st.appliedAt === h.at) return;
-    st.handover = h; st.appliedAt = h.at; dkSave(st);
+    st.handover = h; st.appliedAt = h.at;
+    if (h.runTaken) { st.carried = carriedFrom(h.runTaken); st.takenNg = int(h.runTaken.ng); }
+    else { delete st.takenNg; }
+    dkSave(st);
     try {
       var r = readRun() || run;
       r.prints = r.prints || []; r.boxIds = r.boxIds || [];
@@ -486,6 +517,67 @@
     fixPair(); renderDefects(); loadDefects();
     K._handoverAt = Date.now();
     toast(tr('検査を引き継ぎました。残りはこのタブレットで検査してください。', 'Kensa handed over: inspect the rest on this tablet.'));
+  }
+  // 「検査タブレットに戻す」: this tablet's kensa part becomes its own record, the kensa tablet continues the run
+  function canGiveBack() {
+    var run = readRun();
+    return !!(kensaOn() && K.dyn && !K.active && run && run.runId && scanDone() && !(K.view && K.view.kensa));
+  }
+  function jstDate() { return new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10); }
+  var givingBack = false;
+  async function giveBack() {
+    if (givingBack || !canGiveBack()) return;
+    var w = inspectors();
+    if (!w.length) return toast(tr('検査者を入力してください', 'Enter the inspector first'));
+    var run = readRun(), st = dkState();
+    var unboxed = 0;
+    try { if (typeof window.ozeBoxedPieces === 'function' || typeof ozeBoxedPieces === 'function') unboxed = Math.max(0, window.ozeGoodNow() - ozeBoxedPieces(run)); } catch (e) { }
+    var html = esc(tr('このタブレットの検査分を記録して、検査を検査タブレットに戻します。', 'The kensa done on this tablet is saved, and kensa goes back to the kensa tablet.')) +
+      '<br><br>' + esc(tr('検査者', 'Inspector')) + ': <b>' + esc(w.join(', ')) + '</b><br>' +
+      esc(tr('このタブレットの不良', 'NG on this tablet')) + ' <b>' + dkTotal() + '</b>' +
+      (unboxed ? ' · ' + esc(tr('箱に入っていない良品', 'Good not boxed')) + ' <b>' + unboxed + '</b> (' + esc(tr('検査タブレットが箱に入れます', 'the kensa tablet boxes them')) + ')' : '');
+    var go = typeof window.ozeDialog === 'function'
+      ? await window.ozeDialog(tr('検査タブレットに戻しますか？', 'Give kensa back to the kensa tablet?'), html,
+        [{ label: tr('戻す', 'Give back'), value: 'go', kind: 'primary' }, { label: tr('キャンセル', 'Cancel'), value: 'no', kind: 'plain' }])
+      : 'go';
+    if (go !== 'go') return;
+    if (!st.giveBackUid) { st.giveBackUid = 'gb' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10); dkSave(st); }
+    var seen = {}, lotList = lots().map(function (l) { return l.lotNumber; }).filter(function (v) { if (!v || seen[v]) return false; seen[v] = 1; return true; });
+    var body = {
+      factory: FACTORY, machines: UNIT, runId: run.runId, submitUid: st.giveBackUid,
+      goodNow: int(($('total') || {}).value), unboxed: unboxed,
+      handover: st.handover ? { kensaRecordId: st.handover.kensaRecordId, by: st.handover.by, at: st.handover.at } : null,
+      record: {
+        品番: hinban() || sebanggo(), 背番号: sebanggo(), モデル: (($('model') || {}).value || '').trim(), Worker_Name: w.join(', '),
+        Date: jstDate(), Time_start: (($('KStart Time') || {}).value || '').trim() || hhmm(), Time_end: hhmm(),
+        Defects: dkPayload(), 製造ロット: lotList.join(', '), Comment: ''
+      }
+    };
+    givingBack = true;
+    try {
+      var res = await fetchNative(server() + '/api/oze-kensa/handback', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      var j = await res.json().catch(function () { return {}; });
+      if (res.ok && j.handback) {
+        var ns = dkState();
+        ns.counts = {}; ns.ngAtLastBox = {}; ns.handover = null; delete ns.giveBackUid;
+        ns.carried = carriedFrom(j.handback.runTaken); ns.takenNg = int(j.handback.runTaken && j.handback.runTaken.ng);
+        ns.gaveBackAt = j.handback.at;
+        dkSave(ns);
+        var cb = $('enable-inputs');
+        if (cb && cb.checked) {
+          cb.checked = false;
+          try { if (typeof window.toggleInputs === 'function') window.toggleInputs(); } catch (e) { console.warn(e); }
+        }
+        fixPair(); renderDefects();
+        toast(tr('検査を検査タブレットに戻しました。検査タブレットで検査を始めてください。', 'Kensa is back on the kensa tablet: start kensa there.'));
+        poll();
+        return;
+      }
+      if (res.status === 409 && j.conflict === 'active') toast(tr('検査タブレットはもう検査中です', 'A kensa tablet is already inspecting'));
+      else if (res.status === 409 && j.runChanged) toast(tr('切断機は別の品番です', 'The cutter is on another run'));
+      else toast(tr('戻せませんでした: ', 'Could not give back: ') + (j.error || res.status));
+    } catch (e) { toast(tr('戻せませんでした (通信エラー)', 'Could not give back (network error)')); }
+    finally { givingBack = false; }
   }
   // 「検査の続きから再開」: the kensa tablet stopped (stale) -> the server closes it from its last snapshot
   function ensureResume() {
@@ -553,6 +645,10 @@
       '#ozeKensaDefects .dk-tile.on { border-color:#d33; background:#fff3f3; }' +
       '#ozeKensaDefects .dk-n { font-size:1.6rem; font-weight:900; }' +
       '#ozeKensaDefects .dk-name { font-size:.85rem; font-weight:700; }' +
+      '#ozeKensaDefects .dk-from { font-size:.72rem; font-weight:700; color:#8a5a06; margin-top:2px; }' +
+      '#ozeKensaGiveBack { display:block; width:100%; margin-top:12px; border:1.5px solid #e0900e; border-radius:14px; background:#FBF0DC;' +
+      ' color:#8a5a06; font-weight:900; font-size:1.05rem; padding:12px 14px; text-align:center; }' +
+      '#ozeKensaGiveBack small { display:block; font-weight:700; font-size:.78rem; }' +
       '#ozeKensaDefects .dk-minus { position:absolute; top:4px; left:4px; width:28px; height:28px; border-radius:8px; border:1px solid #ccc; background:#f6f6f6; font-weight:900; }';
     document.head.appendChild(st);
   }

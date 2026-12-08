@@ -249,6 +249,13 @@
     closedTitle: ['この検査は終了しています', 'This inspection is closed'],
     closedText: ['状態: {0}。新しく始めてください。', 'Status: {0}. Please start again.'],
     startNew: ['新しく始める', 'Start again'],
+    dcpHoldTitle: ['切断者のタブレットで検査中です', 'The cutter\'s tablet is inspecting'],
+    dcpHoldText: ['この品番の検査は切断機のタブレット（検査タブ）で続いています。切断機のタブレットで「検査タブレットに戻す」を押すと、ここで自動的に続きから始まります。', 'This run is being inspected on the cutter\'s tablet (Kensa tab). Press 「検査タブレットに戻す」 there and this tablet continues automatically.'],
+    startAnyway: ['このまま開始（両方で検査）', 'Start anyway (both inspect)'],
+    handbackToast: ['切断者のタブレットから検査が戻りました。続きから検査してください。', 'Kensa is back from the cutter\'s tablet: continue from where it left off.'],
+    carriedLine: ['前の検査分: 受入 {0} · 不良 {1}', 'Earlier kensa parts: received {0} · NG {1}'],
+    carriedUnboxed: ['切断者が箱に入れていない良品 {0}', 'Good not boxed by the cutter {0}'],
+    carriedTile: ['引継 {0}', 'carried {0}'],
     busyTitle: ['別の検査タブレットが使用中です', 'Another inspection tablet is in use'],
     busyText: ['{0} がこの機械で検査中です。', '{0} is inspecting on this machine.'],
     retry: ['再試行', 'Retry'],
@@ -397,6 +404,11 @@
     lockedTitle: 'Assumida pelo cortador',
     lockedText: 'Às {0} esta inspeção continuou no tablet do cortador (aba Inspeção). Seu trabalho até aqui foi salvo.',
     closedTitle: 'Esta inspeção está encerrada', closedText: 'Situação: {0}. Comece de novo.', startNew: 'Começar de novo',
+    dcpHoldTitle: 'O tablet do cortador está inspecionando',
+    dcpHoldText: 'Este item está sendo inspecionado no tablet do cortador (aba Inspeção). Aperte 「検査タブレットに戻す」 lá e este tablet continua automaticamente.',
+    startAnyway: 'Começar assim mesmo (os dois inspecionam)',
+    handbackToast: 'A inspeção voltou do tablet do cortador: continue de onde parou.',
+    carriedLine: 'Partes anteriores: recebido {0} · NG {1}', carriedUnboxed: 'Boas não encaixotadas pelo cortador {0}', carriedTile: 'anterior {0}',
     busyTitle: 'Outro tablet de inspeção está em uso', busyText: '{0} está inspecionando nesta máquina.', retry: 'Tentar de novo',
     staleTitle: 'Há uma inspeção parada em aberto', staleText: 'A inspeção de {0} (boas {1}) parou no meio. Continuar neste tablet?',
     continueIt: 'Continuar', cancel: 'Cancelar', ok: 'OK',
@@ -575,7 +587,48 @@
   // a run inspected in parts (kensa submitted while the cutter kept cutting): what earlier submits already took
   var OFFS_KEY = LS_KEY + ':submittedPerRun';
   function runOffsets() { try { return JSON.parse(localStorage.getItem(OFFS_KEY) || '{}') || {}; } catch (e) { return {}; } }
-  function runOffset() { return S.runId ? num(runOffsets()[S.runId]) : 0; }
+  function runOffset() {
+    if (!S.runId) return 0;
+    var server = S.taken && S.taken.runId === S.runId ? num(S.taken.qty) : 0;
+    return Math.max(num(runOffsets()[S.runId]), server);
+  }
+  // what earlier kensa records of our run hold (inline parts, the cutter's part given back, earlier submits): received
+  // starts after them, their defects show in the tiles. Asked once per run (and again when the run comes back from DCP).
+  function carried() { return S.taken && S.taken.runId === S.runId ? (S.taken.byId || {}) : {}; }
+  function carriedNg() { var c = carried(); return Object.keys(c).reduce(function (n, k) { return n + num(c[k]); }, 0); }
+  function setTaken(rt) {
+    if (!rt || !rt.runId) return;
+    var byId = {};
+    (rt.defects || []).forEach(function (d) {
+      if (!d || !d.id || !num(d.count)) return;
+      byId[d.id] = num(d.count);
+      S._defectNames = S._defectNames || {};
+      if (!S._defectNames[d.id]) S._defectNames[d.id] = { jp: d.jp, en: d.en };
+    });
+    S.taken = { runId: rt.runId, qty: num(rt.qty), ng: num(rt.ng), byId: byId };
+  }
+  var _takenBusy = '';
+  async function fetchTaken(force) {
+    if (BOXMODE || !S.runId || _takenBusy === S.runId || (!force && S.taken && S.taken.runId === S.runId)) return;
+    var rid = S.runId; _takenBusy = rid;
+    try {
+      var r = await api('GET', '/api/oze-kensa/run-taken?factory=' + encodeURIComponent(FACTORY) + '&runId=' + encodeURIComponent(rid), undefined, 10000);
+      if (r.ok && S.runId === rid) { setTaken(r.body); save(); render(); scheduleHeartbeat(); }
+    } catch (e) { }
+    _takenBusy = '';
+  }
+  // the cutter's tablet gave the run back (start reply of our session): continue after its part
+  function applyHandback(hb) {
+    if (!hb || !hb.runId) return;
+    if (!S.runId) S.runId = hb.runId;
+    if (S.runId !== hb.runId) return;
+    if (S.handbackAt === hb.at) return;
+    S.handbackAt = hb.at;
+    S.carriedUnboxed = num(hb.unboxed);
+    if (hb.runTaken) setTaken(hb.runTaken);
+    save();
+    toast(t('handbackToast'), 5000);
+  }
   function addRunOffset(runId, qty) {
     if (!runId || !qty) return;
     var o = runOffsets(); o[runId] = num(o[runId]) + qty;
@@ -656,7 +709,7 @@
       runId: S.runId, 背番号: S.背番号, 品番: S.品番, モデル: S.モデル, workers: S.workers, timeStart: S.timeStart, date: S.date,
       received: receivedInfo().qty, good: goodQty(), ngTotal: ngTotal(), defects: defectsPayload(),
       boxes: (S.boxes || []).filter(function (b) { return b.boxId; }).map(function (b) { return { boxId: b.boxId, qty: b.qty, partial: !!b.partial, layout: b.layout }; }),
-      spare: S.keptStock || 0,
+      spare: S.keptStock || 0, carriedUnboxed: num(S.carriedUnboxed),
       lots: lotNumbers(), comment: S.comment,
       dcpSpare: dcpSpareTaken()
     };
@@ -737,6 +790,14 @@
   function applyView(v) {
     if (!v || v.unit !== UNIT) return;
     view.live = v.live || null; view.ended = v.ended || null; view.kensa = v.kensa || null; view.handover = v.handover || null;
+    // locked because the cutter's tablet holds the kensa: it gave the run back (or no longer holds it) -> continue here
+    if (phase === 'locked' && (lockKind === 'handover' || lockKind === 'dcp') && !v.kensa && !BOXMODE &&
+        (v.handback || (lockKind === 'dcp' && !v.handover))) {
+      var lk = lockKind; lockKind = '';
+      if (lk === 'handover') { clearRun(true); S.sessionId = ''; save(); }
+      startSession(false);
+      return;
+    }
     if (!view.live) mcSync();
     // our session closed elsewhere (handover): the heartbeat answers 409 closed -> lock screen; ask now instead of in 20 s
     if (phase === 'main' && S.sessionId && v.kensa && v.kensa.sessionId !== S.sessionId) heartbeat();
@@ -763,6 +824,7 @@
       S.背番号 = ''; S.品番 = ''; S.モデル = ''; S.label = null; defectList = []; defectListFor = '';
       save(); scheduleHeartbeat();
     }
+    if (phase === 'main' && S.runId) fetchTaken(false);
     // our run is over (DCP submitted / reset, maybe already on its next item): its submitted press record has the final count.
     // Until it is found (and after) nothing of DCP's next run is counted here: that run is followed only after this one is submitted.
     if (phase === 'main' && S.runId && !S.finalPress && !cutterReset() && (!L || (L.runId && L.runId !== S.runId))) fetchFinalPress(cutterSaidSubmit() && Date.now() - _fpLast > 5000);   // a reset run has no press record
@@ -828,20 +890,23 @@
     $('hLinkText').textContent = ok ? t('linkOk') : t('linkBad');
     if ($('sidebar').classList.contains('open')) renderSidebar();
   }
-  async function startSession(takeOver) {
+  async function startSession(takeOver, force) {
     if (!S.sessionId) { S.sessionId = uid('ksi'); save(); }
     try {
       var r = await api('POST', '/api/oze-kensa/session', {
-        action: 'start', factory: FACTORY, machines: UNIT, sessionId: S.sessionId, workers: S.workers, snapshot: snapshot(), takeOver: !!takeOver
+        action: 'start', factory: FACTORY, machines: UNIT, sessionId: S.sessionId, workers: S.workers, snapshot: snapshot(), takeOver: !!takeOver, force: !!force
       });
       setLink(true);
       if (r.status === 201 || r.status === 200) {
+        lockKind = '';
         if (r.body.adoptedSessionId) adoptSession(r.body);
+        if (r.body.handbackForYou) applyHandback(r.body.handbackForYou);
         if (r.body.kensa) S.needsSai = !!r.body.kensa.needsSai;
         save(); showMain(); applyView(r.body); startHeartbeat(); return;
       }
       if (r.status === 409 && r.body.closed) return showClosed(r.body);
       if (r.status === 409 && r.body.conflict === 'active') return showBusy(r.body.session);
+      if (r.status === 409 && r.body.conflict === 'dcp') return showDcpHold();
       if (r.status === 409 && r.body.conflict === 'stale') return askTakeOver(r.body.session);
       toast(t('submitFail', r.body.error || r.status));
       setTimeout(function () { startSession(takeOver); }, 8000);
@@ -856,6 +921,7 @@
     var k = v.kensa || {}, s = k.snapshot || {};
     S.sessionId = v.adoptedSessionId;
     S.runId = s.runId || S.runId; S.timeStart = s.timeStart || S.timeStart; S.date = s.date || S.date; S.comment = s.comment || S.comment;
+    if (s.carriedUnboxed) S.carriedUnboxed = num(s.carriedUnboxed);
     if (s.背番号) { S.背番号 = s.背番号; S.品番 = s.品番 || ''; S.モデル = s.モデル || ''; defectListFor = ''; loadProduct(S.背番号).then(loadDefects); }
     S.defects = {}; S._defectNames = {};
     (s.defects || []).forEach(function (d) { S.defects[d.id] = num(d.count); S._defectNames[d.id] = { jp: d.jp, en: d.en, pt: d.pt || ((S._defectNames[d.id] || {}).pt) || '' }; });
@@ -967,8 +1033,9 @@
     pause: '<circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/>',
     handover: '<path d="M3 12h13"/><path d="m12 7 5 5-5 5"/><path d="M21 5v14"/>'
   };
+  var lockKind = '';
   function lockScreen(icon, title, text, buttons) {
-    phase = 'locked'; show('scrLock');
+    phase = 'locked'; show('scrLock'); lockKind = '';
     clearInterval(hbTimer); clearInterval(pollTimer);
     $('lkIcon').innerHTML = LOCK_ICONS[icon] ? '<svg viewBox="0 0 24 24">' + LOCK_ICONS[icon] + '</svg>' : ''; $('lkTitle').textContent = title; $('lkText').textContent = text;
     var box = $('lkBtns'); box.innerHTML = '';
@@ -983,9 +1050,19 @@
     if (body.status === 'handedOver' && h) {
       var at = h.at ? new Date(h.at + 9 * 3600 * 1000).toISOString().slice(11, 16) : '';
       lockScreen('handover', t('lockedTitle'), t('lockedText', at), [{ label: t('startNew'), kind: 'primary', onClick: restart }]);
+      lockKind = 'handover';        // DCP's 「検査タブレットに戻す」 wakes this screen (applyView)
     } else {
       lockScreen('lock', t('closedTitle'), t('closedText', body.status || '?'), [{ label: t('startNew'), kind: 'primary', onClick: restart }]);
     }
+  }
+  // the cutter's tablet inspects this run (handed over): wait for 「検査タブレットに戻す」 there (applyView restarts us)
+  function showDcpHold() {
+    lockScreen('handover', t('dcpHoldTitle'), t('dcpHoldText'), [
+      { label: t('retry'), kind: 'primary', onClick: function () { startSession(false); } },
+      { label: t('startAnyway'), kind: 'ghost', onClick: function () { startSession(false, true); } }
+    ]);
+    lockKind = 'dcp';
+    if (!sseSrc) startSse();
   }
   function showBusy(sess) {
     lockScreen('block', t('busyTitle'), t('busyText', (sess && sess.workers || []).join(', ') || '?'), [
@@ -1584,6 +1661,8 @@
       if (L && L.worker) parts.push(t('cutterWorker', L.worker));
       if (lotNumbers().length) parts.push(t('lots', lotNumbers().join(', ')));
       if (S.needsSai) parts.push(t('newbieNote'));
+      if (S.taken && S.taken.runId === S.runId && (num(S.taken.qty) || carriedNg())) parts.push(t('carriedLine', num(S.taken.qty), carriedNg()));
+      if (num(S.carriedUnboxed)) parts.push(t('carriedUnboxed', num(S.carriedUnboxed)));
       $('cutterLine').textContent = parts.join('   ·   ');
       // banners
       var bn = $('bnRun'), msg = '', kind = 'warn';
@@ -1612,10 +1691,11 @@
     else {
       grid.innerHTML = '';
       defectList.forEach(function (d) {
-        var c = num(S.defects[d.id]);
-        var el = document.createElement('div'); el.className = 'dtile' + (c ? ' has' : ''); el.dataset.id = d.id;
-        el.innerHTML = '<button class="dminus" type="button" aria-label="-1">−</button><div class="dcount">' + c + '</div><div class="dname">' +
-          esc(dName(d)).replace(/\//g, '/<wbr>') + '</div>';
+        var c = num(S.defects[d.id]), cr = BOXMODE ? 0 : num(carried()[d.id]);
+        var el = document.createElement('div'); el.className = 'dtile' + (c + cr ? ' has' : ''); el.dataset.id = d.id;
+        // carried = earlier kensa parts of this run (shown, never sent again); − only takes back what was counted here
+        el.innerHTML = (c ? '<button class="dminus" type="button" aria-label="-1">−</button>' : '') + '<div class="dcount">' + (c + cr) + '</div><div class="dname">' +
+          esc(dName(d)).replace(/\//g, '/<wbr>') + '</div>' + (cr ? '<div class="dcarried">' + esc(t('carriedTile', cr)) + '</div>' : '');
         el.onclick = function (ev) {
           if (ev.target.classList.contains('dminus')) { S.defects[d.id] = Math.max(0, c - 1); if (!S.defects[d.id]) delete S.defects[d.id]; }
           else S.defects[d.id] = c + 1;
@@ -1778,7 +1858,7 @@
   function boxedQty() { return (S.boxes || []).reduce(function (n, b) { return n + num(b.qty); }, 0); }
   function spareTotal() { return (S.spare || []).reduce(function (n, x) { return n + num(x.qty); }, 0); }
   // pieces that can still go into boxes: good + spare (used or waiting) - already boxed
-  function boxable() { return goodQty() + num(S.spareUsed) + spareTotal(); }
+  function boxable() { return goodQty() + num(S.spareUsed) + spareTotal() + num(S.carriedUnboxed); }
   function unboxed() { return Math.max(0, boxable() - boxedQty()); }
   function layoutText(l) { return t(l === 'final' ? 'layFinal' : l === 'saiPending' ? 'laySai' : l === 'spare' ? 'laySpare' : 'layNone'); }
   // NG counted since the previous box (per-box defects for the box's kensa stage)
@@ -2704,6 +2784,8 @@
     loadPrinters();
     startSse();
     poll();
+    // a locked screen waiting for the cutter's tablet to give the run back: the SSE wakes it, this covers a missed event
+    setInterval(function () { if (phase === 'locked' && lockKind) poll(); }, 15000);
     if (S.背番号) { defectListFor = ''; loadProduct(S.背番号).then(loadDefects); }
     if (S.workers.length && S.sessionId) {
       // reload: same tablet, same session id -> the server answers 200 (or closed / conflict)

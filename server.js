@@ -29873,7 +29873,7 @@ function _ozeSanitizeSnapshot(raw) {
     boxes: (Array.isArray(raw.boxes) ? raw.boxes : []).slice(0, 100).map(b => ({
       boxId: _ozeStr(b && b.boxId, 80), qty: _ozeNum(b && b.qty), partial: !!(b && b.partial), layout: _ozeStr(b && b.layout, 12)
     })).filter(b => b.boxId),
-    spare: _ozeNum(raw.spare), lots: (Array.isArray(raw.lots) ? raw.lots : []).slice(0, 20).map(l => _ozeStr(l, 60)).filter(Boolean),
+    spare: _ozeNum(raw.spare), carriedUnboxed: _ozeNum(raw.carriedUnboxed), lots: (Array.isArray(raw.lots) ? raw.lots : []).slice(0, 20).map(l => _ozeStr(l, 60)).filter(Boolean),
     comment: _ozeStr(raw.comment, 300),
     // cutter spare the kensa took: { id, boxId, printed } (printed false = waiting for kensa's next label) -> DCP marks it 「→ 検査」
     dcpSpare: (Array.isArray(raw.dcpSpare) ? raw.dcpSpare : []).slice(0, 60).map(x => ({
@@ -29892,7 +29892,30 @@ function _ozeKensaView(k) {
 function _ozeUnitView(factory, unit) {
   const e = (_ozeInline.get(factory) || new Map()).get(unit) || { live: null, kensa: null, handover: null };
   const kensa = e.kensa && e.kensa.status === "open" ? _ozeKensaView(e.kensa) : null;
-  return { type: "oze_inline", factory, unit, live: e.live, ended: e.ended || null, kensa, inlineActive: !!(kensa && !kensa.stale), handover: e.handover, serverNow: Date.now() };
+  return { type: "oze_inline", factory, unit, live: e.live, ended: e.ended || null, kensa, inlineActive: !!(kensa && !kensa.stale), handover: e.handover, handback: e.handback || null, serverNow: Date.now() };
+}
+// What earlier kensa records of one run already took (inline parts, DCP parts given back, mid-run submits):
+// pieces received, NG and the defects by id. The next inspector of the run starts after these (hand-over both ways).
+async function _ozeRunTaken(factory, runId) {
+  const out = { runId: runId || null, qty: 0, ng: 0, defects: [], ids: [] };
+  if (!runId) return out;
+  const recs = await client.db("submittedDB").collection("kensaDB").find(
+    { Source_Run_ID: runId, 工場: factory, Kensa_Type: { $in: ["inline", "teleport", "dcp"] } },
+    { projection: { Process_Quantity: 1, Total_NG: 1, Defects: 1 } }).toArray();
+  const byId = new Map();
+  for (const r of recs) {
+    out.qty += Number(r.Process_Quantity) || 0;
+    out.ng += Number(r.Total_NG) || 0;
+    out.ids.push(String(r._id));
+    for (const d of (Array.isArray(r.Defects) ? r.Defects : [])) {
+      if (!d || !d.id) continue;
+      const x = byId.get(d.id) || { id: d.id, jp: d.jp || d.id, en: d.en || "", count: 0 };
+      x.count += Number(d.count) || 0;
+      byId.set(d.id, x);
+    }
+  }
+  out.defects = Array.from(byId.values()).filter(d => d.count > 0);
+  return out;
 }
 function _ozeBroadcast(factory, unit) {
   try { broadcastToFactory(factory, _ozeUnitView(factory, unit)); } catch (e) { console.warn("oze_inline broadcast failed:", e.message); }
@@ -30009,6 +30032,8 @@ app.post("/api/oze-kensa/live", async (req, res) => {
     else if (en && (en.reason === "submit" || en.reason === "reset")) e.ended = { reason: en.reason, runId: String(en.runId || "").slice(0, 80), at: Date.now() };
     if (live && e.handover && e.handover.runId && e.handover.runId !== live.runId) e.handover = null;   // a new run forgets the old handover
     if (!live) e.handover = null;
+    if (live && e.handback && e.handback.runId !== live.runId) e.handback = null;
+    if (!live) e.handback = null;
     if (!same) _ozeBroadcast(factory, unit);
     res.json(_ozeUnitView(factory, unit));
   } catch (error) {
@@ -30064,16 +30089,25 @@ app.post("/api/oze-kensa/session", async (req, res) => {
       if (old) return res.status(409).json({ error: "this session is already closed", closed: true, status: old.status, handover: old.handover || null });
       const workers = _ozeWorkers(b.workers);
       if (!workers.length) return res.status(400).json({ error: "workers is required to start" });
+      // the cutter's tablet is inspecting this run (handed over to it): it gives the run back with 「検査タブレットに戻す」.
+      // force:true starts anyway (e.g. the DCP tablet is gone); both would then inspect, as before.
+      if (!b.force && e.handover && e.live && e.handover.runId && e.handover.runId === e.live.runId) {
+        return res.status(409).json({ error: "the cutter's tablet is inspecting this run", conflict: "dcp", handover: e.handover });
+      }
       const needsSai = await _ozeNeedsSai(workers);
+      // a run given back by the cutter's tablet: this session continues it (taken once, by the first session that starts)
+      const handback = e.handback && (!e.live || e.handback.runId === e.live.runId) ? e.handback : null;
       const doc = {
         sessionId, factory, unit, machines: unit.split(","), workers, needsSai, status: "open",
-        startedAt: now, lastSeenAt: now, snapshot: snapshot || null, createdAt: new Date(now).toISOString()
+        startedAt: now, lastSeenAt: now, snapshot: snapshot || null, createdAt: new Date(now).toISOString(),
+        ...(handback ? { handback } : {})
       };
       await col.insertOne(doc);
       e.kensa = { sessionId, workers, needsSai, status: "open", startedAt: now, lastSeen: now, snapshot: doc.snapshot, _persistedAt: now };
       e.handover = null;
+      e.handback = null;
       _ozeBroadcast(factory, unit);
-      return res.status(201).json(_ozeUnitView(factory, unit));
+      return res.status(201).json({ ..._ozeUnitView(factory, unit), ...(handback ? { handbackForYou: handback } : {}) });
     }
 
     // heartbeat / end: the session must be the unit's open one
@@ -30119,7 +30153,7 @@ async function _ozeInsertKensaRecord(body, extra) {
   const missing = ["品番", "背番号", "工場", "Worker_Name", "Date"].filter(k => !String(f[k] || "").trim());
   if (missing.length) return { status: 400, body: { error: `missing: ${missing.join(", ")}` } };
   if (factory === "SCNA") return { status: 400, body: { error: "not for SCNA" } };
-  if (!["inline", "solo", "sai", "dcp"].includes(type)) return { status: 400, body: { error: "Kensa_Type must be inline, solo, sai or dcp" } };
+  if (!["inline", "solo", "sai", "dcp", "teleport"].includes(type)) return { status: 400, body: { error: "Kensa_Type must be inline, solo, sai, dcp or teleport" } };
   if (!/^[A-Za-z0-9_-]{8,80}$/.test(submitUid)) return { status: 400, body: { error: "Submit_UID is required" } };
   if (!sessionId) return { status: 400, body: { error: "Session_ID is required" } };
 
@@ -30148,6 +30182,8 @@ async function _ozeInsertKensaRecord(body, extra) {
     Source_Run_ID: _ozeStr(f.Source_Run_ID, 80) || null, Source_Press_ID: _ozeStr(f.Source_Press_ID, 40) || null,
     Needs_SaiKensa: type === "sai" ? false : await _ozeNeedsSai(workers),
     Kensa_Handover: f.Kensa_Handover || null,
+    ...(f.Kensa_Handback ? { Kensa_Handback: f.Kensa_Handback } : {}),
+    ...(f.Kensa_Handover_From ? { Kensa_Handover_From: f.Kensa_Handover_From } : {}),
     Lot_Details: Array.isArray(f.Lot_Details) ? f.Lot_Details.slice(0, 50) : undefined,
     Printed_Boxes: Array.isArray(f.Printed_Boxes) ? f.Printed_Boxes.slice(0, 200).map(b => ({
       boxId: _ozeStr(b && b.boxId, 80) || null, qty: _ozeNum(b && b.qty), partial: !!(b && b.partial),
@@ -30334,6 +30370,8 @@ app.post("/api/oze-kensa/handover", async (req, res) => {
     handover.workers = _ozeWorkers(record.Worker_Name);
     handover.boxes = (Array.isArray(record.Printed_Boxes) ? record.Printed_Boxes : (cur.snapshot && cur.snapshot.boxes) || [])
       .slice(0, 200).filter(x => x && x.boxId).map(x => ({ boxId: _ozeStr(x.boxId, 80), qty: _ozeNum(x.qty) }));
+    // everything kensa records of this run hold so far (this part + earlier parts): DCP shows these defects in its tiles
+    try { if (handover.runId) handover.runTaken = await _ozeRunTaken(factory, handover.runId); } catch (err) { console.warn("OZE kensa runTaken:", err.message); }
     await col.updateOne({ sessionId: cur.sessionId }, { $set: { status: "handedOver", endedAt: now, handover, kensaRecordId: handover.kensaRecordId } });
     const e = _ozeUnitEntry(factory, unit);
     e.kensa = null;
@@ -30343,6 +30381,87 @@ app.post("/api/oze-kensa/handover", async (req, res) => {
   } catch (error) {
     console.error("❌ OZE kensa handover:", error);
     res.status(500).json({ error: "Failed to hand over", details: error.message });
+  }
+});
+
+// POST /api/oze-kensa/handback  — the cutter's DCP tablet gives its Kensa tab back to the inline kensa tablet.
+//   { factory, machines, runId, submitUid, goodNow, unboxed, handover?:{kensaRecordId,by,at},
+//     record:{ 品番, 背番号, モデル, Worker_Name, Date, Time_start, Time_end, Defects, 製造ロット, Comment } }
+// DCP's part so far becomes its own kensaDB record now (Kensa_Type teleport after a hand-over, else dcp):
+// Process_Quantity = goodNow (the run's good on DCP) - what earlier kensa records of the run took. The unit gets
+// handback {runId, at, runTaken, unboxed, fromWorkers}; the next kensa session that starts takes it (once) and continues
+// the run after it. Submit_UID = handback-<submitUid>, so a retry never writes twice.
+app.post("/api/oze-kensa/handback", async (req, res) => {
+  try {
+    const b = req.body || {};
+    const factory = _ozeFactory(req), unit = _ozeUnit(b.machines);
+    if (!factory || !unit) return res.status(400).json({ error: "factory and machines are required" });
+    if (factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
+    const runId = _ozeStr(b.runId, 80);
+    const submitUid = String(b.submitUid || "").trim();
+    if (!runId) return res.status(400).json({ error: "runId is required" });
+    if (!/^[A-Za-z0-9_-]{8,70}$/.test(submitUid)) return res.status(400).json({ error: "submitUid is required" });
+    await client.connect();
+    await _ensureOzeKensaIndexes();
+    await _ozeLoadKensa(factory, unit);
+    const e = _ozeUnitEntry(factory, unit);
+    const uid = `handback-${submitUid}`;
+    const again = await client.db("submittedDB").collection("kensaDB").findOne({ Submit_UID: uid }, { projection: { _id: 1 } });
+    if (!again) {
+      if (e.kensa && e.kensa.status === "open") return res.status(409).json({ error: "a kensa tablet is already in session on this machine", conflict: "active" });
+      if (e.live && e.live.runId && e.live.runId !== runId) return res.status(409).json({ error: "the cutter is on another run", runChanged: true });
+    }
+    const before = await _ozeRunTaken(factory, runId);
+    const r = b.record || {};
+    const defects = _ozeDefects(r.Defects);
+    const ng = defects.reduce((n, d) => n + d.count, 0);
+    const pq = Math.max(0, _ozeNum(b.goodNow) - before.qty);
+    const h = b.handover && typeof b.handover === "object" ? b.handover : null;
+    const now = Date.now();
+    let boxIds = [];
+    try {
+      const boxes = await client.db(DB_NAME).collection("ozeBoxDB").find({ runId, factory, "stages.kind": "dcp" }, { projection: { boxId: 1 } }).toArray();
+      boxIds = boxes.map(x => x.boxId);
+    } catch (err) { }
+    const handbackInfo = { at: now, by: _ozeWorkers(r.Worker_Name) };
+    const out = await _ozeInsertKensaRecord({
+      ...r, Defects: defects, Total_NG: ng, Process_Quantity: pq, Total: Math.max(0, pq - ng), Remaining_Quantity: Math.max(0, pq - ng),
+      Box_IDs: boxIds, Source_Run_ID: runId
+    }, {
+      工場: factory, 設備: unit, Kensa_Type: h ? "teleport" : "dcp", Session_ID: `dcp-${runId}`.slice(0, 64), Submit_UID: uid,
+      Kensa_Handback: handbackInfo,
+      ...(h ? { Kensa_Handover_From: { kensaRecordId: _ozeStr(h.kensaRecordId, 40) || null, by: _ozeStr(h.by, 12), at: _ozeNum(h.at) || null } } : {})
+    });
+    if (out.status !== 201 && out.status !== 200) return res.status(out.status).json(out.body);
+    if (before.qty) {
+      await client.db("submittedDB").collection("kensaDB").updateOne({ _id: out.body.insertedId },
+        { $set: { Inline_Kensa_Taken: before.qty, Inline_Kensa_IDs: before.ids } });
+    }
+    const runTaken = await _ozeRunTaken(factory, runId);
+    const handback = {
+      runId, at: out.body.existing && e.handback && e.handback.runId === runId ? e.handback.at : now,
+      kensaRecordId: String(out.body.insertedId), fromWorkers: handbackInfo.by, runTaken, unboxed: _ozeNum(b.unboxed)
+    };
+    if (!(out.body.existing && !e.handback)) e.handback = handback;   // a retry after the kensa tablet took it: nothing new
+    e.handover = null;
+    _ozeBroadcast(factory, unit);
+    res.status(out.body.existing ? 200 : 201).json({ ok: true, handback, kensaRecordId: handback.kensaRecordId, existing: !!out.body.existing });
+  } catch (error) {
+    console.error("❌ OZE kensa handback:", error);
+    res.status(500).json({ error: "Failed to give back to kensa", details: error.message });
+  }
+});
+
+// GET /api/oze-kensa/run-taken?factory=&runId=  — what kensa records of a run hold so far (qty, ng, defects by id)
+app.get("/api/oze-kensa/run-taken", async (req, res) => {
+  try {
+    const factory = _ozeFactory(req), runId = _ozeStr(req.query.runId, 80);
+    if (!factory || !runId) return res.status(400).json({ error: "factory and runId are required" });
+    if (factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
+    await client.connect();
+    res.json(await _ozeRunTaken(factory, runId));
+  } catch (error) {
+    res.status(500).json({ error: "Failed to read the run", details: error.message });
   }
 });
 
@@ -30358,7 +30477,7 @@ async function _ozeDcpKensaFields(doc, formData, database) {
   const ng = defects.reduce((n, d) => n + d.count, 0);
   let taken = 0, parents = [];
   if (runId) {
-    const prev = await kensaDB.find({ Source_Run_ID: runId, 工場: formData.工場, Kensa_Type: "inline" }, { projection: { Process_Quantity: 1 } }).toArray();
+    const prev = await kensaDB.find({ Source_Run_ID: runId, 工場: formData.工場, Kensa_Type: { $in: ["inline", "teleport", "dcp"] } }, { projection: { Process_Quantity: 1 } }).toArray();
     taken = prev.reduce((n, r) => n + (Number(r.Process_Quantity) || 0), 0);
     parents = prev.map(r => String(r._id));
   }
