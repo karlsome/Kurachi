@@ -2,7 +2,7 @@
    DCP interactive: "machine broken down" (OZE 小瀬, or tablets whose machines are all setsubiDB "CNC").
    Loaded BEFORE "DCP interactive cycle checks.js"; never on ?filter=SCNA.
 
-   - Maintenance tab gets a 「機械故障で停止」 button: leader QR → pick the machine → reason + comment.
+   - Maintenance tab gets a 「機械故障で停止」 button: pick the machine (grouped tablets) → leader QR → reason + comment.
      The machine is then out of this run: no 初物 pop-up / pause for it, its 初物 / 終物 are not required
      at submit, its buttons show 「停止中」. A 「再開」 (leader QR again) brings it back.
    - A maintenance record ([OZNC26] 刃折れ …) is started at the stop; its end time follows the clock while
@@ -179,7 +179,11 @@
       '#mbModal .mb-btns button { min-height: 56px; border-radius: 12px; font: inherit; font-size: 1.05rem; font-weight: 800; cursor: pointer; border: 1.5px solid #D0D5DD; background: #fff; color: #344054; }' +
       '#mbModal .mb-btns .mb-ok { background: #E5484D; border-color: #E5484D; color: #fff; }' +
       '#mbModal .mb-btns .mb-ok:disabled { opacity: .45; cursor: not-allowed; }' +
-      '#mbModal .mb-leader { font-size: .85rem; color: #067647; font-weight: 700; }';
+      '#mbModal .mb-leader { font-size: .85rem; color: #067647; font-weight: 700; }' +
+      '#mbModal .mb-big { grid-template-columns: repeat(2, 1fr); gap: 12px; margin: 6px 0 4px; }' +
+      '#mbModal .mb-big .mb-chip { min-height: 110px; font-size: 1.7rem; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; touch-action: manipulation; }' +
+      '#mbModal .mb-big .mb-chip small { font-size: .85rem; font-weight: 700; }' +
+      '#mbModal .mb-fixed { display: inline-block; padding: 8px 16px; border-radius: 12px; background: #FFF1F1; border: 1.5px solid #E5484D; color: #C2282D; font-weight: 800; font-size: 1.3rem; }';
     document.head.appendChild(st);
   }
   function ensureBox() {
@@ -222,21 +226,56 @@
     }
     window.verifyLeaderUI(then, title, sub);
   }
+  // Machine first (grouped tablets), then the leader QR, then reason + comment for that machine
   function startStop() {
     var free = MACHINES.filter(function (m) { return !active(m); });
     if (!free.length) { if (typeof showAlert === 'function') showAlert(tr('すべての設備が停止中です', 'All machines are already stopped', 'Todas as máquinas já estão paradas')); return; }
-    leader(function (ld) { openStopModal(ld, free); },
+    if (GROUPED) openMachinePick(free, leaderForStop);
+    else leaderForStop(free[0]);
+  }
+  function leaderForStop(m) {
+    leader(function (ld) { openStopModal(ld, m); },
       tr('リーダー認証', 'Leader verification', 'Verificação do líder'),
-      tr('機械故障で停止するにはリーダーのQRをスキャン', 'Scan the leader QR to stop a broken machine', 'Escaneie o QR do líder para parar uma máquina quebrada'));
+      tr('{0} を故障で停止するにはリーダーのQRをスキャン', 'Scan the leader QR to stop {0} (broken down)', 'Escaneie o QR do líder para parar {0} (quebrada)').replace('{0}', m));
+  }
+  // Big cards; a tap only highlights, OK goes on to the leader QR
+  function openMachinePick(free, then) {
+    var old = $('mbModal'); if (old) old.remove();
+    var chosen = '';
+    var el = document.createElement('div'); el.id = 'mbModal';
+    el.innerHTML = '<div class="mb-box">' +
+      '<h3>' + esc(tr('どの機械が故障しましたか？', 'Which machine broke down?', 'Qual máquina quebrou?')) + '</h3>' +
+      '<p class="mb-sub">' + esc(tr('機械を選んでからリーダーのQRをスキャンします', 'Choose the machine, then scan the leader QR', 'Escolha a máquina e depois escaneie o QR do líder')) + '</p>' +
+      '<div class="mb-chips mb-big">' +
+      MACHINES.map(function (m) { var off = free.indexOf(m) < 0; return '<button type="button" class="mb-chip" data-v="' + esc(m) + '"' + (off ? ' disabled' : '') + '>' + esc(m) + (off ? '<small>' + esc(tr('停止中', 'stopped', 'parada')) + '</small>' : '') + '</button>'; }).join('') + '</div>' +
+      '<div class="mb-btns"><button type="button" data-mb="cancel">' + esc(tr('キャンセル', 'Cancel', 'Cancelar')) + '</button>' +
+      '<button type="button" class="mb-ok" data-mb="ok" disabled>OK</button></div></div>';
+    document.body.appendChild(el);
+    var ok = el.querySelector('[data-mb="ok"]');
+    el.addEventListener('click', function (ev) {
+      var c = ev.target.closest('.mb-chip');
+      if (c && !c.disabled) {
+        chosen = c.getAttribute('data-v');
+        el.querySelectorAll('.mb-chip').forEach(function (b) { b.classList.toggle('on', b === c); });
+        ok.disabled = false;
+        return;
+      }
+      var a = ev.target.closest('[data-mb]'); if (!a) return;
+      if (a.getAttribute('data-mb') === 'cancel') { el.remove(); return; }
+      if (!chosen) return;
+      el.remove();
+      then(chosen);
+    });
   }
   function startResume(m) {
     leader(function (ld) { resumeMachine(m, ld); },
       tr('リーダー認証', 'Leader verification', 'Verificação do líder'),
       tr('{0} を再開するにはリーダーのQRをスキャン', 'Scan the leader QR to resume {0}', 'Escaneie o QR do líder para retomar {0}').replace('{0}', m));
   }
-  function openStopModal(ld, free) {
+  function openStopModal(ld, machine) {
     var old = $('mbModal'); if (old) old.remove();
-    var pick = { machine: free.length === 1 ? free[0] : '', reason: '' };
+    if (active(machine)) { if (typeof showAlert === 'function') showAlert(tr('{0} は停止中です', '{0} is already stopped', '{0} já está parada').replace('{0}', machine)); return; }
+    var pick = { machine: machine, reason: '' };
     var el = document.createElement('div'); el.id = 'mbModal';
     el.innerHTML = '<div class="mb-box">' +
       '<h3>' + esc(tr('機械故障で停止', 'Machine broken down', 'Máquina quebrada')) + '</h3>' +
@@ -244,8 +283,7 @@
         'The stopped machine needs no first / last cycle check in this run and is not paused. A maintenance record is added.',
         'A máquina parada não precisa das verificações do 1º / último ciclo nesta produção e não é pausada. Um registro de manutenção é adicionado.')) + '</p>' +
       '<div class="mb-leader">' + esc(tr('承認: ', 'Approved by: ', 'Aprovado por: ') + (ld && ld.leaderName || '')) + '</div>' +
-      '<div class="mb-lbl">' + esc(tr('設備', 'Machine', 'Máquina')) + '</div><div class="mb-chips" data-g="machine">' +
-      MACHINES.map(function (m) { var off = free.indexOf(m) < 0; return '<button type="button" class="mb-chip' + (pick.machine === m ? ' on' : '') + '" data-v="' + esc(m) + '"' + (off ? ' disabled' : '') + '>' + esc(m) + (off ? ' (' + esc(tr('停止中', 'stopped', 'parada')) + ')' : '') + '</button>'; }).join('') + '</div>' +
+      '<div class="mb-lbl">' + esc(tr('設備', 'Machine', 'Máquina')) + '</div><div class="mb-fixed">' + esc(machine) + '</div>' +
       '<div class="mb-lbl">' + esc(tr('理由', 'Reason', 'Motivo')) + '</div><div class="mb-chips" data-g="reason">' +
       REASONS.map(function (r) { return '<button type="button" class="mb-chip" data-v="' + r.key + '">' + esc(tr(r.ja, r.en, r.pt)) + '</button>'; }).join('') + '</div>' +
       '<div class="mb-lbl">' + esc(tr('コメント', 'Comment', 'Comentário')) + '</div><textarea id="mbComment" placeholder="' + esc(tr('状況を入力（「その他」は必須）', 'What happened ("Other" needs a comment)', 'O que aconteceu ("Outro" precisa de comentário)')) + '"></textarea>' +
