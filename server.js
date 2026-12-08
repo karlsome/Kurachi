@@ -13878,8 +13878,10 @@ app.get('/api/defects/live/alerts', async (req, res) => {
     try {
         const date = String(req.query.date || '');
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ success: false, error: 'date is required' });
-        const factories = (await client.db('submittedDB').collection('tabletLogDB').distinct('工場', { Date: date }))
-            .map((f) => String(f || '').trim()).filter(Boolean);
+        // aggregate, not distinct: the Mongo client runs with apiStrict (distinct is not in API v1)
+        const factories = (await client.db('submittedDB').collection('tabletLogDB')
+            .aggregate([{ $match: { Date: date } }, { $group: { _id: '$工場' } }]).toArray())
+            .map((g) => String(g._id || '').trim()).filter(Boolean);
         const results = await Promise.all(factories.map((f) => cachedLiveDefects(f, date).then((d) => [f, d]).catch(() => [f, null])));
         const alerts = [];
         results.forEach(([factory, d]) => {
