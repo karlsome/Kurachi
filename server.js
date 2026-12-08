@@ -4704,7 +4704,7 @@ app.post('/submitToDCP', async (req, res) => {
                     .filter(photo => photo.maintenanceRecordId === record.id)
                     .map(photo => photo.url);
                 
-                return {
+                const out = {
                     id: record.id,
                     startTime: record.startTime,
                     endTime: record.endTime,
@@ -4712,6 +4712,17 @@ app.post('/submitToDCP', async (req, res) => {
                     timestamp: record.timestamp,
                     photos: recordPhotos // Array of Firebase URLs
                 };
+                // Blade replacement (CNC tablets): which heads/blades, and on a paired tablet which machine(s)
+                if (record.type === 'bladeReplacement') {
+                    out.type = 'bladeReplacement';
+                    if (Array.isArray(record.blades)) {
+                        out.blades = record.blades
+                            .filter(b => b && b.head)
+                            .map(b => ({ head: String(b.head), bladeId: String(b.bladeId || ''), bladeName: String(b.bladeName || '') }));
+                    }
+                    if (Array.isArray(record.machines) && record.machines.length) out.machines = record.machines.map(String);
+                }
+                return out;
             }),
             totalMinutes: formData.Maintenance_Data?.totalMinutes || 0,
             totalHours: formData.Maintenance_Data?.totalHours || 0

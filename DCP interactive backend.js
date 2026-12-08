@@ -2027,7 +2027,22 @@ function showMaintenancePhotoPreview(imageDataURL) {
 }
 
 // Show Quick Maintenance Reason Modal
+// Blade replacement fields kept on a maintenance record (see DCP interactive blade replacement.js)
+function bladeFieldsOf(record) {
+  if (!record || record.type !== 'bladeReplacement') return {};
+  const out = { type: 'bladeReplacement' };
+  if (Array.isArray(record.blades)) out.blades = record.blades;
+  if (Array.isArray(record.machines) && record.machines.length) out.machines = record.machines;
+  return out;
+}
+window.bladeFieldsOf = bladeFieldsOf;
+
 function showQuickMaintenanceReasonModal(startStr, endStr) {
+  // Started from the Blade replacement button: the heads/blades were chosen before the timer.
+  const pendingBlade = (typeof window.readPendingBladeReplacement === 'function') ? window.readPendingBladeReplacement() : null;
+  // Used once: from here the choice travels with this prompt (a cancelled form must not turn the next
+  // normal maintenance into a blade replacement)
+  if (pendingBlade && typeof window.clearPendingBladeReplacement === 'function') window.clearPendingBladeReplacement();
   const modal = document.createElement('div');
   modal.id = 'quickMaintenanceReasonModal';
   modal.style.cssText = `
@@ -2091,11 +2106,8 @@ function showQuickMaintenanceReasonModal(startStr, endStr) {
   modal.appendChild(modalContent);
   document.body.appendChild(modal);
 
-  // Quick reason buttons
-  modalContent.querySelectorAll('.quick-reason-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const reason = btn.dataset.reason;
-
+  function showPhotoPrompt(reason, extra) {
+      extra = extra || {};
       // Replace modal content with "Take Photo?" prompt
       modalContent.innerHTML = `
         <div style="text-align:center; margin-bottom:24px;">
@@ -2118,6 +2130,7 @@ function showQuickMaintenanceReasonModal(startStr, endStr) {
       modalContent.querySelector('#quick-photo-no').addEventListener('click', () => {
         const recordId = Date.now();
         const record = {
+          ...extra,
           id: recordId,
           startTime: startStr,
           endTime: endStr,
@@ -2127,6 +2140,7 @@ function showQuickMaintenanceReasonModal(startStr, endStr) {
         };
 
         maintenanceRecords.push(record);
+        if (typeof window.clearPendingBladeReplacement === 'function') window.clearPendingBladeReplacement();
         if (typeof logTabletAction === 'function') {
           logTabletAction('Maintenance record added', 'Completed', {
             startTime: record.startTime,
@@ -2147,6 +2161,9 @@ function showQuickMaintenanceReasonModal(startStr, endStr) {
       modalContent.querySelector('#quick-photo-yes').addEventListener('click', () => {
         document.body.removeChild(modal);
         showMaintenanceModal(-1);
+        // Blade fields ride on the modal element and are added when it is saved
+        const maintModal = document.getElementById('maintenanceModal');
+        if (maintModal) maintModal.__bladeExtra = extra;
         setTimeout(() => {
           const s = document.getElementById('maintenance-start');
           const e = document.getElementById('maintenance-end');
@@ -2165,6 +2182,24 @@ function showQuickMaintenanceReasonModal(startStr, endStr) {
           }, 300);
         }, 120);
       });
+  }
+
+  if (pendingBlade) {
+    showPhotoPrompt('刃物交換', { type: 'bladeReplacement', blades: pendingBlade.blades || [], ...(pendingBlade.machines && pendingBlade.machines.length ? { machines: pendingBlade.machines } : {}) });
+    return;
+  }
+
+  // Quick reason buttons
+  modalContent.querySelectorAll('.quick-reason-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const reason = btn.dataset.reason;
+      // CNC tablets: 刃物交換 asks which heads/blades, using the time already measured
+      if (reason === '刃物交換' && typeof window.isBladePickerTablet === 'function' && window.isBladePickerTablet()) {
+        document.body.removeChild(modal);
+        window.openBladeReplacementPicker({ mode: 'save', startStr, endStr });
+        return;
+      }
+      showPhotoPrompt(reason, {});
     });
   });
 
@@ -2383,7 +2418,9 @@ function setupMaintenanceModalEvents(modal, existingRecord) {
       }
     }
 
+    const bladeFields = wasEditing ? bladeFieldsOf(maintenanceRecords[currentEditingIndex]) : (modal.__bladeExtra || {});
     const record = {
+      ...bladeFields,
       id: recordId,
       startTime,
       endTime,
@@ -2419,6 +2456,7 @@ function setupMaintenanceModalEvents(modal, existingRecord) {
     // Consume the unsaved-photo draft (add flow) and clear the working array
     if (!wasEditing) { try { await maintenanceDB.clearDraft(); } catch (e) { } }
     maintenancePhotos = [];
+    if (!wasEditing && modal.__bladeExtra && typeof window.clearPendingBladeReplacement === 'function') window.clearPendingBladeReplacement();
 
     document.body.removeChild(modal);
   });
@@ -2962,6 +3000,10 @@ function renderMaintenanceRecords() {
     const sub = document.createElement('div');
     sub.className = 'record-sub';
     sub.textContent = record.comment || '';
+    if (record.type === 'bladeReplacement' && typeof window.bladeSummaryText === 'function') {
+      const summary = window.bladeSummaryText(record);
+      if (summary) sub.textContent += ' · ' + summary;
+    }
     main.appendChild(title);
     main.appendChild(sub);
     main.addEventListener('click', () => showMaintenanceModal(index));
@@ -8933,7 +8975,8 @@ document.getElementById('submit').addEventListener('click', async (event) => {
         startTime: record.startTime,
         endTime: record.endTime,
         comment: record.comment,
-        timestamp: record.timestamp
+        timestamp: record.timestamp,
+        ...bladeFieldsOf(record)
         // photos will be populated by the server after upload
       })),
       totalMinutes: totalTroubleMinutes,
@@ -12957,6 +13000,7 @@ async function refreshMachineTypeFromMaster() {
       if (typeof window.buildCompletedSendPanel === 'function') window.buildCompletedSendPanel();
       if (typeof window.refreshSetupCheckForMachineType === 'function') window.refreshSetupCheckForMachineType();
     }
+    if (typeof window.refreshBladeReplacementButton === 'function') window.refreshBladeReplacementButton();
   } catch (err) {
     console.warn('setsubiDB machineType lookup failed, keeping', readCachedMachineType() || 'name rule', err);
   }
