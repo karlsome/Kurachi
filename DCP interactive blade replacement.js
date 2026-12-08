@@ -23,6 +23,15 @@
 
   var HEADS = ['SP4', 'SP6', 'SP3'];
   var HEAD_DEFAULT = { SP4: 'E21-1', SP6: 'Z045a' };
+  // Other repair kinds: the saved comment (value) stays Japanese; other: true = typed at the end
+  var REPAIRS = [
+    { value: 'ベルト', ja: 'ベルト', en: 'Belt', pt: 'Correia', vi: 'Băng tải' },
+    { value: 'バキューム', ja: 'バキューム', en: 'Vacuum', pt: 'Vácuo', vi: 'Hút chân không' },
+    { value: '配管・エアー', ja: '配管・エアー', en: 'Pipe / air', pt: 'Tubulação / ar', vi: 'Ống / khí' },
+    { value: '機械に送信できない', ja: '機械に送信できない', en: 'Cannot send to machine', pt: 'Não envia para a máquina', vi: 'Không gửi được tới máy' },
+    { value: '清掃', ja: '清掃', en: 'Cleaning', pt: 'Limpeza', vi: 'Vệ sinh' },
+    { value: 'その他', ja: 'その他', en: 'Other', pt: 'Outro', vi: 'Khác', other: true }
+  ];
 
   // ── text, in the language of the tablet's dropdown (i18n.js: appLanguage) ──────
   var TEXT = {
@@ -37,7 +46,8 @@
       ok: 'OK', start: '開始', save: '保存', cancel: 'キャンセル', back: '戻る',
       overlay: '刃物交換',
       hint_blade: '刃物を交換した時', other_repair: 'その他の修理（タイマー）', hint_other: 'ベルト・バキューム・配管・送信など',
-      hint_broken: '長時間の停止・リーダー承認', add_manual_link: 'タイマーを忘れた場合：手動で追加'
+      hint_broken: '長時間の停止・リーダー承認', add_manual_link: 'タイマーを忘れた場合：手動で追加',
+      r_title: 'その他の修理', q_r_machine: 'どの機械を修理しますか？', q_r_machine_sub: '1台または両方を選んでください', q_repair: '何を修理しますか？', q_repair_sub: '1つ選んでからタイマーを開始します', r_other_sub: '終わったら内容を入力', overlay_repair: '修理'
     },
     en: {
       title: 'Blade replacement', button: 'Blade replacement',
@@ -50,7 +60,8 @@
       ok: 'OK', start: 'Start timer', save: 'Save', cancel: 'Cancel', back: 'Back',
       overlay: 'Blade replacement',
       hint_blade: 'When you changed a blade', other_repair: 'Other repair (timer)', hint_other: 'Belt, vacuum, pipe, sending...',
-      hint_broken: 'Long stop, leader QR', add_manual_link: 'Forgot the timer? Add manually'
+      hint_broken: 'Long stop, leader QR', add_manual_link: 'Forgot the timer? Add manually',
+      r_title: 'Other repair', q_r_machine: 'Which machine are you repairing?', q_r_machine_sub: 'Choose one or both', q_repair: 'What are you repairing?', q_repair_sub: 'Choose one, then start the timer', r_other_sub: 'Type it when you finish', overlay_repair: 'Repair'
     },
     pt: {
       title: 'Troca de lâmina', button: 'Troca de lâmina',
@@ -63,7 +74,8 @@
       ok: 'OK', start: 'Iniciar timer', save: 'Salvar', cancel: 'Cancelar', back: 'Voltar',
       overlay: 'Troca de lâmina',
       hint_blade: 'Quando trocou uma lâmina', other_repair: 'Outro reparo (timer)', hint_other: 'Correia, vácuo, tubulação, envio...',
-      hint_broken: 'Parada longa, QR do líder', add_manual_link: 'Esqueceu o timer? Adicionar manualmente'
+      hint_broken: 'Parada longa, QR do líder', add_manual_link: 'Esqueceu o timer? Adicionar manualmente',
+      r_title: 'Outro reparo', q_r_machine: 'Qual máquina está consertando?', q_r_machine_sub: 'Escolha uma ou as duas', q_repair: 'O que está consertando?', q_repair_sub: 'Escolha um e inicie o timer', r_other_sub: 'Digite ao terminar', overlay_repair: 'Reparo'
     },
     vi: {
       title: 'Thay lưỡi dao', button: 'Thay lưỡi dao',
@@ -76,7 +88,8 @@
       ok: 'OK', start: 'Bắt đầu', save: 'Lưu', cancel: 'Hủy', back: 'Quay lại',
       overlay: 'Thay lưỡi dao',
       hint_blade: 'Khi thay lưỡi dao', other_repair: 'Sửa chữa khác (hẹn giờ)', hint_other: 'Băng tải, hút, ống, gửi dữ liệu...',
-      hint_broken: 'Dừng lâu, cần QR tổ trưởng', add_manual_link: 'Quên bấm giờ? Thêm thủ công'
+      hint_broken: 'Dừng lâu, cần QR tổ trưởng', add_manual_link: 'Quên bấm giờ? Thêm thủ công',
+      r_title: 'Sửa chữa khác', q_r_machine: 'Đang sửa máy nào?', q_r_machine_sub: 'Chọn một hoặc cả hai', q_repair: 'Đang sửa gì?', q_repair_sub: 'Chọn một rồi bắt đầu hẹn giờ', r_other_sub: 'Nhập khi xong', overlay_repair: 'Sửa chữa'
     }
   };
   function lang() {
@@ -114,8 +127,18 @@
       return p && Array.isArray(p.blades) && p.blades.length ? p : null;
     } catch (e) { return null; }
   }
-  function writePending(p) { try { localStorage.setItem(pendingKey(), JSON.stringify(p)); } catch (e) { } }
+  // Only one choice can wait for the timer: a new blade choice drops an older repair choice and vice versa
+  function writePending(p) { try { localStorage.setItem(pendingKey(), JSON.stringify(p)); localStorage.removeItem(repairKey()); } catch (e) { } }
   function clearPending() { try { localStorage.removeItem(pendingKey()); } catch (e) { } updateOverlayInfo(); }
+  // Other repair: kind (+ machine on a paired tablet) chosen before the timer
+  function repairKey() { return prefix() + 'pendingRepair'; }
+  function readPendingRepair() { try { var r = localStorage.getItem(repairKey()); return r ? JSON.parse(r) : null; } catch (e) { return null; } }
+  function writePendingRepair(p) { try { localStorage.setItem(repairKey(), JSON.stringify(p)); localStorage.removeItem(pendingKey()); } catch (e) { } }
+  function clearPendingRepair() { try { localStorage.removeItem(repairKey()); } catch (e) { } updateOverlayInfo(); }
+  function repairLabel(value) {
+    var r = REPAIRS.find(function (x) { return x.value === value; });
+    return r ? (r[lang()] || r.ja) : value;
+  }
 
   function bladeSummaryText(rec) {
     if (!rec) return '';
@@ -413,8 +436,7 @@
         // Same path as the end of the timer: pending choice -> photo prompt -> record
         if (typeof showQuickMaintenanceReasonModal === 'function') showQuickMaintenanceReasonModal(opts.startStr, opts.endStr);
       } else {
-        var startBtn = document.getElementById('maintenanceStartButton');
-        if (startBtn) startBtn.click();
+        startTimerDirect();
         updateOverlayInfo();
       }
     }
@@ -431,20 +453,139 @@
     }
   }
 
+  // ── Other repair: choose what (and which machine) before the timer starts ─────
+  var bypassStart = false;
+  function startTimerDirect() {
+    var startBtn = document.getElementById('maintenanceStartButton');
+    if (!startBtn) return;
+    bypassStart = true;
+    try { startBtn.click(); } finally { bypassStart = false; }
+  }
+  function openRepairPicker() {
+    injectStyles();
+    var machines = machinesOfTablet();
+    var needMachine = machines.length > 1;
+    var state = { machines: needMachine ? [] : machines.slice(), reason: '', step: 0 };
+    var kinds = needMachine ? ['machine', 'reason'] : ['reason'];
+
+    var ov = document.createElement('div');
+    ov.className = 'brp-overlay';
+    ov.id = 'repairPicker';
+    ov.innerHTML =
+      '<div class="brp-sheet" role="dialog" aria-modal="true">' +
+      '  <div class="brp-head"><div><div class="brp-stepno"></div><div class="brp-title"></div></div>' +
+      '    <button type="button" class="brp-x" data-act="close" aria-label="close">' + ICON_X + '</button></div>' +
+      '  <div class="brp-body"></div>' +
+      '  <div class="brp-foot"><div class="brp-summary"></div>' +
+      '    <div class="brp-actions">' +
+      '      <button type="button" class="brp-btn brp-cancel" data-act="back"></button>' +
+      '      <button type="button" class="brp-btn brp-go" data-act="ok"></button>' +
+      '    </div></div>' +
+      '</div>';
+    document.body.appendChild(ov);
+    var body = ov.querySelector('.brp-body');
+    var okBtn = ov.querySelector('[data-act="ok"]');
+    var backBtn = ov.querySelector('[data-act="back"]');
+
+    function kind() { return kinds[state.step]; }
+    function render() {
+      ov.querySelector('.brp-stepno').textContent = T('step', { n: state.step + 1 });
+      ov.querySelector('.brp-title').textContent = T('r_title');
+      var html = '';
+      if (kind() === 'machine') {
+        html += '<div class="brp-q">' + esc(T('q_r_machine')) + '<span>' + esc(T('q_r_machine_sub')) + '</span></div><div class="brp-grid brp-grid-2">';
+        machines.forEach(function (m) {
+          html += '<button type="button" class="brp-card' + (state.machines.indexOf(m) >= 0 ? ' on' : '') + '" data-machine="' + esc(m) + '">' +
+            '<span class="brp-tick">' + ICON_TICK + '</span><span class="brp-big">' + esc(m) + '</span></button>';
+        });
+      } else {
+        html += '<div class="brp-q">' + esc(T('q_repair')) + '<span>' + esc(T('q_repair_sub')) + '</span></div><div class="brp-grid brp-grid-3">';
+        REPAIRS.forEach(function (r) {
+          html += '<button type="button" class="brp-card' + (state.reason === r.value ? ' on' : '') + '" data-reason="' + esc(r.value) + '">' +
+            '<span class="brp-tick">' + ICON_TICK + '</span><span class="brp-bname">' + esc(r[lang()] || r.ja) + '</span>' +
+            (r.other ? '<span class="brp-small">' + esc(T('r_other_sub')) + '</span>' : '') + '</button>';
+        });
+      }
+      body.innerHTML = html + '</div>';
+      foot();
+    }
+    function done() { return kind() === 'machine' ? state.machines.length > 0 : !!state.reason; }
+    function foot() {
+      var last = state.step === kinds.length - 1;
+      okBtn.disabled = !done();
+      okBtn.textContent = last ? T('start') : T('ok');
+      backBtn.textContent = state.step === 0 ? T('cancel') : T('back');
+      var parts = [];
+      if (needMachine && state.machines.length) parts.push(state.machines.join(', '));
+      if (state.reason) parts.push(repairLabel(state.reason));
+      ov.querySelector('.brp-summary').textContent = parts.join('  ·  ');
+    }
+    function close() { if (ov.parentNode) ov.parentNode.removeChild(ov); document.removeEventListener('languageChanged', onLang); }
+    function onLang() { if (ov.parentNode) render(); }
+    document.addEventListener('languageChanged', onLang);
+
+    ov.addEventListener('click', function (e) {
+      var t = e.target.closest('button');
+      if (!t || !ov.contains(t)) return;
+      var act = t.dataset.act;
+      if (act === 'close') { close(); return; }
+      if (act === 'back') { if (state.step === 0) close(); else { state.step--; render(); } return; }
+      if (act === 'ok') {
+        if (!done()) return;
+        if (state.step < kinds.length - 1) { state.step++; render(); return; }
+        var r = REPAIRS.find(function (x) { return x.value === state.reason; }) || {};
+        writePendingRepair({ reason: state.reason, other: !!r.other, machines: needMachine ? state.machines.slice() : [], chosenAt: new Date().toISOString() });
+        if (typeof logTabletAction === 'function') {
+          logTabletAction('Other repair chosen', 'in-progress', { reason: state.reason, machines: needMachine ? state.machines : [] });
+        }
+        close();
+        startTimerDirect();
+        updateOverlayInfo();
+        return;
+      }
+      if (t.dataset.machine) {
+        var m = t.dataset.machine, i = state.machines.indexOf(m);
+        if (i >= 0) state.machines.splice(i, 1); else state.machines.push(m);
+        state.machines.sort(function (a, b) { return machines.indexOf(a) - machines.indexOf(b); });
+        t.classList.toggle('on', i < 0);
+        foot();
+        return;
+      }
+      if (t.dataset.reason) {
+        state.reason = t.dataset.reason;
+        body.querySelectorAll('[data-reason]').forEach(function (c) { c.classList.toggle('on', c === t); });
+        foot();
+      }
+    });
+    render();
+  }
+  // CNC tablets: a tap on "Other repair" opens the picker instead of starting the timer at once.
+  // Capture phase on document runs before the button's own listener.
+  document.addEventListener('click', function (e) {
+    if (bypassStart || !e.target || !e.target.closest) return;
+    var b = e.target.closest('#maintenanceStartButton');
+    if (!b || !isBladePickerTablet()) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    openRepairPicker();
+  }, true);
+
   // ── timer overlay shows what is being replaced ────────────────────────────────
   function updateOverlayInfo() {
     var ov = document.getElementById('maintenanceOverlay');
     if (!ov) return;
     var el = document.getElementById('maintenanceBladeInfo');
     var p = readPending();
-    if (!p) { if (el) el.remove(); return; }
+    var rp = p ? null : readPendingRepair();
+    if (!p && !rp) { if (el) el.remove(); return; }
     if (!el) {
       el = document.createElement('p');
       el.id = 'maintenanceBladeInfo';
       var timer = document.getElementById('maintenanceTimerDisplay');
       if (timer) timer.parentNode.insertBefore(el, timer); else ov.appendChild(el);
     }
-    el.textContent = T('overlay') + ': ' + bladeSummaryText(p);
+    el.textContent = p ? T('overlay') + ': ' + bladeSummaryText(p)
+      : T('overlay_repair') + ': ' + repairLabel(rp.reason) + (rp.machines && rp.machines.length ? ' (' + rp.machines.join(', ') + ')' : '');
   }
 
   // ── button on the maintenance tab ──────────────────────────────────────────────
@@ -526,6 +667,9 @@
 
   window.isBladePickerTablet = isBladePickerTablet;
   window.openBladeReplacementPicker = openPicker;
+  window.readPendingRepair = readPendingRepair;
+  window.clearPendingRepair = clearPendingRepair;
+  window.openRepairPicker = openRepairPicker;
   window.readPendingBladeReplacement = readPending;
   window.clearPendingBladeReplacement = clearPending;
   window.bladeSummaryText = bladeSummaryText;

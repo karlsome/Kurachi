@@ -4796,7 +4796,7 @@ app.post('/submitToDCP', async (req, res) => {
                     timestamp: record.timestamp,
                     photos: recordPhotos // Array of Firebase URLs
                 };
-                // Blade replacement (CNC tablets): which heads/blades, and on a paired tablet which machine(s)
+                // Blade replacement (CNC tablets): which heads/blades
                 if (record.type === 'bladeReplacement') {
                     out.type = 'bladeReplacement';
                     if (Array.isArray(record.blades)) {
@@ -4804,8 +4804,9 @@ app.post('/submitToDCP', async (req, res) => {
                             .filter(b => b && b.head)
                             .map(b => ({ head: String(b.head), bladeId: String(b.bladeId || ''), bladeName: String(b.bladeName || '') }));
                     }
-                    if (Array.isArray(record.machines) && record.machines.length) out.machines = record.machines.map(String);
                 }
+                // Paired tablet: which machine(s) this record is for (blade replacement or Other repair)
+                if (Array.isArray(record.machines) && record.machines.length) out.machines = record.machines.map(String);
                 return out;
             }),
             totalMinutes: formData.Maintenance_Data?.totalMinutes || 0,

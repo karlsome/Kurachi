@@ -2028,10 +2028,15 @@ function showMaintenancePhotoPreview(imageDataURL) {
 
 // Show Quick Maintenance Reason Modal
 // Blade replacement fields kept on a maintenance record (see DCP interactive blade replacement.js)
+// Extra record fields that travel to the server: blade replacement (type + blades) and, on a paired
+// tablet, which machine(s) the record is for (blade replacement or Other repair)
 function bladeFieldsOf(record) {
-  if (!record || record.type !== 'bladeReplacement') return {};
-  const out = { type: 'bladeReplacement' };
-  if (Array.isArray(record.blades)) out.blades = record.blades;
+  if (!record) return {};
+  const out = {};
+  if (record.type === 'bladeReplacement') {
+    out.type = 'bladeReplacement';
+    if (Array.isArray(record.blades)) out.blades = record.blades;
+  }
   if (Array.isArray(record.machines) && record.machines.length) out.machines = record.machines;
   return out;
 }
@@ -2043,6 +2048,26 @@ function showQuickMaintenanceReasonModal(startStr, endStr) {
   // Used once: from here the choice travels with this prompt (a cancelled form must not turn the next
   // normal maintenance into a blade replacement)
   if (pendingBlade && typeof window.clearPendingBladeReplacement === 'function') window.clearPendingBladeReplacement();
+  // Started from Other repair (CNC tablets): what was repaired was chosen before the timer
+  const pendingRepair = pendingBlade ? null : ((typeof window.readPendingRepair === 'function') ? window.readPendingRepair() : null);
+  if (pendingRepair && typeof window.clearPendingRepair === 'function') window.clearPendingRepair();
+  const repairExtra = pendingRepair && Array.isArray(pendingRepair.machines) && pendingRepair.machines.length ? { machines: pendingRepair.machines } : {};
+  // "その他": type what was done, in the normal form (time already filled in)
+  if (pendingRepair && pendingRepair.other) {
+    showMaintenanceModal(-1);
+    const maintModal = document.getElementById('maintenanceModal');
+    if (maintModal) maintModal.__bladeExtra = repairExtra;
+    setTimeout(() => {
+      const s = document.getElementById('maintenance-start');
+      const e = document.getElementById('maintenance-end');
+      if (s) s.value = startStr;
+      if (e) e.value = endStr;
+      const reasonInput = document.getElementById('maintenance-comment');
+      if (reasonInput) reasonInput.focus();
+      if (typeof showToast === 'function') showToast(_t('toast_enter_reason_photo'));
+    }, 120);
+    return;
+  }
   const modal = document.createElement('div');
   modal.id = 'quickMaintenanceReasonModal';
   modal.style.cssText = `
@@ -2208,6 +2233,11 @@ function showQuickMaintenanceReasonModal(startStr, endStr) {
           }, 300);
         }, 120);
       });
+  }
+
+  if (pendingRepair && pendingRepair.reason) {
+    showPhotoPrompt(pendingRepair.reason, repairExtra);
+    return;
   }
 
   if (pendingBlade) {
@@ -3029,6 +3059,8 @@ function renderMaintenanceRecords() {
     if (record.type === 'bladeReplacement' && typeof window.bladeSummaryText === 'function') {
       const summary = window.bladeSummaryText(record);
       if (summary) sub.textContent += ' · ' + summary;
+    } else if (Array.isArray(record.machines) && record.machines.length) {
+      sub.textContent += ' · ' + record.machines.join(', ');
     }
     main.appendChild(title);
     main.appendChild(sub);
