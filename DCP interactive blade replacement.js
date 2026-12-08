@@ -22,7 +22,7 @@
 
   var HEADS = ['SP4', 'SP6', 'SP3'];
   var HEAD_DEFAULT = { SP4: 'E21-1', SP6: 'Z045a' };
-  var HEAD_HINT = { SP4: 'フルカット / Full cut', SP6: 'ハーフカット / Half cut', SP3: '' };
+  var HEAD_HINT = { SP4: 'フルカット / Full cut', SP6: 'ハーフカット / Half cut', SP3: 'パンチ刃 / Punch blade' };
   var BLADE_CACHE_KEY = 'DCP_NCBladeDB';
 
   function prefix() { return window.breakPrefix || 'kurachi_'; }
@@ -226,7 +226,8 @@
       } else {
         var h = st.head;
         if (!state.blade[h] && HEAD_DEFAULT[h] && bladeByName(HEAD_DEFAULT[h])) state.blade[h] = HEAD_DEFAULT[h];
-        html += '<div class="brp-q">' + h + ' に付けた刃物は？<span>Which blade did you put on ' + h + '?</span></div>';
+        var headJa = h === 'SP3' ? 'SP3（パンチ刃）' : h, headEn = h === 'SP3' ? 'SP3 (punch blade)' : h;
+        html += '<div class="brp-q">' + headJa + ' に付けた刃物は？<span>Which blade did you put on ' + headEn + '?</span></div>';
         if (bladeList === null) {
           html += '<div class="brp-empty">読み込み中... / Loading...</div>';
         } else if (!bladeList.length) {
