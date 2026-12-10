@@ -30868,6 +30868,303 @@ app.delete("/api/label-templates", async (req, res) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// miniPC scripts (freyaAdmin2 master DB > miniPC): upload a new version of a miniPC script, choose the 設備 that
+// should run it; each miniPC's updater (ioT/minipc_update/minipc_updater.py) asks every minute what it should
+// run, installs it only when the machine is idle, checks it starts, puts the old file back if not, and reports.
+// Nothing here connects to a miniPC: the miniPCs ask (works through the factory network, no VPN).
+//   minipcScriptsDB    every uploaded version (never overwritten): factory, key, version, filename, data, sha256
+//   minipcAssignDB     per factory + machine + key: the version that machine should run
+//   minipcStatusDB     per machine: last heartbeat of its updater (what runs, busy, IPs, last result)
+//   minipcDeployLogDB  events: uploaded, assigned, updated, rolled_back, failed (history: what ran when)
+// 小瀬 only for now (SCNA has other scripts; add them to MINIPC_FACTORY_SCRIPTS).
+// ---------------------------------------------------------------------------
+const MINIPC_FACTORY_SCRIPTS = {
+  "小瀬": [
+    {
+      key: "listener", label: "NC listener", labelJa: "NC リスナー", wait: "cutter",
+      file: /^pclistenerNC[\w\-]*\.py$/i, notFile: /scna|kurachi/i,
+      // the updater writes each PC's own values into these lines (os.environ.get(...) form)
+      requires: [/^MACHINE_NAME\s*=\s*os\.environ\.get\(\s*["']MACHINE_NAME["']/m],
+    },
+    {
+      key: "printServer", label: "Label print server", labelJa: "ラベル印刷サーバー", wait: "print",
+      file: /^brotherPrinterSend[\w\-]*\.py$/i, notFile: null,
+      requires: [/^VERSION\s*=\s*["'][^"']+["']/m],
+    },
+  ],
+};
+const MINIPC_SCRIPT_MAX = 2 * 1024 * 1024;
+const MINIPC_ONLINE_MS = 3 * 60 * 1000;
+
+function _minipcScriptDef(factory, key) {
+  return (MINIPC_FACTORY_SCRIPTS[factory] || []).find(s => s.key === key) || null;
+}
+function _minipcPublicDef(s) {
+  return { key: s.key, label: s.label, labelJa: s.labelJa, wait: s.wait };
+}
+function _minipcStr(v, max = 120) {
+  return String(v == null ? "" : v).trim().slice(0, max);
+}
+// what an uploaded file says about itself (shown next to the version; warnings before deploying)
+function _minipcInspect(def, text) {
+  const warnings = [];
+  const ver = (text.match(/^VERSION\s*=\s*["']([^"']+)["']/m) || [])[1] || null;
+  const api = (text.match(/^API_URL\s*=\s*os\.environ\.get\(\s*["']API_URL["']\s*,\s*["']([^"']*)["']/m) || [])[1] || null;
+  if (api && !/^https:\/\/kurachi\.onrender\.com\/?$/.test(api)) warnings.push(`API_URL default is ${api} (not Render)`);
+  const plain = text.match(/^(MACHINE_NAME|API_URL)\s*=\s*["'][^"']*["']/gm);
+  if (plain) warnings.push(`fixed value that ignores the PC's settings: ${plain.join(", ")}`);
+  return { scriptVersion: ver, apiUrl: api, warnings };
+}
+
+// ?factory= -> the scripts of the factories (for the tab)
+app.get("/api/minipc/config", (req, res) => {
+  const out = {};
+  Object.entries(MINIPC_FACTORY_SCRIPTS).forEach(([f, list]) => { out[f] = list.map(_minipcPublicDef); });
+  res.json({ factories: out, onlineMs: MINIPC_ONLINE_MS });
+});
+
+// upload a new version: { factory, key, filename, data (base64), note, uploadedBy }
+app.post("/api/minipc/scripts", async (req, res) => {
+  try {
+    const b = req.body || {};
+    const factory = _minipcStr(b.factory, 40);
+    const key = _minipcStr(b.key, 40);
+    const def = _minipcScriptDef(factory, key);
+    if (!def) return res.status(400).json({ error: `no script "${key}" for factory "${factory}"` });
+    const filename = _minipcStr(b.filename, 120);
+    if (!def.file.test(filename) || (def.notFile && def.notFile.test(filename))) {
+      return res.status(400).json({ error: `${filename} is not a ${def.label} file for ${factory}` });
+    }
+    const buf = Buffer.from(String(b.data || "").replace(/^data:[^,]*,/, ""), "base64");
+    if (!buf.length) return res.status(400).json({ error: "data (base64 of the .py file) is required" });
+    if (buf.length > MINIPC_SCRIPT_MAX) return res.status(400).json({ error: "file is larger than 2 MB" });
+    const text = buf.toString("utf8");
+    if (text.includes("�")) return res.status(400).json({ error: "the file is not UTF-8 text" });
+    const missing = def.requires.filter(re => !re.test(text));
+    if (missing.length) {
+      return res.status(400).json({ error: `the file does not have the lines the updater needs (${missing.map(r => r.source).join(", ")})` });
+    }
+    const sha256 = require("crypto").createHash("sha256").update(buf).digest("hex");
+    await client.connect();
+    const db = client.db(DB_NAME);
+    const col = db.collection("minipcScriptsDB");
+    const same = await col.findOne({ factory, key, sha256 }, { projection: { data: 0 } });
+    if (same) return res.json({ ...same, unchanged: true });
+    const last = await col.find({ factory, key }).project({ version: 1 }).sort({ version: -1 }).limit(1).toArray();
+    const version = (last[0] ? last[0].version : 0) + 1;
+    const info = _minipcInspect(def, text);
+    const now = new Date().toISOString();
+    const doc = {
+      factory, key, version, filename, sha256, size: buf.length, data: buf,
+      scriptVersion: info.scriptVersion, apiUrl: info.apiUrl, warnings: info.warnings,
+      note: _minipcStr(b.note, 500), uploadedBy: _minipcStr(b.uploadedBy, 80) || "unknown", uploadedAt: now,
+    };
+    const r = await col.insertOne(doc);
+    await db.collection("minipcDeployLogDB").insertOne({
+      type: "uploaded", factory, key, version, sha256, filename, by: doc.uploadedBy, note: doc.note, at: now,
+    });
+    const { data, ...pub } = doc;
+    res.status(201).json({ ...pub, _id: r.insertedId });
+  } catch (error) {
+    console.error("❌ miniPC script upload:", error);
+    res.status(500).json({ error: "Failed to save the script", details: error.message });
+  }
+});
+
+// ?factory=&key= -> versions, newest first (no file data)
+app.get("/api/minipc/scripts", async (req, res) => {
+  try {
+    const q = { factory: _minipcStr(req.query.factory, 40) };
+    if (req.query.key) q.key = _minipcStr(req.query.key, 40);
+    await client.connect();
+    const list = await client.db(DB_NAME).collection("minipcScriptsDB").find(q)
+      .project({ data: 0 }).sort({ key: 1, version: -1 }).limit(500).toArray();
+    res.json(list);
+  } catch (error) {
+    res.status(500).json({ error: "Failed to list scripts", details: error.message });
+  }
+});
+
+// ?id= -> { filename, sha256, version, data (base64) }   (the updater downloads with this; freyaAdmin2 too)
+app.get("/api/minipc/scripts/file", async (req, res) => {
+  try {
+    let _id;
+    try { _id = new ObjectId(String(req.query.id || "")); } catch { return res.status(400).json({ error: "bad id" }); }
+    await client.connect();
+    const doc = await client.db(DB_NAME).collection("minipcScriptsDB").findOne({ _id });
+    if (!doc) return res.status(404).json({ error: "Script version not found" });
+    const buf = doc.data && doc.data.buffer ? Buffer.from(doc.data.buffer) : Buffer.from(doc.data || "");
+    res.json({ _id: doc._id, factory: doc.factory, key: doc.key, version: doc.version, filename: doc.filename,
+      sha256: doc.sha256, size: doc.size, data: buf.toString("base64") });
+  } catch (error) {
+    res.status(500).json({ error: "Failed to load the script", details: error.message });
+  }
+});
+
+// { factory, key, scriptId, machines: [...], by } -> those machines should run that version
+app.post("/api/minipc/assign", async (req, res) => {
+  try {
+    const b = req.body || {};
+    const factory = _minipcStr(b.factory, 40);
+    const key = _minipcStr(b.key, 40);
+    if (!_minipcScriptDef(factory, key)) return res.status(400).json({ error: "unknown factory / script" });
+    const machines = [...new Set((Array.isArray(b.machines) ? b.machines : []).map(m => _minipcStr(m, 40)).filter(Boolean))];
+    if (!machines.length) return res.status(400).json({ error: "no machines selected" });
+    let _id;
+    try { _id = new ObjectId(String(b.scriptId || "")); } catch { return res.status(400).json({ error: "bad scriptId" }); }
+    await client.connect();
+    const db = client.db(DB_NAME);
+    const script = await db.collection("minipcScriptsDB").findOne({ _id, factory, key }, { projection: { data: 0 } });
+    if (!script) return res.status(404).json({ error: "Script version not found" });
+    const by = _minipcStr(b.by, 80) || "unknown";
+    const now = new Date().toISOString();
+    const set = { scriptId: script._id, version: script.version, sha256: script.sha256, filename: script.filename, assignedAt: now, assignedBy: by };
+    const prev = await db.collection("minipcAssignDB").find({ factory, key, machine: { $in: machines } }).toArray();
+    const prevBy = new Map(prev.map(p => [p.machine, p]));
+    await db.collection("minipcAssignDB").bulkWrite(machines.map(machine => ({
+      updateOne: { filter: { factory, key, machine }, update: { $set: set, $setOnInsert: { factory, key, machine } }, upsert: true },
+    })));
+    await db.collection("minipcDeployLogDB").insertMany(machines.map(machine => ({
+      type: "assigned", factory, key, machine, version: script.version, sha256: script.sha256, filename: script.filename,
+      fromVersion: prevBy.get(machine) ? prevBy.get(machine).version : null, by, at: now,
+    })));
+    res.json({ assigned: machines.length, version: script.version });
+  } catch (error) {
+    console.error("❌ miniPC assign:", error);
+    res.status(500).json({ error: "Failed to assign", details: error.message });
+  }
+});
+
+// The updater, every minute:
+// { machine, factory, pc, user, ips, updaterVersion, scripts: { <key>: { file, sha256, fileSha256, running, waiting, lastResult } },
+//   listenerState, printServerVersion }  ->  { desired: { <key>: { scriptId, version, sha256, filename } } }
+app.post("/api/minipc/heartbeat", async (req, res) => {
+  try {
+    const b = req.body || {};
+    const machine = _minipcStr(b.machine, 40);
+    const factory = _minipcStr(b.factory, 40);
+    if (!machine || !factory) return res.status(400).json({ error: "machine and factory are required" });
+    const scripts = {};
+    const defs = MINIPC_FACTORY_SCRIPTS[factory] || [];
+    defs.forEach(d => {
+      const s = (b.scripts || {})[d.key];
+      if (!s || typeof s !== "object") return;
+      scripts[d.key] = {
+        file: _minipcStr(s.file, 120), sha256: _minipcStr(s.sha256, 64) || null, fileSha256: _minipcStr(s.fileSha256, 64) || null,
+        running: !!s.running, waiting: _minipcStr(s.waiting, 120) || null,
+        lastResult: s.lastResult && typeof s.lastResult === "object" ? {
+          result: _minipcStr(s.lastResult.result, 20), version: Number(s.lastResult.version) || null,
+          reason: _minipcStr(s.lastResult.reason, 300), at: _minipcStr(s.lastResult.at, 40),
+        } : null,
+      };
+    });
+    const now = new Date();
+    await client.connect();
+    const db = client.db(DB_NAME);
+    await db.collection("minipcStatusDB").updateOne({ machine }, { $set: {
+      machine, factory, pc: _minipcStr(b.pc, 60), user: _minipcStr(b.user, 60),
+      ips: (Array.isArray(b.ips) ? b.ips : []).map(x => _minipcStr(x, 40)).slice(0, 8),
+      updaterVersion: _minipcStr(b.updaterVersion, 20), scripts,
+      listenerState: _minipcStr(b.listenerState, 60) || null, printServerVersion: _minipcStr(b.printServerVersion, 20) || null,
+      lastSeen: now.toISOString(),
+    }, $setOnInsert: { firstSeen: now.toISOString() } }, { upsert: true });
+    const assigns = await db.collection("minipcAssignDB").find({ factory, machine }).toArray();
+    const desired = {};
+    assigns.forEach(a => { desired[a.key] = { scriptId: String(a.scriptId), version: a.version, sha256: a.sha256, filename: a.filename }; });
+    res.json({ desired, serverTime: now.toISOString() });
+  } catch (error) {
+    console.error("❌ miniPC heartbeat:", error);
+    res.status(500).json({ error: "heartbeat failed", details: error.message });
+  }
+});
+
+// The updater after each install: { machine, factory, key, result: updated|rolled_back|failed, version, sha256,
+//   fromSha256, reason, seconds }
+app.post("/api/minipc/report", async (req, res) => {
+  try {
+    const b = req.body || {};
+    const machine = _minipcStr(b.machine, 40);
+    const factory = _minipcStr(b.factory, 40);
+    const key = _minipcStr(b.key, 40);
+    const result = _minipcStr(b.result, 20);
+    if (!machine || !_minipcScriptDef(factory, key) || !["updated", "rolled_back", "failed"].includes(result)) {
+      return res.status(400).json({ error: "machine, factory, key, result (updated|rolled_back|failed) are required" });
+    }
+    await client.connect();
+    const db = client.db(DB_NAME);
+    const fromSha = _minipcStr(b.fromSha256, 64) || null;
+    const from = fromSha ? await db.collection("minipcScriptsDB").findOne({ factory, key, sha256: fromSha }, { projection: { version: 1 } }) : null;
+    await db.collection("minipcDeployLogDB").insertOne({
+      type: result, factory, key, machine, version: Number(b.version) || null, sha256: _minipcStr(b.sha256, 64) || null,
+      fromSha256: fromSha, fromVersion: from ? from.version : null, reason: _minipcStr(b.reason, 500),
+      seconds: Number(b.seconds) || null, at: new Date().toISOString(),
+    });
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ error: "report failed", details: error.message });
+  }
+});
+
+// ?factory= -> everything the tab shows: scripts (versions), 設備 with assignment + updater status
+app.get("/api/minipc/overview", async (req, res) => {
+  try {
+    const factory = _minipcStr(req.query.factory, 40);
+    const defs = MINIPC_FACTORY_SCRIPTS[factory];
+    if (!defs) return res.status(400).json({ error: `no miniPC scripts set up for ${factory}` });
+    await client.connect();
+    const db = client.db(DB_NAME);
+    const [setsubi, versions, assigns, statuses] = await Promise.all([
+      db.collection("setsubiDB").find({ 工場: factory }, { projection: { name: 1 } }).toArray(),
+      db.collection("minipcScriptsDB").find({ factory }).project({ data: 0 }).sort({ key: 1, version: -1 }).toArray(),
+      db.collection("minipcAssignDB").find({ factory }).toArray(),
+      db.collection("minipcStatusDB").find({ factory }).toArray(),
+    ]);
+    const names = new Set();
+    setsubi.forEach(r => { const n = splitDigitalTwinEquipment(r.name); if (n.length === 1) names.add(n[0]); });
+    statuses.forEach(s => names.add(s.machine));
+    const bySha = new Map(versions.map(v => [`${v.key}|${v.sha256}`, v.version]));
+    const machines = [...names].sort((a, b) => a.localeCompare(b, "ja", { numeric: true })).map(name => {
+      const st = statuses.find(s => s.machine === name) || null;
+      const scripts = {};
+      defs.forEach(d => {
+        const a = assigns.find(x => x.machine === name && x.key === d.key);
+        const run = st && st.scripts ? st.scripts[d.key] : null;
+        scripts[d.key] = {
+          desired: a ? { scriptId: String(a.scriptId), version: a.version, sha256: a.sha256, assignedAt: a.assignedAt, assignedBy: a.assignedBy } : null,
+          running: run ? { ...run, version: run.sha256 ? (bySha.get(`${d.key}|${run.sha256}`) || null) : null } : null,
+        };
+      });
+      return {
+        name, inSetsubi: setsubi.some(r => String(r.name).trim() === name),
+        updater: st ? { pc: st.pc, user: st.user, ips: st.ips, updaterVersion: st.updaterVersion, lastSeen: st.lastSeen,
+          online: Date.now() - Date.parse(st.lastSeen) < MINIPC_ONLINE_MS, listenerState: st.listenerState,
+          printServerVersion: st.printServerVersion } : null,
+        scripts,
+      };
+    });
+    res.json({ factory, scripts: defs.map(_minipcPublicDef), versions, machines, onlineMs: MINIPC_ONLINE_MS });
+  } catch (error) {
+    console.error("❌ miniPC overview:", error);
+    res.status(500).json({ error: "Failed to load miniPC overview", details: error.message });
+  }
+});
+
+// ?factory=[&machine=][&key=][&limit=] -> newest events first
+app.get("/api/minipc/log", async (req, res) => {
+  try {
+    const q = { factory: _minipcStr(req.query.factory, 40) };
+    if (req.query.machine) q.machine = _minipcStr(req.query.machine, 40);
+    if (req.query.key) q.key = _minipcStr(req.query.key, 40);
+    const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 100));
+    await client.connect();
+    const list = await client.db(DB_NAME).collection("minipcDeployLogDB").find(q).sort({ at: -1 }).limit(limit).toArray();
+    res.json(list);
+  } catch (error) {
+    res.status(500).json({ error: "Failed to load the log", details: error.message });
+  }
+});
+
 app.get("/api/scna-boxes/:boxId", async (req, res) => {
   try {
     await client.connect();
