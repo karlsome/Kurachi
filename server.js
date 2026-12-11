@@ -29970,7 +29970,11 @@ function _ozeSanitizeSnapshot(raw) {
     // cutter spare the kensa took: { id, boxId, printed } (printed false = waiting for kensa's next label) -> DCP marks it 「→ 検査」
     dcpSpare: (Array.isArray(raw.dcpSpare) ? raw.dcpSpare : []).slice(0, 60).map(x => ({
       id: _ozeStr(x && x.id, 40), boxId: (x && x.boxId) ? _ozeStr(x.boxId, 80) : null, printed: !!(x && x.printed)
-    })).filter(x => x.id)
+    })).filter(x => x.id),
+    // kensa covering several cutter tablets (machine=OZNC04,OZNC06,OZNC07,OZNC08): the run it follows on each one
+    lanes: (Array.isArray(raw.lanes) ? raw.lanes : []).slice(0, 4).map(l => ({
+      unit: _ozeUnit(l && l.unit), runId: _ozeStr(l && l.runId, 80)
+    })).filter(l => l.unit)
   };
 }
 function _ozeKensaView(k) {
@@ -29978,13 +29982,81 @@ function _ozeKensaView(k) {
   const ageMs = Date.now() - (k.lastSeen || 0);
   return {
     sessionId: k.sessionId, workers: k.workers || [], needsSai: !!k.needsSai, status: k.status, startedAt: k.startedAt,
-    lastSeen: k.lastSeen, ageMs, stale: k.status === "open" && ageMs >= OZE_KENSA_STALE_MS, snapshot: k.snapshot || null
+    lastSeen: k.lastSeen, ageMs, stale: k.status === "open" && ageMs >= OZE_KENSA_STALE_MS, snapshot: k.snapshot || null,
+    ...(k.multi ? { multi: true } : {})
   };
 }
-function _ozeUnitView(factory, unit) {
-  const e = (_ozeInline.get(factory) || new Map()).get(unit) || { live: null, kensa: null, handover: null };
-  const kensa = e.kensa && e.kensa.status === "open" ? _ozeKensaView(e.kensa) : null;
-  return { type: "oze_inline", factory, unit, live: e.live, ended: e.ended || null, kensa, inlineActive: !!(kensa && !kensa.stale), handover: e.handover, handback: e.handback || null, serverNow: Date.now() };
+// ---- one kensa tablet for several cutter tablets ----------------------------------------------------------------
+// A kensa unit whose machines contain a cutter tablet's machines "covers" it (machine=OZNC04,OZNC06,OZNC07,OZNC08 covers
+// the DCP tablets OZNC04,OZNC06 and OZNC07,OZNC08). The covered DCP sees that session as its kensa (検査 hidden, kensa
+// prints); while it is stale the DCP sees none (its own 検査 is back; no 「検査の続きから再開」 across tablets).
+// The covering kensa gets each cutter's live run as parts[] and writes one kensaDB record per run.
+const _ozeMachinesOf = (unit) => String(unit || "").split(",").filter(Boolean);
+function _ozeContains(big, small) {
+  const b = new Set(_ozeMachinesOf(big)), s = _ozeMachinesOf(small);
+  return s.length > 0 && s.every(m => b.has(m));
+}
+function _ozeIntersects(a, b) { const s = new Set(_ozeMachinesOf(a)); return _ozeMachinesOf(b).some(m => s.has(m)); }
+// a multi-cutter kensa covers every cutter tablet with at least one ticked machine (the inspector may tick 1-4 machines)
+function _ozeCover(factory, unit) {
+  for (const [u, x] of (_ozeInline.get(factory) || new Map())) {
+    if (u === unit || !x.kensa || x.kensa.status !== "open") continue;
+    if (x.kensa.multi ? _ozeIntersects(u, unit) : _ozeContains(u, unit)) return { unit: u, kensa: x.kensa };
+  }
+  return null;
+}
+// open sessions of other units that overlap this one (a 2-machine kensa vs a 4-machine kensa on the same machines)
+function _ozeOverlapping(factory, unit) {
+  const mine = new Set(_ozeMachinesOf(unit)), out = [];
+  for (const [u, x] of (_ozeInline.get(factory) || new Map())) {
+    if (u === unit || !x.kensa || x.kensa.status !== "open") continue;
+    if (_ozeMachinesOf(u).some(m => mine.has(m))) out.push({ unit: u, kensa: x.kensa });
+  }
+  return out;
+}
+const _ozeCoverLoaded = new Set();
+// after a server restart: load an open covering session from Mongo once (the covered DCP polls before the kensa does)
+async function _ozeLoadCover(factory, unit) {
+  const key = factory + "|" + unit;
+  if (_ozeCoverLoaded.has(key)) return;
+  _ozeCoverLoaded.add(key);
+  const docs = await client.db(DB_NAME).collection("ozeKensaSessionDB")
+    .find({ factory, status: "open", unit: { $ne: unit }, $or: [{ machines: { $all: _ozeMachinesOf(unit) } }, { multi: true, machines: { $in: _ozeMachinesOf(unit) } }] },
+      { projection: { unit: 1 } }).limit(5).toArray();
+  for (const d of docs) if (d.unit) await _ozeLoadKensa(factory, d.unit);
+}
+function _ozeUnitView(factory, unit, wantParts) {
+  const map = _ozeInline.get(factory) || new Map();
+  const e = map.get(unit) || { live: null, kensa: null, handover: null };
+  let kensa = e.kensa && e.kensa.status === "open" ? _ozeKensaView(e.kensa) : null;
+  let coveredBy = null;
+  // a multi-cutter kensa sitting on exactly this cutter's machines: same rules as a covering one (per-cutter run id; stale = none)
+  if (kensa && kensa.multi) {
+    if (kensa.stale && e.live) kensa = null;
+    else if (kensa.snapshot) {
+      const lane = (kensa.snapshot.lanes || []).find(l => l.unit === unit);
+      kensa = { ...kensa, snapshot: { ...kensa.snapshot, runId: lane ? lane.runId : "" } };
+    }
+  }
+  if (!kensa && !(e.kensa && e.kensa.status === "open")) {
+    const c = _ozeCover(factory, unit);
+    const kv = c && _ozeKensaView(c.kensa);
+    if (kv && !kv.stale) {
+      const lane = ((kv.snapshot && kv.snapshot.lanes) || []).find(l => l.unit === unit);
+      kensa = { ...kv, coveredBy: c.unit, snapshot: kv.snapshot ? { ...kv.snapshot, runId: lane ? lane.runId : "" } : null };
+      coveredBy = c.unit;
+    }
+  }
+  const view = { type: "oze_inline", factory, unit, live: e.live, ended: e.ended || null, kensa, inlineActive: !!(kensa && !kensa.stale), handover: e.handover, handback: e.handback || null, serverNow: Date.now() };
+  if (coveredBy) view.coveredBy = coveredBy;
+  // a multi-cutter kensa (link of 3+ machines; its session may cover fewer): the cutter tablets inside it
+  if (wantParts || (e.kensa && e.kensa.status === "open" && e.kensa.multi) || _ozeMachinesOf(unit).length > 2) {
+    view.parts = [];
+    for (const [u, x] of map) {
+      if (_ozeIntersects(unit, u) && (x.live || x.ended)) view.parts.push({ unit: u, live: x.live || null, ended: x.ended || null });
+    }
+  }
+  return view;
 }
 // What earlier kensa records of one run already took (inline parts, DCP parts given back, mid-run submits):
 // pieces received, NG and the defects by id. The next inspector of the run starts after these (hand-over both ways).
@@ -30067,6 +30139,11 @@ async function _ozeApplyCorrections(factory, runId, corrections, by, byRecordId,
 }
 function _ozeBroadcast(factory, unit) {
   try { broadcastToFactory(factory, _ozeUnitView(factory, unit)); } catch (e) { console.warn("oze_inline broadcast failed:", e.message); }
+  // the kensa covering this cutter (its parts changed) and the cutters this kensa covers (their kensa changed)
+  for (const u of (_ozeInline.get(factory) || new Map()).keys()) {
+    if (u === unit || !_ozeIntersects(u, unit)) continue;
+    try { broadcastToFactory(factory, _ozeUnitView(factory, u)); } catch (e) { console.warn("oze_inline broadcast failed:", e.message); }
+  }
 }
 
 let _ozeKensaIndexesReady = false;
@@ -30094,7 +30171,8 @@ async function _ozeLoadKensa(factory, unit) {
   if (!doc) return null;
   e.kensa = {
     sessionId: doc.sessionId, workers: doc.workers || [], needsSai: !!doc.needsSai, status: "open",
-    startedAt: doc.startedAt, lastSeen: doc.lastSeenAt || doc.startedAt, snapshot: doc.snapshot || null, _persistedAt: Date.now()
+    startedAt: doc.startedAt, lastSeen: doc.lastSeenAt || doc.startedAt, snapshot: doc.snapshot || null, _persistedAt: Date.now(),
+    ...(doc.multi ? { multi: true } : {})
   };
   return e.kensa;
 }
@@ -30153,7 +30231,8 @@ app.get("/api/oze-kensa/unit", async (req, res) => {
     if (factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
     await client.connect();
     await _ozeLoadKensa(factory, unit);
-    res.json(_ozeUnitView(factory, unit));
+    await _ozeLoadCover(factory, unit);
+    res.json(_ozeUnitView(factory, unit, req.query.parts === "1"));
   } catch (error) {
     res.status(500).json({ error: "Failed to load unit", details: error.message });
   }
@@ -30172,6 +30251,7 @@ app.post("/api/oze-kensa/live", async (req, res) => {
     if (req.body.live !== null && !live) return res.status(400).json({ error: "live is required (object or null)" });
     await client.connect();
     await _ozeLoadKensa(factory, unit);
+    await _ozeLoadCover(factory, unit);
     const e = _ozeUnitEntry(factory, unit);
     const same = JSON.stringify(e.live && { ...e.live, at: 0 }) === JSON.stringify(live && { ...live, at: 0 }) && !(req.body && req.body.ended);
     e.live = live;
@@ -30235,6 +30315,10 @@ app.post("/api/oze-kensa/session", async (req, res) => {
       }
       const old = await col.findOne({ sessionId });
       if (old) return res.status(409).json({ error: "this session is already closed", closed: true, status: old.status, handover: old.handover || null });
+      // a kensa on some of the same machines (2-machine vs 4-machine link): only one at a time while it is in use
+      await _ozeLoadCover(factory, unit);
+      const busy = _ozeOverlapping(factory, unit).find(o => now - (o.kensa.lastSeen || 0) < OZE_KENSA_STALE_MS);
+      if (busy) return res.status(409).json({ error: "another kensa tablet is in session on these machines (" + busy.unit + ")", conflict: "active", session: _ozeKensaView(busy.kensa), otherUnit: busy.unit });
       const workers = _ozeWorkers(b.workers);
       if (!workers.length) return res.status(400).json({ error: "workers is required to start" });
       // the cutter's tablet is inspecting this run (handed over to it): it gives the run back with 「検査タブレットに戻す」.
@@ -30245,13 +30329,14 @@ app.post("/api/oze-kensa/session", async (req, res) => {
       const needsSai = await _ozeNeedsSai(workers);
       // a run given back by the cutter's tablet: this session continues it (taken once, by the first session that starts)
       const handback = e.handback && (!e.live || e.handback.runId === e.live.runId) ? e.handback : null;
+      const multi = b.multi === true;     // kensa page of a multi-cutter link: follows every cutter tablet inside unit
       const doc = {
-        sessionId, factory, unit, machines: unit.split(","), workers, needsSai, status: "open",
+        sessionId, factory, unit, machines: unit.split(","), workers, needsSai, status: "open", ...(multi ? { multi: true, linkMachines: _ozeMachinesOf(_ozeUnit(b.linkMachines)) } : {}),
         startedAt: now, lastSeenAt: now, snapshot: snapshot || null, createdAt: new Date(now).toISOString(),
         ...(handback ? { handback } : {})
       };
       await col.insertOne(doc);
-      e.kensa = { sessionId, workers, needsSai, status: "open", startedAt: now, lastSeen: now, snapshot: doc.snapshot, _persistedAt: now };
+      e.kensa = { sessionId, workers, needsSai, status: "open", startedAt: now, lastSeen: now, snapshot: doc.snapshot, _persistedAt: now, ...(multi ? { multi: true } : {}) };
       e.handover = null;
       e.handback = null;
       _ozeBroadcast(factory, unit);
@@ -30335,6 +30420,10 @@ async function _ozeInsertKensaRecord(body, extra) {
     ...(f.Received_Manual && typeof f.Received_Manual === "object" ? { Received_Manual: {
       qty: _ozeNum(f.Received_Manual.qty), leader: _ozeStr(f.Received_Manual.leader, 60), at: _ozeStr(f.Received_Manual.at, 40), reason: _ozeStr(f.Received_Manual.reason, 120) } } : {}),
     ...(f.Kensa_Handback ? { Kensa_Handback: f.Kensa_Handback } : {}),
+    // one kensa over several cutter tablets: its records (one per cutter run) share Kensa_Group.uid
+    ...(f.Kensa_Group && typeof f.Kensa_Group === "object" ? { Kensa_Group: {
+      uid: _ozeStr(f.Kensa_Group.uid, 80), part: _ozeNum(f.Kensa_Group.part), parts: _ozeNum(f.Kensa_Group.parts),
+      link: _ozeStr(f.Kensa_Group.link, 120), machines: _ozeStr(f.Kensa_Group.machines, 120) } } : {}),
     ...(f.Kensa_Handover_From ? { Kensa_Handover_From: f.Kensa_Handover_From } : {}),
     Lot_Details: Array.isArray(f.Lot_Details) ? f.Lot_Details.slice(0, 50) : undefined,
     Printed_Boxes: Array.isArray(f.Printed_Boxes) ? f.Printed_Boxes.slice(0, 200).map(b => ({
@@ -30488,6 +30577,7 @@ app.post("/api/oze-kensa/handover", async (req, res) => {
     const col = client.db(DB_NAME).collection("ozeKensaSessionDB");
     const cur = await _ozeLoadKensa(factory, unit);
     if (!cur) return res.status(404).json({ error: "no open kensa session on this machine" });
+    if (cur.multi) return res.status(409).json({ error: "hand-over is not available for a kensa covering several cutter tablets", multi: true });
     if (by === "button" && String(b.sessionId || "") !== cur.sessionId) return res.status(409).json({ error: "session is not the open one", closed: true });
     const now = Date.now();
     if (by === "deadTablet" && now - (cur.lastSeen || 0) < OZE_KENSA_STALE_MS) {

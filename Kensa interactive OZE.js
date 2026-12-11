@@ -42,6 +42,18 @@
   var MODE = MODE_PARAM === 'sai' ? 'sai' : MODE_PARAM === 'solo' ? 'solo' : MODE_PARAM === 'inline' ? 'inline'
     : (/検査/.test(MACHINE_PARAM) ? 'solo' : 'inline');
   var BOXMODE = MODE !== 'inline';
+  // a kensa link of 3+ cutter machines (e.g. OZNC04,OZNC06,OZNC07,OZNC08 = two DCP tablets): at session start the inspector
+  // ticks the machines that are running; the kensa follows every DCP tablet inside them (one lane per tablet) and writes
+  // one kensaDB record per cutter run. UNIT / UNIT_MACHINES become the ticked machines; LINK_* stay the link's.
+  var LINK_UNIT = UNIT, LINK_MACHINES = UNIT_MACHINES.slice();
+  var MULTI = !BOXMODE && LINK_MACHINES.length > 2;
+  function setSelection(list) {
+    var sel = (list || []).map(function (m) { return String(m || '').trim().toUpperCase(); })
+      .filter(function (m, i, a) { return m && LINK_MACHINES.indexOf(m) >= 0 && a.indexOf(m) === i; }).sort();
+    if (!sel.length) sel = LINK_MACHINES.slice();
+    UNIT = sel.join(','); UNIT_MACHINES = sel;
+    return sel;
+  }
   var FROM_INLINE = qs.get('from') === 'inline';   // solo opened with 検査のみで使う on the inline page
   var LS_KEY = (BOXMODE ? (MODE === 'sai' ? 'ozeKensaSai:' : 'ozeKensaSolo:') : 'ozeKensaInline:') + FACTORY + ':' + UNIT;
   var RECENT_KEY = 'ozeKensaRecentWorkers:' + FACTORY;
@@ -56,6 +68,21 @@
   var TXT = {
     title: ['インライン検査', 'Inline inspection'],
     titleSolo: ['単独検査', 'Solo inspection'],
+    mpTitle: ['動いている機械を選んでください', 'Choose the machines that are running'],
+    mpText: ['選んだ機械の切断数だけが、この検査に入ります（1〜4台）。', 'Only the selected machines count into this inspection (1 to 4).'],
+    mpRunning: ['加工中 {0}', 'Cutting {0}'],
+    mpIdle: ['待機', 'Idle'],
+    mpNeed: ['機械を1台以上選んでください', 'Choose at least one machine'],
+    mpOk: ['この機械で開始', 'Start with these'],
+    laneMismatch: ['{0} は別の製品（{1}）です。この検査には入りません。', '{0} is on another product ({1}): not counted here.'],
+    laneNext: ['{0} は次の製品（{1}）を始めました。この検査を提出すると数え始めます。', '{0} started its next run ({1}): it counts here after this inspection is submitted.'],
+    laneReset: ['{0} の切断はリセットされました', '{0}: the cutter run was reset'],
+    laneEnded: ['{0} 提出済み', '{0}: submitted'],
+    laneEndCheck: ['{0} 提出を確認中', '{0}: checking its submit'],
+    laneQuiet: ['{0} の切断タブレットを待っています', '{0}: waiting for its cutter tablet'],
+    laneLine: ['{0}: 加工 {1} / 切断不良 {2}', '{0}: cut {1} / cutter NG {2}'],
+    hoMulti: ['複数の切断タブレットの検査では引き継ぎはできません。提出してください。', 'Hand-over is not available when kensa covers several cutter tablets: submit instead.'],
+    multiSaved: ['{0} 件の記録を保存しました', 'Saved {0} records'],
     titleSai: ['再検査', 'Re-inspection (sai)'],
     boxCardTitle: ['箱', 'Box'],
     tabImages: ['画像', 'Images'],
@@ -438,6 +465,11 @@
     busyTitle: 'Outro tablet de inspeção está em uso', busyText: '{0} está inspecionando nesta máquina.', retry: 'Tentar de novo',
     staleTitle: 'Há uma inspeção parada em aberto', staleText: 'A inspeção de {0} (boas {1}) parou no meio. Continuar neste tablet?',
     continueIt: 'Continuar', cancel: 'Cancelar', ok: 'OK',
+    mpTitle: 'Escolha as máquinas em funcionamento', mpText: 'Só as máquinas escolhidas contam nesta inspeção (1 a 4).',
+    mpRunning: 'Cortando {0}', mpIdle: 'Parada', mpNeed: 'Escolha pelo menos uma máquina', mpOk: 'Começar com estas',
+    laneMismatch: '{0} está em outro produto ({1}): não conta aqui.', laneNext: '{0} começou o próximo ({1}): conta aqui depois de enviar esta inspeção.',
+    laneReset: '{0}: o corte foi reiniciado', laneEnded: '{0}: enviado', laneEndCheck: '{0}: verificando o envio', laneQuiet: '{0}: aguardando o tablet do cortador',
+    laneLine: '{0}: cortado {1} / NG do corte {2}', hoMulti: 'Não é possível passar quando a inspeção cobre vários tablets de corte: envie.', multiSaved: '{0} registros salvos',
     blockedTitle: 'Link errado', blockedNoMachine: 'A URL precisa de filter e machine (ex.: ?filter=小瀬&machine=OZNC02).',
     blockedScna: 'A SCNA usa "Kensa interactive.html".',
     confirmSubmit: 'Enviar?', sumProduct: 'Produto', sumInspector: 'Inspetor', sumTime: 'Horário',
@@ -583,9 +615,11 @@
     keptStock: 0,           // good pieces left unboxed as 在庫 at submit
     spare: [],              // inline: spare added, not yet on a label { lotNumber, sourceBoxId, qty, at, fromDcp? }
     spareUsed: 0,           // inline: spare pieces already put on printed labels
-    dcpSpareSeen: []        // inline: ids of the cutter's spare already taken (never taken twice)
+    dcpSpareSeen: [],       // inline: ids of the cutter's spare already taken (never taken twice)
+    sel: [],                // MULTI: the machines ticked at session start
+    lanes: {}               // MULTI: per cutter tablet (unit) -> { runId, lastLive, finalPress, taken, dcpAt }
   };
-  var view = { live: null, ended: null, kensa: null, handover: null, machineSeb: {} };  // latest server view (not persisted)
+  var view = { live: null, ended: null, kensa: null, handover: null, machineSeb: {}, parts: {}, mismatch: {} };  // latest server view (not persisted)
   var defectList = [], defectListFor = '', defectListFailed = false;
   var linkOk = null, phase = 'boot', hbTimer = null, pollTimer = null, saveTimer = null, sseSrc = null;
 
@@ -604,7 +638,8 @@
       sessionId: '', workers: keepWorkers ? w : [], needsSai: keepWorkers ? n : false,
       runId: '', 背番号: '', 品番: '', モデル: '', 収容数: 0, productName: '', timeStart: '', date: '', comment: '',
       defects: {}, lastLive: null, finalPress: null, photo: '', photos: [], submitUid: '',
-      label: null, boxes: [], ngAtLastBox: {}, keptStock: 0, box: null, spare: [], spareUsed: 0, dcpSpareSeen: []
+      label: null, boxes: [], ngAtLastBox: {}, keptStock: 0, box: null, spare: [], spareUsed: 0, dcpSpareSeen: [],
+      sel: S.sel || [], lanes: {}
     };
     defectList = []; defectListFor = '';
     save();
@@ -621,7 +656,20 @@
   }
   // what earlier kensa records of our run hold (inline parts, the cutter's part given back, earlier submits): received
   // starts after them, their defects show in the tiles. Asked once per run (and again when the run comes back from DCP).
-  function carried() { return S.taken && S.taken.runId === S.runId ? (S.taken.byId || {}) : {}; }
+  function carried() {
+    if (MULTI) {
+      var all = {};
+      laneList().forEach(function (x) { var tk = x.l.taken; if (tk && tk.runId === x.l.runId) Object.keys(tk.byId || {}).forEach(function (id) { all[id] = num(all[id]) + num(tk.byId[id]); }); });
+      return all;
+    }
+    return S.taken && S.taken.runId === S.runId ? (S.taken.byId || {}) : {};
+  }
+  // earlier kensa records of our run(s) hold something (mid-run submit, hand-over parts)
+  function takenQty() {
+    if (MULTI) return laneList().reduce(function (n, x) { var tk = x.l.taken; return n + (tk && tk.runId === x.l.runId ? num(tk.qty) : 0); }, 0);
+    return S.taken && S.taken.runId === S.runId ? num(S.taken.qty) : 0;
+  }
+  function hasTaken() { return MULTI ? !!(takenQty() || carriedNg()) : !!(S.taken && S.taken.runId === S.runId && (num(S.taken.qty) || carriedNg())); }
   function carriedNg() { var c = carried(); return Object.keys(c).reduce(function (n, k) { return n + num(c[k]); }, 0); }
   function setTaken(rt) {
     if (!rt || !rt.runId) return;
@@ -663,7 +711,10 @@
     try { localStorage.setItem(OFFS_KEY, JSON.stringify(o)); } catch (e) { }
   }
   /* ---------------- DCP silent: leader-approved received + count pending ---------------- */
-  function liveOurs() { var L = view.live; return !!(L && L.runId && (!S.runId || L.runId === S.runId)); }
+  function liveOurs() {
+    if (MULTI) return laneList().some(function (x) { return laneLiveOurs(x.u, x.l); });
+    var L = view.live; return !!(L && L.runId && (!S.runId || L.runId === S.runId));
+  }
   // local time of the last count DCP sent for our run (from the server's stamp), else when our session began
   function dcpSilentMs() {
     if (S.finalPress) return 0;
@@ -676,6 +727,7 @@
   }
   // a submit while DCP is silent (or our run is no longer live and not proven submitted): the server finalises received later
   function countPending() {
+    if (MULTI) { var rcm = receivedInfo(); return (rcm.lanes || []).some(function (x) { return lanePending(x.u, x.l, x); }); }
     if (BOXMODE || !S.runId || S.finalPress || cutterReset()) return false;
     var src = receivedInfo().src;
     return dcpSilent() || src === 'leader' || src === 'machine' || !liveOurs();
@@ -737,6 +789,7 @@
     });
   }
   function receivedInfo() {
+    if (MULTI) return multiReceived();
     var off = runOffset();
     // whole = the run's good count from the cutter (DCP), before what earlier parts already took (off).
     // It can drop below off when DCP adds 切断不良 after a hand-over: the run then shows that lower number.
@@ -775,6 +828,7 @@
     } catch (e) { return null; }
   }
   async function mcPoll() {
+    if (MULTI) return mcPollMulti();
     if (mc.busy) return;
     mcSync();
     var b = mcBasis();
@@ -804,8 +858,9 @@
       var d = byId[id] || {}; return { id: id, jp: d.jp || (S._defectNames && S._defectNames[id] && S._defectNames[id].jp) || id, en: d.en || (S._defectNames && S._defectNames[id] && S._defectNames[id].en) || '', count: num(S.defects[id]) };
     });
   }
-  function lotNumbers() {
+  function lotNumbers(onlyLane) {
     var lots = (S.lastLive && S.lastLive.lots) || [];
+    if (MULTI) { lots = []; laneList().forEach(function (x) { if ((!onlyLane || onlyLane === x.u) && x.l.lastLive) lots = lots.concat(x.l.lastLive.lots || []); }); }
     return lots.map(function (l) { return l.lotNumber; }).filter(function (v, i, a) { return v && a.indexOf(v) === i; });
   }
   function snapshot() {
@@ -815,7 +870,8 @@
       boxes: (S.boxes || []).filter(function (b) { return b.boxId; }).map(function (b) { return { boxId: b.boxId, qty: b.qty, partial: !!b.partial, layout: b.layout }; }),
       spare: S.keptStock || 0, carriedUnboxed: num(S.carriedUnboxed),
       lots: lotNumbers(), comment: S.comment,
-      dcpSpare: dcpSpareTaken()
+      dcpSpare: dcpSpareTaken(),
+      lanes: MULTI ? laneList().map(function (x) { return { unit: x.u, runId: x.l.runId }; }) : []
     };
   }
   // the cutter's spare we took: waiting for our next label (printed false) or in a printed box -> DCP shows 「→ 検査」
@@ -828,8 +884,17 @@
   // spare added on the cutter tablet (live.spare): it goes into OUR next label, like spare added here. Removed on DCP
   // before it went into one of our labels -> removed here too. Each id is taken once (S.dcpSpareSeen).
   function syncDcpSpare(L) {
-    if (!S.sessionId || !L || !S.runId || L.runId !== S.runId) return;
-    var list = Array.isArray(L.spare) ? L.spare : [], ids = {}, added = 0, changed = false;
+    var list;
+    if (MULTI) {
+      // every lane's cutter spare at once (removing one lane's spare must not drop another lane's)
+      if (!S.sessionId) return;
+      list = [];
+      laneList().forEach(function (x) { var P = view.parts[x.u], LL = P && P.live; if (LL && LL.runId === x.l.runId && Array.isArray(LL.spare)) list = list.concat(LL.spare); });
+    } else {
+      if (!S.sessionId || !L || !S.runId || L.runId !== S.runId) return;
+      list = Array.isArray(L.spare) ? L.spare : [];
+    }
+    var ids = {}, added = 0, changed = false;
     if (!Array.isArray(S.dcpSpareSeen)) S.dcpSpareSeen = [];
     list.forEach(function (x) {
       if (!x || !x.id) return;
@@ -907,6 +972,7 @@
     if (phase === 'main' && S.sessionId && v.kensa && v.kensa.sessionId !== S.sessionId) heartbeat();
     if (phase === 'main' && S.sessionId && !v.kensa && v.handover) heartbeat();
     if (BOXMODE) { render(); return; }      // solo / sai: no cutter link
+    if (MULTI) { applyParts(v); return; }
     var L = view.live;
     // nothing left of the old run (all of it submitted, no defects, no labels): just follow the cutter to its next run
     if (phase === 'main' && L && S.runId && L.runId && L.runId !== S.runId && ngTotal() === 0 && !(S.boxes || []).length && receivedInfo().qty === 0) {
@@ -942,6 +1008,212 @@
     if (phase === 'main' && S.runId && !S.finalPress && !cutterReset() && (!L || (L.runId && L.runId !== S.runId))) fetchFinalPress(cutterSaidSubmit() && Date.now() - _fpLast > 5000);   // a reset run has no press record
     render();
   }
+  /* ---------------- MULTI: one lane per cutter tablet ---------------- */
+  // a cutter tablet counts here when at least one of its machines is ticked
+  function unitIn(big, small) { var b = String(big || '').split(','), sm = String(small || '').split(',').filter(Boolean); return sm.some(function (m) { return b.indexOf(m) >= 0; }); }
+  function laneList() {
+    var out = [], L = S.lanes || {};
+    Object.keys(L).sort().forEach(function (u) { if (L[u] && L[u].runId) out.push({ u: u, l: L[u] }); });
+    return out;
+  }
+  function laneLiveOurs(u, l) { var P = view.parts[u], LL = P && P.live; return !!(LL && LL.runId && LL.runId === l.runId); }
+  function laneReset(u, l) { var P = view.parts[u], e = P && P.ended; return !!(e && e.reason === 'reset' && l.runId && e.runId === l.runId && !laneLiveOurs(u, l)); }
+  function laneSaidSubmit(u, l) { var P = view.parts[u], e = P && P.ended; return !!(e && e.reason === 'submit' && l.runId && e.runId === l.runId); }
+  function laneOff(l) { var srv = l.taken && l.taken.runId === l.runId ? num(l.taken.qty) : 0; return Math.max(num(runOffsets()[l.runId]), srv); }
+  function laneRecv(u, l) {
+    var off = laneOff(l), m = mcl[u];
+    if (l.finalPress && l.finalPress.total != null) return { qty: Math.max(0, l.finalPress.total - off), whole: num(l.finalPress.total), src: 'final' };
+    if (l.lastLive && l.lastLive.source === 'listener' && m && m.extra > 0 && mcBasisLane(u)) { var w = num(l.lastLive.good) + m.extra; return { qty: Math.max(0, w - off), whole: w, src: 'machine' }; }
+    if (l.lastLive && l.lastLive.source !== 'none') return { qty: Math.max(0, num(l.lastLive.good) - off), whole: num(l.lastLive.good), src: l.lastLive.source === 'manual' ? 'dcp' : 'live' };
+    return { qty: 0, whole: off, src: 'wait' };
+  }
+  function multiReceived() {
+    var lanes = laneList().map(function (x) { var r = laneRecv(x.u, x.l); r.u = x.u; r.l = x.l; return r; });
+    var qty = 0, whole = 0;
+    lanes.forEach(function (r) { qty += r.qty; whole += r.whole; });
+    if (manualActive()) {
+      // a leader's total (DCP silent): split over the lanes by what each counted so far (else all on the first)
+      var mq = num(S.manualRecv.qty), base = lanes.reduce(function (n, r) { return n + r.qty; }, 0);
+      var shares = splitBy(mq, lanes.map(function (r) { return base ? r.qty : 1; }));
+      lanes.forEach(function (r, i) { r.qty = shares[i]; r.src = 'leader'; });
+      return { qty: mq, whole: mq + (whole - qty), src: 'leader', lanes: lanes };
+    }
+    var srcs = lanes.map(function (r) { return r.src; }).filter(function (x) { return x !== 'wait'; });
+    var src = !srcs.length ? 'wait' : srcs.every(function (x) { return x === 'final'; }) ? 'final' : srcs.indexOf('machine') >= 0 ? 'machine' : srcs.indexOf('live') >= 0 ? 'live' : srcs.indexOf('dcp') >= 0 ? 'dcp' : 'final';
+    return { qty: qty, whole: whole, src: src, lanes: lanes };
+  }
+  // n split by weights, whole numbers (largest remainder); no weight -> all on the first
+  function splitBy(n, weights) {
+    var tot = weights.reduce(function (a, w) { return a + Math.max(0, w); }, 0), out = weights.map(function () { return 0; });
+    if (!weights.length) return out;
+    if (!tot) { out[0] = n; return out; }
+    var rem = [], used = 0;
+    weights.forEach(function (w, i) { var ex = n * Math.max(0, w) / tot; out[i] = Math.floor(ex); used += out[i]; rem.push({ i: i, r: ex - out[i] }); });
+    rem.sort(function (a, b) { return b.r - a.r || a.i - b.i; });
+    for (var k = 0; k < n - used; k++) out[rem[k % rem.length].i]++;
+    return out;
+  }
+  function lanePending(u, l, r) {
+    if (l.finalPress || laneReset(u, l)) return false;
+    return dcpSilent() || r.src === 'leader' || r.src === 'machine' || !laneLiveOurs(u, l);
+  }
+  function nothingDone() { return ngTotal() === 0 && !(S.boxes || []).length && !(S.photos || []).length && !(S.spare || []).length && receivedInfo().qty === 0 && !hasTaken(); }
+  function applyParts(v) {
+    var parts = {};
+    (v.parts || []).forEach(function (p) { if (p && p.unit && unitIn(UNIT, p.unit)) parts[p.unit] = p; });   // ticked machines only
+    view.parts = parts; view.mismatch = {}; view.next = {};
+    if (phase !== 'main') { render(); return; }
+    if (!S.lanes || typeof S.lanes !== 'object') S.lanes = {};
+    Object.keys(parts).sort().forEach(function (u) {
+      var P = parts[u], L = P.live, l = S.lanes[u];
+      if (L && L.runId) {
+        // the lane's old run left nothing here: follow its next run
+        if (l && l.runId && l.runId !== L.runId && laneRecv(u, l).qty === 0 && !laneOff(l)) { delete S.lanes[u]; l = null; mclReset(u); }
+        if (!l || !l.runId) {
+          if (S.背番号 && L.背番号 && L.背番号 !== S.背番号) {
+            if (nothingDone()) { S.lanes = {}; S.背番号 = ''; S.品番 = ''; S.label = null; defectList = []; defectListFor = ''; }
+            else { view.mismatch[u] = L.背番号; return; }
+          }
+          S.lanes[u] = l = { runId: L.runId, lastLive: null, finalPress: null, taken: null, dcpAt: 0 };
+          scheduleHeartbeat();               // the covered DCP learns our run on it (spare marks) without waiting 20 s
+        }
+        if (l.runId === L.runId) {
+          l.lastLive = L; mclSync(u); setProduct(L.背番号, L.品番);
+          if (L.at && v.serverNow) { var at = Date.now() - Math.max(0, v.serverNow - L.at); if (at > num(l.dcpAt)) l.dcpAt = at; }
+        } else view.next[u] = L.背番号 || '?';
+      }
+      // the lane's run was reset before anything was taken from it: drop it
+      if (l && l.runId && !laneLiveOurs(u, l) && laneReset(u, l) && laneRecv(u, l).qty === 0 && !laneOff(l)) { delete S.lanes[u]; mclReset(u); }
+    });
+    if (!laneList().length && S.背番号 && nothingDone() && Object.keys(parts).every(function (u) { return !parts[u].live; })) {
+      S.背番号 = ''; S.品番 = ''; S.モデル = ''; S.label = null; defectList = []; defectListFor = '';
+    }
+    // DCP silent = the quietest lane still cutting for us
+    var had = manualActive(), act = laneList().filter(function (x) { return !x.l.finalPress; });
+    S.dcpAt = act.length ? Math.min.apply(null, act.map(function (x) { return num(x.l.dcpAt); })) : num(S.dcpAt);
+    if (had && !manualActive()) toast(t('dcpBack'), 5000);
+    syncDcpSpare(null);
+    save();
+    laneList().forEach(function (x) {
+      fetchTakenLane(x.u, false);
+      if (!x.l.finalPress && !laneReset(x.u, x.l) && !laneLiveOurs(x.u, x.l)) fetchFinalPressLane(x.u, laneSaidSubmit(x.u, x.l) && Date.now() - num(_fpLane[x.u]) > 5000);
+    });
+    render();
+  }
+  var _takenLaneBusy = {};
+  async function fetchTakenLane(u, force) {
+    var l = S.lanes[u]; if (!l || !l.runId || _takenLaneBusy[u] === l.runId || (!force && l.taken && l.taken.runId === l.runId)) return;
+    var rid = l.runId; _takenLaneBusy[u] = rid;
+    try {
+      var r = await api('GET', '/api/oze-kensa/run-taken?factory=' + encodeURIComponent(FACTORY) + '&runId=' + encodeURIComponent(rid), undefined, 10000);
+      var l2 = S.lanes[u];
+      if (r.ok && l2 && l2.runId === rid) {
+        var byId = {};
+        (r.body.defects || []).forEach(function (d) {
+          if (!d || !d.id || !num(d.count)) return;
+          byId[d.id] = num(d.count); S._defectNames = S._defectNames || {};
+          if (!S._defectNames[d.id]) S._defectNames[d.id] = { jp: d.jp, en: d.en };
+        });
+        l2.taken = { runId: rid, qty: num(r.body.qty), ng: num(r.body.ng), byId: byId };
+        save(); render(); scheduleHeartbeat();
+      }
+    } catch (e) { }
+    _takenLaneBusy[u] = '';
+  }
+  var _fpLane = {}, _fpLaneBusy = {};
+  async function fetchFinalPressLane(u, force) {
+    var l = S.lanes[u]; if (!l || !l.runId || _fpLaneBusy[u] || (!force && Date.now() - num(_fpLane[u]) < 30000)) return;
+    _fpLaneBusy[u] = true; _fpLane[u] = Date.now();
+    var rid = l.runId;
+    try {
+      var r = await api('POST', '/queries', { dbName: 'submittedDB', collectionName: 'pressDB', query: { Run_ID: rid } });
+      var doc = Array.isArray(r.body) ? r.body[0] : null, l2 = S.lanes[u];
+      if (doc && l2 && l2.runId === rid) {
+        l2.finalPress = { id: String(doc._id || ''), total: num(doc.Total), ng: num(doc.Total_NG), pieces: num(doc.Process_Quantity) };
+        save(); render(); scheduleHeartbeat();
+      }
+    } catch (e) { console.warn('[OZE kensa] press record lookup failed', e); }
+    _fpLaneBusy[u] = false;
+  }
+  // count-on from the miniPCs while a lane's DCP tablet sleeps (same rules as one cutter, per lane)
+  var mcl = {};
+  function mclReset(u) { mcl[u] = { key: '', extra: 0, aheadSince: 0, busy: false, checkedAt: 0 }; }
+  function mcBasisLane(u) {
+    var l = S.lanes[u], P = view.parts[u], V = P && P.live, L = l && l.lastLive;
+    if (!V || !L || V.runId !== L.runId) return null;
+    return L.source === 'listener' && Array.isArray(L.cycles) && L.cycles.length ? L.cycles : null;
+  }
+  function mclSync(u) {
+    if (!mcl[u]) mclReset(u);
+    var b = mcBasisLane(u), key = b ? JSON.stringify(b) : '';
+    if (key !== mcl[u].key) { mcl[u].key = key; mcl[u].extra = 0; mcl[u].aheadSince = 0; mcl[u].checkedAt = 0; }
+  }
+  async function mcPollMulti() {
+    if (BOXMODE || phase !== 'main') return;
+    var lanes = laneList();
+    for (var i = 0; i < lanes.length; i++) {
+      var u = lanes[i].u, l = lanes[i].l;
+      mclSync(u);
+      var m = mcl[u], b = mcBasisLane(u);
+      if (m.busy) continue;
+      if (l.finalPress || !b) { if (m.extra) { m.extra = 0; render(); } m.aheadSince = 0; continue; }
+      m.busy = true;
+      try {
+        var key = m.key, totals = await Promise.all(b.map(mcReadTotal));
+        if (key !== m.key) continue;
+        var extra = 0;
+        b.forEach(function (c, k) { var d = totals[k] == null ? 0 : totals[k] - c.total; if (d > 0) extra += d * c.pc; });
+        if (!extra) m.aheadSince = 0; else if (!m.aheadSince) m.aheadSince = Date.now();
+        var use = extra && Date.now() - m.aheadSince >= MC_WAIT_MS ? extra : 0;
+        if (use && Date.now() - m.checkedAt > 15000) {
+          await poll(); mclSync(u);
+          if (key !== m.key || !mcBasisLane(u)) continue;
+          m.checkedAt = Date.now();
+        }
+        if (use !== m.extra) { m.extra = use; save(); render(); scheduleHeartbeat(); }
+      } finally { m.busy = false; }
+    }
+  }
+  // the machine picker (session start): the link's machines, live ones pre-ticked; any 1-4 of them
+  async function pickMachines() {
+    var parts = [];
+    try {
+      var r = await api('GET', '/api/oze-kensa/unit?factory=' + encodeURIComponent(FACTORY) + '&machines=' + encodeURIComponent(LINK_UNIT) + '&parts=1', undefined, 8000);
+      if (r.ok && Array.isArray(r.body.parts)) parts = r.body.parts.filter(function (p) { return p && p.unit && unitIn(LINK_UNIT, p.unit); });
+    } catch (e) { }
+    var liveOf = {};
+    parts.forEach(function (p) { if (p.live && p.live.runId) p.unit.split(',').forEach(function (m) { liveOf[m] = p; }); });
+    var pre = {};
+    if (Object.keys(liveOf).length) Object.keys(liveOf).forEach(function (m) { pre[m] = true; });
+    else ((S.sel && S.sel.length ? S.sel : LINK_MACHINES)).forEach(function (m) { pre[m] = true; });
+    var html = '<div style="margin-bottom:10px">' + esc(t('mpText')) + '</div><div id="mpGrid" style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
+      LINK_MACHINES.map(function (m) {
+        var p = liveOf[m];
+        return '<button type="button" class="btn mp-btn' + (pre[m] ? ' primary' : ' ghost') + '" data-m="' + esc(m) + '" style="padding:14px 10px;text-align:left;line-height:1.3">' +
+          '<b style="font-size:1.15rem">' + esc(m) + '</b><br><small>' + esc(p ? t('mpRunning', p.live.背番号 || '') : t('mpIdle')) + '</small></button>';
+      }).join('') + '</div>';
+    var sel = Object.keys(pre);
+    var partner = function (m) { return [m]; };   // any 1-4 machines
+    setTimeout(function () {
+      var g = $('mpGrid'); if (!g) return;
+      g.onclick = function (ev) {
+        var b = ev.target.closest('[data-m]'); if (!b) return;
+        var m = b.getAttribute('data-m'), on = sel.indexOf(m) < 0;
+        partner(m).forEach(function (x) { var i = sel.indexOf(x); if (on && i < 0) sel.push(x); if (!on && i >= 0) sel.splice(i, 1); });
+        g.querySelectorAll('[data-m]').forEach(function (el) { var y = sel.indexOf(el.getAttribute('data-m')) >= 0; el.classList.toggle('primary', y); el.classList.toggle('ghost', !y); });
+      };
+    }, 30);
+    while (true) {
+      var ok = await modal(t('mpTitle'), html, [{ label: t('mpOk'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
+      if (!ok) return null;
+      if (sel.length) break;
+      toast(t('mpNeed'), 3000);
+    }
+    var out = [];
+    sel.forEach(function (m) { partner(m).forEach(function (x) { if (out.indexOf(x) < 0) out.push(x); }); });
+    return out.sort();
+  }
+
   // the cutter ended our run with Reset (no press record), not Submit
   function cutterReset() { var e = view.ended; return !!(e && e.reason === 'reset' && S.runId && e.runId === S.runId); }
   // the cutter says it submitted our run (still only a claim: the press record with our Run_ID is the proof, S.finalPress)
@@ -975,7 +1247,7 @@
   }
   async function poll() {
     try {
-      var r = await api('GET', '/api/oze-kensa/unit?factory=' + encodeURIComponent(FACTORY) + '&machines=' + encodeURIComponent(UNIT), undefined, 10000);
+      var r = await api('GET', '/api/oze-kensa/unit?factory=' + encodeURIComponent(FACTORY) + '&machines=' + encodeURIComponent(UNIT) + (MULTI ? '&parts=1' : ''), undefined, 10000);
       setLink(r.ok);
       if (r.ok) applyView(r.body);
     } catch (e) { setLink(false); }
@@ -1006,7 +1278,8 @@
     if (!S.sessionId) { S.sessionId = uid('ksi'); save(); }
     try {
       var r = await api('POST', '/api/oze-kensa/session', {
-        action: 'start', factory: FACTORY, machines: UNIT, sessionId: S.sessionId, workers: S.workers, snapshot: snapshot(), takeOver: !!takeOver, force: !!force
+        action: 'start', factory: FACTORY, machines: UNIT, sessionId: S.sessionId, workers: S.workers, snapshot: snapshot(), takeOver: !!takeOver, force: !!force,
+        multi: MULTI, linkMachines: MULTI ? LINK_UNIT : undefined
       });
       setLink(true);
       if (r.status === 201 || r.status === 200) {
@@ -1288,6 +1561,18 @@
     }
     S.workers = pick.slice(); addRecent(S.workers);
     S.needsSai = allWorkers.some(function (w) { return S.workers.indexOf(w.name) >= 0 && w.needsSaiKensa; });
+    // MULTI: which of the link's machines are running (only before anything was inspected)
+    if (MULTI && (!S.sessionId || nothingDone())) {
+      var ms = await pickMachines();
+      if (!ms) { save(); return; }
+      if (S.sessionId && ms.join(',') !== UNIT) {
+        try { await api('POST', '/api/oze-kensa/session', { action: 'end', factory: FACTORY, machines: UNIT, sessionId: S.sessionId, reason: 'machines changed' }); } catch (e) { }
+        S.sessionId = ''; S.lanes = {};
+      }
+      S.sel = setSelection(ms);
+      document.title = t(titleKey()) + ' ' + UNIT;
+      try { $('hMachine').textContent = UNIT; } catch (e) { }
+    }
     save(); startSession(false);
   }
 
@@ -1774,17 +2059,35 @@
       $('vSrc').textContent = t(rc.src === 'leader' ? 'srcLeader' : rc.src === 'machine' ? 'srcMachine' : rc.src === 'live' ? 'srcLive' : rc.src === 'dcp' ? 'srcDcp' : rc.src === 'final' ? 'srcFinal' : 'srcWait');
       $('vSrc').classList.toggle('est', rc.src === 'machine');
       var L = S.lastLive, parts = [];
+      if (MULTI) {
+        laneList().forEach(function (x) { var LL = x.l.lastLive; if (LL && LL.source !== 'none') parts.push(t('laneLine', x.u, LL.pieces, LL.cutterNG) + (LL.worker ? ' (' + LL.worker + ')' : '')); });
+        L = null;
+      }
       if (L && L.source !== 'none') { parts.push(t('cutterPieces', L.pieces)); parts.push(t('cutterNg', L.cutterNG)); }
       if (L && L.worker) parts.push(t('cutterWorker', L.worker));
       if (lotNumbers().length) parts.push(t('lots', lotNumbers().join(', ')));
       if (S.needsSai) parts.push(t('newbieNote'));
-      if (S.taken && S.taken.runId === S.runId && (num(S.taken.qty) || carriedNg())) parts.push(t('carriedLine', num(S.taken.qty), carriedNg()));
+      if (hasTaken()) parts.push(t('carriedLine', takenQty(), carriedNg()));
       if (num(S.carriedUnboxed)) parts.push(t('carriedUnboxed', num(S.carriedUnboxed)));
       $('cutterLine').textContent = parts.join('   ·   ');
       // banners
       var bn = $('bnRun'), msg = '', kind = 'warn';
       var live = view.live;
-      if (S.runId && live && live.runId && live.runId !== S.runId) msg = t('runChanged', live.背番号 || '?');
+      if (MULTI) {
+        var msgs = [], allOk = true;
+        Object.keys(view.mismatch || {}).forEach(function (u) { msgs.push(t('laneMismatch', u, view.mismatch[u])); allOk = false; });
+        Object.keys(view.next || {}).forEach(function (u) { msgs.push(t('laneNext', u, view.next[u])); allOk = false; });
+        laneList().forEach(function (x) {
+          if (laneLiveOurs(x.u, x.l) || !x.l.lastLive) return;
+          if (laneReset(x.u, x.l)) { msgs.push(t('laneReset', x.u)); allOk = false; }
+          else if (x.l.finalPress) msgs.push(t('laneEnded', x.u));
+          else if (laneSaidSubmit(x.u, x.l)) { msgs.push(t('laneEndCheck', x.u)); allOk = false; }
+          else { msgs.push(t('laneQuiet', x.u)); allOk = false; }
+        });
+        msg = msgs.join(' / '); kind = allOk ? 'ok' : 'warn';
+        live = null;
+      }
+      else if (S.runId && live && live.runId && live.runId !== S.runId) msg = t('runChanged', live.背番号 || '?');
       else if (!S.runId && live && S.背番号 && live.背番号 && live.背番号 !== S.背番号) msg = t('runChanged', live.背番号);
       else if (S.runId && !live && S.lastLive && cutterReset()) { msg = t('runReset'); kind = 'warn'; }
       // 「提出済み」 only with the proof (the cutter's press record of our run). No live count alone is not a submit:
@@ -1796,7 +2099,9 @@
       bn.className = 'banner ' + kind + (msg ? ' show' : '');
       // a cutter whose miniPC is broken / off: no live count, received comes with the shots typed on DCP
       var man = L && Array.isArray(L.manual) && L.manual.length && (!S.runId || L.runId === S.runId) ? L.manual.join(', ') : '';
-      var bi = $('bnInfo'), info = !S.背番号 || S.finalPress ? '' : man ? t('manualMc', man) : (!L || L.source === 'none') ? t('noLive') : '';
+      if (MULTI) man = laneList().map(function (x) { var LL = x.l.lastLive; return LL && Array.isArray(LL.manual) ? LL.manual.join(', ') : ''; }).filter(Boolean).join(', ');
+      var anyLive = MULTI ? laneList().some(function (x) { return x.l.lastLive && x.l.lastLive.source !== 'none'; }) : !!(L && L.source !== 'none');
+      var bi = $('bnInfo'), info = !S.背番号 || (!MULTI && S.finalPress) ? '' : man ? t('manualMc', man) : !anyLive ? t('noLive') : '';
       bi.textContent = info; bi.classList.toggle('show', !!info);
     }
     renderWaitCard();
@@ -1979,7 +2284,7 @@
   // so received / NG / good match the tiles and DCP. The record still holds only this tablet's part (receivedInfo, ngTotal).
   function runView() {
     var rc = receivedInfo(), cr = carried(), per = {};
-    var hasEarlier = !BOXMODE && !!(S.taken && S.taken.runId === S.runId && (num(S.taken.qty) || carriedNg()));
+    var hasEarlier = !BOXMODE && hasTaken();
     Object.keys(cr).forEach(function (id) { per[id] = num(cr[id]); });
     Object.keys(S.defects).forEach(function (id) { per[id] = Math.max(0, num(per[id]) + raw(S.defects[id])); });
     var received = rc.src === 'wait' && !hasEarlier ? 0 : hasEarlier ? Math.max(0, num(rc.whole)) : rc.qty;
@@ -2228,7 +2533,7 @@
       // every spare waiting goes into this box (then the spare card shows it as used)
       var useSpare = (S.spare || []).slice(), usePcs = useSpare.reduce(function (n, x) { return n + num(x.qty); }, 0);
       var body = {
-        boxUid: uid('kbox'), runId: S.runId || null, 背番号: S.背番号, 品番: S.品番, モデル: S.モデル,
+        boxUid: uid('kbox'), runId: (MULTI ? ((laneList()[0] || {}).l || {}).runId : S.runId) || null, 背番号: S.背番号, 品番: S.品番, モデル: S.モデル,
         machines: UNIT_MACHINES, factory: FACTORY, worker: L.worker || '', printedAt: new Date().toISOString(),
         qtyLabel: qty, qtyFull: S.収容数 || null, partial: partial, sparePieces: usePcs, productionLot: S.date || jstDate(),
         lots: ((L.lots) || []).map(function (l) { return { source: 'material', lotNumber: l.lotNumber, machine: l.machine || null }; })
@@ -2725,6 +3030,7 @@
   // would continue the wrong product -> the button is disabled and kensa must submit instead
   function handoverBlocked() {
     if (BOXMODE || phase !== 'main') return '';
+    if (MULTI) return t('hoMulti');
     var L = view.live, e = view.ended;
     if (S.runId && L && L.runId && L.runId !== S.runId) return t('hoBlockedNext', L.背番号 || '?');
     if (!S.runId && L && S.背番号 && L.背番号 && L.背番号 !== S.背番号) return t('hoBlockedNext', L.背番号);
@@ -2762,6 +3068,7 @@
   }
   async function submit() {
     if (!S.背番号) return toast(t('noProduct'));
+    if (MULTI) return submitMulti();
     await photosReady;
     var lv = view.live;
     if (S.runId && !S.finalPress && !cutterReset() && (!lv || (lv.runId && lv.runId !== S.runId))) { busy(true, t('saving')); await fetchFinalPress(true); busy(false); }
@@ -2815,6 +3122,87 @@
     } catch (e) {
       busy(false); toast(t('submitFail', e.message || e), 6000);
     }
+  }
+  // MULTI: same checks as one cutter, then one kensaDB record per lane (cutter run); kensa NG split by the pieces of each run
+  async function submitMulti() {
+    await photosReady;
+    var need = laneList().filter(function (x) { return !x.l.finalPress && !laneReset(x.u, x.l) && !laneLiveOurs(x.u, x.l); });
+    if (need.length) { busy(true, t('saving')); await Promise.all(need.map(function (x) { return fetchFinalPressLane(x.u, true); })); busy(false); }
+    if (await blockNgOver()) return;
+    var rc = receivedInfo(), lanes = rc.lanes || [];
+    if (lanes.some(function (r) { return laneLiveOurs(r.u, r.l) && !r.l.finalPress; })) {
+      if (!(await modal(t('cutterRunning'), '', [{ label: t('yes'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]))) return;
+    } else if (lanes.some(function (r) { return !laneLiveOurs(r.u, r.l) && r.l.lastLive && !r.l.finalPress && !laneReset(r.u, r.l); })) {
+      if (!(await modal(t('cutterNotConfirmed'), '', [{ label: t('yes'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]))) return;
+    }
+    var left = unboxed(), boxed = boxedQty(), good0 = goodQty();
+    S.keptStock = 0;
+    if (S.boxes.length && left > 0) {
+      var v = await modal(t('leftTitle'), esc(t('leftText', good0, left)), [{ label: t('leftPrint', left), kind: 'primary', value: 'print' },
+        { label: t('leftKeep'), value: 'keep' }, { label: t('back'), value: 'back' }]);
+      if (v === 'back') return;
+      if (v === 'print') { await printBox({ kind: S.収容数 && left >= S.収容数 ? 'full' : 'partial', qty: left }); return; }
+      S.keptStock = left; save();
+    } else if (boxed > good0) {
+      if (!(await modal(t('overTitle'), esc(t('overText', boxed, good0)), [{ label: t('back'), kind: 'primary', value: false }, { label: t('submitAnyway'), kind: 'danger', value: true }]))) return;
+    }
+    var end = jstHM(), ng = ngTotal();
+    var rows = [[t('sumProduct'), S.背番号 + (S.品番 ? ' / ' + S.品番 : '')], [t('sumInspector'), S.workers.join(', ')], [t('lblMachine'), UNIT],
+      [t('received'), rc.qty + (lanes.length > 1 ? ' (' + lanes.map(function (r) { return r.u + ' ' + r.qty; }).join(' / ') + ')' : '')],
+      [t('kensaNg'), ng], [t('good'), goodQty()], [t('sumTime'), (S.timeStart || '?') + ' – ' + end],
+      [t('sumBoxes'), t('labelsSub', S.boxes.length, boxedQty()) + (S.keptStock ? ' · 在庫 ' + S.keptStock : '')],
+      [t('sumPhoto'), S.photos.length ? t('defPhotoCount', S.photos.length) : t('photoNo')]];
+    var html = '<table class="sumtable">' + rows.map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>' +
+      (S.needsSai ? '<div>' + esc(t('newbieNote')) + '</div>' : '');
+    if (!(await modal(t('confirmSubmit'), html, [{ label: t('submit'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]))) return;
+    if (!S.submitUid) { S.submitUid = uid('kso'); save(); }
+    var base = recordBody(rc, end);
+    // no lane (nothing came from a cutter): one record, like one cutter without a run
+    var list = lanes.length ? lanes : [{ u: UNIT, l: { runId: '' }, qty: rc.qty, src: rc.src }];
+    var weights = list.map(function (r) { return r.qty; });
+    var defs = defectsPayload(), split = list.map(function () { return []; });
+    defs.forEach(function (d) { splitBy(d.count, weights).forEach(function (c, i) { if (c > 0) split[i].push({ id: d.id, jp: d.jp, en: d.en, count: c }); }); });
+    // carried corrections go to the run whose earlier record holds that defect
+    var corr = correctionsPayload(), corrSplit = list.map(function () { return []; });
+    corr.forEach(function (c) {
+      var left2 = c.count;
+      list.forEach(function (r, i) {
+        var have = r.l.taken && r.l.taken.runId === r.l.runId ? num((r.l.taken.byId || {})[c.id]) : 0, k = Math.min(left2, have);
+        if (k > 0) { corrSplit[i].push({ id: c.id, jp: c.jp, en: c.en, count: k }); left2 -= k; }
+      });
+    });
+    var start = S.timeStart || end;
+    var mins = (function () { var a = start.split(':'), b = end.split(':'); var d = (+b[0] * 60 + +b[1]) - (+a[0] * 60 + +a[1]); return d < 0 ? d + 1440 : d; })();
+    var bodies = list.map(function (r, i) {
+      var ngI = split[i].reduce(function (n, d) { return n + d.count; }, 0), goodI = Math.max(0, r.qty - ngI);
+      var b = Object.assign({}, base, {
+        設備: r.u, machines: UNIT, Process_Quantity: r.qty, Total: goodI, Defects: split[i], Total_NG: ngI, Carried_Corrections: corrSplit[i],
+        Cycle_Time: goodI > 0 ? Math.round((mins * 60 / goodI) * 100) / 100 : 0,
+        製造ロット: lanes.length ? lotNumbers(r.u).join(', ') : base.製造ロット,
+        Source_Run_ID: r.l.runId || null, Source_Press_ID: (r.l.finalPress && r.l.finalPress.id) || null,
+        Received_Source: r.src, Received_Pending: !!(r.l.runId && lanePending(r.u, r.l, r)),
+        Received_Manual: r.src === 'leader' && S.manualRecv ? S.manualRecv : null,
+        Spare: i === 0 ? (S.keptStock || 0) : 0,
+        Submit_UID: list.length > 1 ? S.submitUid + '-' + (i + 1) : S.submitUid,
+        Kensa_Group: { uid: S.submitUid, part: i + 1, parts: list.length, link: LINK_UNIT, machines: UNIT }
+      });
+      if (i > 0) delete b.images;            // the defect photos are saved once (first record)
+      return b;
+    });
+    busy(true, t('saving'));
+    var saved = 0, pend = false, sai = false;
+    try {
+      for (var i = 0; i < bodies.length; i++) {
+        var r = await api('POST', '/api/oze-kensa/submit', bodies[i], 60000);
+        if (!(r.status === 201 || r.status === 200)) { busy(false); return toast(t('submitFail', (r.body && r.body.error) || r.status), 6000); }
+        saved++; pend = pend || bodies[i].Received_Pending; sai = sai || !!(r.body && r.body.Needs_SaiKensa);
+      }
+    } catch (e) { busy(false); return toast(t('submitFail', e.message || e), 6000); }
+    busy(false);
+    toast(sai ? t('submittedSai') : pend ? t('pendingToast') : bodies.length > 1 ? t('multiSaved', saved) : t('submitted'), 5000);
+    list.forEach(function (r) { if (r.l.runId && r.src !== 'wait') addRunOffset(r.l.runId, r.qty); });   // the rest of each run starts after these
+    clearRun(true); S.sessionId = ''; save();
+    afterSubmit();
   }
   // submitted: like Reset, back to the inspector step (every other tab locked); はい starts the next inspection
   function afterSubmit() {
@@ -2936,6 +3324,8 @@
     document.body.classList.toggle('mode-box', BOXMODE);
     document.body.classList.toggle('mode-sai', MODE === 'sai');
     load();
+    if (MULTI && S.sel && S.sel.length) setSelection(S.sel);
+    if (!S.lanes || typeof S.lanes !== 'object') S.lanes = {};
     if (window.FreyaStorage) window.FreyaStorage.register('kensa:' + LS_KEY);
     if (!Array.isArray(S.boxes)) S.boxes = [];
     photosReady = loadPhotos();
