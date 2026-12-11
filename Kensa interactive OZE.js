@@ -74,6 +74,8 @@
     mpIdle: ['待機', 'Idle'],
     mpNeed: ['機械を1台以上選んでください', 'Choose at least one machine'],
     mpOk: ['この機械で開始', 'Start with these'],
+    mpSolo: ['単独検査（箱をスキャン）', 'Solo kensa (scan boxes)'],
+    mpMixed: ['背番号が違う機械が選ばれています（{0}）。同じ背番号の機械だけを選んでください。', 'The selected machines cut different 背番号 ({0}). Choose machines with one 背番号 only.'],
     laneMismatch: ['{0} は別の製品（{1}）です。この検査には入りません。', '{0} is on another product ({1}): not counted here.'],
     laneNext: ['{0} は次の製品（{1}）を始めました。この検査を提出すると数え始めます。', '{0} started its next run ({1}): it counts here after this inspection is submitted.'],
     laneReset: ['{0} の切断はリセットされました', '{0}: the cutter run was reset'],
@@ -466,7 +468,8 @@
     staleTitle: 'Há uma inspeção parada em aberto', staleText: 'A inspeção de {0} (boas {1}) parou no meio. Continuar neste tablet?',
     continueIt: 'Continuar', cancel: 'Cancelar', ok: 'OK',
     mpTitle: 'Escolha as máquinas em funcionamento', mpText: 'Só as máquinas escolhidas contam nesta inspeção (1 a 4).',
-    mpRunning: 'Cortando {0}', mpIdle: 'Parada', mpNeed: 'Escolha pelo menos uma máquina', mpOk: 'Começar com estas',
+    mpRunning: 'Cortando {0}', mpIdle: 'Parada', mpNeed: 'Escolha pelo menos uma máquina', mpOk: 'Começar com estas', mpSolo: 'Inspeção solo (ler caixas)',
+    mpMixed: 'As máquinas escolhidas cortam 背番号 diferentes ({0}). Escolha só máquinas com um 背番号.',
     laneMismatch: '{0} está em outro produto ({1}): não conta aqui.', laneNext: '{0} começou o próximo ({1}): conta aqui depois de enviar esta inspeção.',
     laneReset: '{0}: o corte foi reiniciado', laneEnded: '{0}: enviado', laneEndCheck: '{0}: verificando o envio', laneQuiet: '{0}: aguardando o tablet do cortador',
     laneLine: '{0}: cortado {1} / NG do corte {2}', hoMulti: 'Não é possível passar quando a inspeção cobre vários tablets de corte: envie.', multiSaved: '{0} registros salvos',
@@ -1186,28 +1189,40 @@
     var pre = {};
     if (Object.keys(liveOf).length) Object.keys(liveOf).forEach(function (m) { pre[m] = true; });
     else ((S.sel && S.sel.length ? S.sel : LINK_MACHINES)).forEach(function (m) { pre[m] = true; });
-    var html = '<div style="margin-bottom:10px">' + esc(t('mpText')) + '</div><div id="mpGrid" style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
-      LINK_MACHINES.map(function (m) {
-        var p = liveOf[m];
-        return '<button type="button" class="btn mp-btn' + (pre[m] ? ' primary' : ' ghost') + '" data-m="' + esc(m) + '" style="padding:14px 10px;text-align:left;line-height:1.3">' +
-          '<b style="font-size:1.15rem">' + esc(m) + '</b><br><small>' + esc(p ? t('mpRunning', p.live.背番号 || '') : t('mpIdle')) + '</small></button>';
-      }).join('') + '</div>';
     var sel = Object.keys(pre);
     var partner = function (m) { return [m]; };   // any 1-4 machines
-    setTimeout(function () {
-      var g = $('mpGrid'); if (!g) return;
-      g.onclick = function (ev) {
-        var b = ev.target.closest('[data-m]'); if (!b) return;
-        var m = b.getAttribute('data-m'), on = sel.indexOf(m) < 0;
-        partner(m).forEach(function (x) { var i = sel.indexOf(x); if (on && i < 0) sel.push(x); if (!on && i >= 0) sel.splice(i, 1); });
-        g.querySelectorAll('[data-m]').forEach(function (el) { var y = sel.indexOf(el.getAttribute('data-m')) >= 0; el.classList.toggle('primary', y); el.classList.toggle('ghost', !y); });
-      };
-    }, 30);
+    // built from the current ticks every time the picker (re)opens, with its tap handler
+    var pickerHtml = function () {
+      return '<div style="margin-bottom:10px">' + esc(t('mpText')) + '</div><div id="mpGrid" style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
+        LINK_MACHINES.map(function (m) {
+          var p = liveOf[m], on = sel.indexOf(m) >= 0;
+          return '<button type="button" class="btn mp-btn' + (on ? ' primary' : ' ghost') + '" data-m="' + esc(m) + '" style="padding:14px 10px;text-align:left;line-height:1.3">' +
+            '<b style="font-size:1.15rem">' + esc(m) + '</b><br><small>' + esc(p ? t('mpRunning', p.live.背番号 || '') : t('mpIdle')) + '</small></button>';
+        }).join('') + '</div>';
+    };
+    // tap handler on the pop-up body (always there), set before it opens: no gap where a tap is lost
+    var onTap = function (ev) {
+      var bt = ev.target.closest('[data-m]'), g = $('mpGrid'); if (!bt || !g) return;
+      var m = bt.getAttribute('data-m'), on = sel.indexOf(m) < 0;
+      partner(m).forEach(function (x) { var i = sel.indexOf(x); if (on && i < 0) sel.push(x); if (!on && i >= 0) sel.splice(i, 1); });
+      g.querySelectorAll('[data-m]').forEach(function (el) { var y = sel.indexOf(el.getAttribute('data-m')) >= 0; el.classList.toggle('primary', y); el.classList.toggle('ghost', !y); });
+    };
     while (true) {
-      var ok = await modal(t('mpTitle'), html, [{ label: t('mpOk'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
+      $('mdlBody').onclick = onTap;
+      var ok = await modal(t('mpTitle'), pickerHtml(), [{ label: t('mpOk'), kind: 'primary', value: true }, { label: t('mpSolo'), value: 'solo' },
+        { label: t('cancel'), value: false }]);
+      $('mdlBody').onclick = null;
       if (!ok) return null;
-      if (sel.length) break;
-      toast(t('mpNeed'), 3000);
+      if (ok === 'solo') return 'solo';
+      if (!sel.length) { toast(t('mpNeed'), 3000); continue; }
+      // one 背番号 per kensa: the ticked machines' cutters must all be on the same product
+      var sebs = {};
+      parts.forEach(function (p) { if (p.live && p.live.背番号 && p.unit.split(',').some(function (m) { return sel.indexOf(m) >= 0; })) sebs[p.live.背番号] = (sebs[p.live.背番号] || []).concat([p.unit]); });
+      if (Object.keys(sebs).length > 1) {
+        await modal(t('mpTitle'), esc(t('mpMixed', Object.keys(sebs).map(function (k) { return sebs[k].join(' / ') + ' = ' + k; }).join('、'))), [{ label: t('back'), kind: 'primary', value: true }]);
+        continue;
+      }
+      break;
     }
     var out = [];
     sel.forEach(function (m) { partner(m).forEach(function (x) { if (out.indexOf(x) < 0) out.push(x); }); });
@@ -1279,7 +1294,7 @@
     try {
       var r = await api('POST', '/api/oze-kensa/session', {
         action: 'start', factory: FACTORY, machines: UNIT, sessionId: S.sessionId, workers: S.workers, snapshot: snapshot(), takeOver: !!takeOver, force: !!force,
-        multi: MULTI, linkMachines: MULTI ? LINK_UNIT : undefined
+        multi: MULTI, linkMachines: MULTI ? LINK_UNIT : undefined, kind: MODE
       });
       setLink(true);
       if (r.status === 201 || r.status === 200) {
@@ -1565,6 +1580,7 @@
     if (MULTI && (!S.sessionId || nothingDone())) {
       var ms = await pickMachines();
       if (!ms) { save(); return; }
+      if (ms === 'solo') return openSolo();
       if (S.sessionId && ms.join(',') !== UNIT) {
         try { await api('POST', '/api/oze-kensa/session', { action: 'end', factory: FACTORY, machines: UNIT, sessionId: S.sessionId, reason: 'machines changed' }); } catch (e) { }
         S.sessionId = ''; S.lanes = {};
@@ -2883,6 +2899,15 @@
     $('wcWaitingT').textContent = t('wcWaiting'); $('wcSwitch').textContent = t('wcSwitch');
     $('wcChoices').style.display = S.waitKeep ? 'none' : '';
     $('wcWaiting').style.display = S.waitKeep ? '' : 'none';
+  }
+  // picker's 5th option: solo kensa for this link (same inspectors, this link's printer); its 「インライン検査に戻る」 comes back here
+  async function openSolo() {
+    busy(true);
+    try { if (S.sessionId) await api('POST', '/api/oze-kensa/session', { action: 'end', factory: FACTORY, machines: UNIT, sessionId: S.sessionId, reason: 'kensa only' }); } catch (e) { }
+    S.sessionId = ''; S.waitKeep = false; save();
+    try { sessionStorage.setItem('ozeKensaHandoffWorkers', JSON.stringify(S.workers || [])); } catch (e) { }
+    var u = new URL(location.href); u.searchParams.set('mode', 'solo'); u.searchParams.set('from', 'inline');
+    location.href = u.toString();
   }
   // leave the cutter link (DCP gets its print back) and open solo mode for this machine with the same inspectors
   async function switchToSolo() {

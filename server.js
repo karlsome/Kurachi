@@ -30000,16 +30000,18 @@ function _ozeIntersects(a, b) { const s = new Set(_ozeMachinesOf(a)); return _oz
 // a multi-cutter kensa covers every cutter tablet with at least one ticked machine (the inspector may tick 1-4 machines)
 function _ozeCover(factory, unit) {
   for (const [u, x] of (_ozeInline.get(factory) || new Map())) {
-    if (u === unit || !x.kensa || x.kensa.status !== "open") continue;
-    if (x.kensa.multi ? _ozeIntersects(u, unit) : _ozeContains(u, unit)) return { unit: u, kensa: x.kensa };
+    // only a multi-cutter inline kensa covers other units (a solo / sai tablet opened on the same link never does)
+    if (u === unit || !x.kensa || x.kensa.status !== "open" || !x.kensa.multi) continue;
+    if (_ozeIntersects(u, unit)) return { unit: u, kensa: x.kensa };
   }
   return null;
 }
 // open sessions of other units that overlap this one (a 2-machine kensa vs a 4-machine kensa on the same machines)
+const _ozeBoxKind = (k) => k === "solo" || k === "sai";   // box-scanning sessions: no cutter link
 function _ozeOverlapping(factory, unit) {
   const mine = new Set(_ozeMachinesOf(unit)), out = [];
   for (const [u, x] of (_ozeInline.get(factory) || new Map())) {
-    if (u === unit || !x.kensa || x.kensa.status !== "open") continue;
+    if (u === unit || !x.kensa || x.kensa.status !== "open" || _ozeBoxKind(x.kensa.kind)) continue;
     if (_ozeMachinesOf(u).some(m => mine.has(m))) out.push({ unit: u, kensa: x.kensa });
   }
   return out;
@@ -30021,7 +30023,7 @@ async function _ozeLoadCover(factory, unit) {
   if (_ozeCoverLoaded.has(key)) return;
   _ozeCoverLoaded.add(key);
   const docs = await client.db(DB_NAME).collection("ozeKensaSessionDB")
-    .find({ factory, status: "open", unit: { $ne: unit }, $or: [{ machines: { $all: _ozeMachinesOf(unit) } }, { multi: true, machines: { $in: _ozeMachinesOf(unit) } }] },
+    .find({ factory, status: "open", unit: { $ne: unit }, multi: true, machines: { $in: _ozeMachinesOf(unit) } },
       { projection: { unit: 1 } }).limit(5).toArray();
   for (const d of docs) if (d.unit) await _ozeLoadKensa(factory, d.unit);
 }
@@ -30172,6 +30174,7 @@ async function _ozeLoadKensa(factory, unit) {
   e.kensa = {
     sessionId: doc.sessionId, workers: doc.workers || [], needsSai: !!doc.needsSai, status: "open",
     startedAt: doc.startedAt, lastSeen: doc.lastSeenAt || doc.startedAt, snapshot: doc.snapshot || null, _persistedAt: Date.now(),
+    kind: doc.kind || "inline",
     ...(doc.multi ? { multi: true } : {})
   };
   return e.kensa;
@@ -30317,7 +30320,7 @@ app.post("/api/oze-kensa/session", async (req, res) => {
       if (old) return res.status(409).json({ error: "this session is already closed", closed: true, status: old.status, handover: old.handover || null });
       // a kensa on some of the same machines (2-machine vs 4-machine link): only one at a time while it is in use
       await _ozeLoadCover(factory, unit);
-      const busy = _ozeOverlapping(factory, unit).find(o => now - (o.kensa.lastSeen || 0) < OZE_KENSA_STALE_MS);
+      const busy = _ozeBoxKind(b.kind) ? null : _ozeOverlapping(factory, unit).find(o => now - (o.kensa.lastSeen || 0) < OZE_KENSA_STALE_MS);
       if (busy) return res.status(409).json({ error: "another kensa tablet is in session on these machines (" + busy.unit + ")", conflict: "active", session: _ozeKensaView(busy.kensa), otherUnit: busy.unit });
       const workers = _ozeWorkers(b.workers);
       if (!workers.length) return res.status(400).json({ error: "workers is required to start" });
@@ -30329,14 +30332,15 @@ app.post("/api/oze-kensa/session", async (req, res) => {
       const needsSai = await _ozeNeedsSai(workers);
       // a run given back by the cutter's tablet: this session continues it (taken once, by the first session that starts)
       const handback = e.handback && (!e.live || e.handback.runId === e.live.runId) ? e.handback : null;
-      const multi = b.multi === true;     // kensa page of a multi-cutter link: follows every cutter tablet inside unit
+      const multi = b.multi === true && !_ozeBoxKind(b.kind);     // kensa page of a multi-cutter link: follows every cutter tablet inside unit
+      const kind = ["inline", "solo", "sai"].includes(b.kind) ? b.kind : "inline";
       const doc = {
-        sessionId, factory, unit, machines: unit.split(","), workers, needsSai, status: "open", ...(multi ? { multi: true, linkMachines: _ozeMachinesOf(_ozeUnit(b.linkMachines)) } : {}),
+        sessionId, factory, unit, machines: unit.split(","), workers, needsSai, status: "open", kind, ...(multi ? { multi: true, linkMachines: _ozeMachinesOf(_ozeUnit(b.linkMachines)) } : {}),
         startedAt: now, lastSeenAt: now, snapshot: snapshot || null, createdAt: new Date(now).toISOString(),
         ...(handback ? { handback } : {})
       };
       await col.insertOne(doc);
-      e.kensa = { sessionId, workers, needsSai, status: "open", startedAt: now, lastSeen: now, snapshot: doc.snapshot, _persistedAt: now, ...(multi ? { multi: true } : {}) };
+      e.kensa = { sessionId, workers, needsSai, status: "open", startedAt: now, lastSeen: now, snapshot: doc.snapshot, _persistedAt: now, kind, ...(multi ? { multi: true } : {}) };
       e.handover = null;
       e.handback = null;
       _ozeBroadcast(factory, unit);
