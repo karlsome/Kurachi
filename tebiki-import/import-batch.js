@@ -5,6 +5,7 @@
  *
  *   node import-batch.js ~/Downloads/batch-2.json [--playlist 塗工2号機] [--src-dir ~/Downloads] [--keep-tars]
  */
+const { serverURL } = require('../config.js'); // server address: change it in config.js
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -16,7 +17,7 @@ const opt = (n, d) => { const i = args.indexOf(`--${n}`); return i === -1 ? d : 
 if (!file) { console.error('usage: node import-batch.js <batch.json>'); process.exit(1); }
 const PLAYLIST = String(opt('playlist', '塗工2号機'));
 const SRC = path.resolve(String(opt('src-dir', path.join(os.homedir(), 'Downloads'))));
-const API = String(opt('api', 'http://localhost:3000'));
+const API = String(opt('api', serverURL));
 const KEEP = !!opt('keep-tars', false);
 const items = JSON.parse(fs.readFileSync(path.resolve(file), 'utf8'));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tebiki-batch-'));

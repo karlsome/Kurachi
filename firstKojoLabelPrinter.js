@@ -1,6 +1,6 @@
 // === Global Variables and Initial Setup ===
-const serverURL = "https://kurachi.onrender.com";
-//const serverURL = "http://localhost:3000";
+// Server address comes from config.js - change it there, not here.
+const serverURL = window.serverURL || "https://kurachi.onrender.com";
 const picURL = 'https://script.google.com/macros/s/AKfycbwHUW1ia8hNZG-ljsguNq8K4LTPVnB6Ng_GLXIHmtJTdUgGGd2WoiQo9ToF-7PvcJh9bA/exec';
 
 let isHandlingScan = false; // Global flag to prevent re-entrant scan handling

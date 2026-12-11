@@ -10,6 +10,7 @@
  *
  * Needs: ffmpeg on PATH and the Kurachi server running with the thumbnail route.
  */
+const { serverURL } = require('../config.js'); // server address: change it in config.js
 const { spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -17,7 +18,7 @@ const path = require('path');
 
 const args = process.argv.slice(2);
 const opt = (name, def) => { const i = args.indexOf(`--${name}`); if (i === -1) return def; const n = args[i + 1]; return n && !n.startsWith('--') ? n : true; };
-const API = String(opt('api', 'http://localhost:3000')).replace(/\/+$/, '');
+const API = String(opt('api', serverURL)).replace(/\/+$/, '');
 const DRY = !!opt('dry-run', false);
 const ONLY_PLAYLIST = opt('playlist', null);
 const auth = { Authorization: `Bearer ${Buffer.from(JSON.stringify({ username: 'thumbnail-backfill', role: 'admin' })).toString('base64')}` };

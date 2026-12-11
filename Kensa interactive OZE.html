@@ -1,0 +1,735 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+    <meta charset="UTF-8">
+    <!-- Server address: change it in config.js -->
+    <script src="config.js"></script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <link rel="icon" type="image/png" href="src/favicon2.png">
+    <title>検査 インタラクティブ（小瀬）</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;800;900&family=Nunito+Sans:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+    <!--
+      小瀬 kensa interactive (inline / solo / sai). Plan: docs/kensa-interactive-oze-plan.md
+      Links:  ?filter=小瀬&machine=OZNC02            inline (one cutter)
+              ?filter=小瀬&machine=OZNC04,OZNC06     inline (pair)
+      (solo / sai come in phase P7). NOT for SCNA: SCNA uses "Kensa interactive.html".
+    -->
+    <style>
+        :root {
+            --bg-app: #F4F6FA; --bg-surface: #FFFFFF; --bg-subtle: #F7F8FB; --bg-inset: #EEF1F6;
+            --border: #E6E8EF; --border-strong: #D6DAE3;
+            --text-main: #0F172A; --text-muted: #475569; --text-soft: #64748B;
+            --brand: #1F9D6B; --brand-hover: #178A5C; --brand-soft: #E7F5EF;
+            --blue: #2E6FF2; --blue-soft: #E8F0FE;
+            --red: #E5484D; --red-hover: #CE3B40; --red-soft: #FCEBEC;
+            --amber: #E0900E; --amber-soft: #FBF0DC;
+            /* Kensa = yellow (same amber as DCP's 検査 card). Green stays for OK / good / done only. */
+            --kensa: #E0900E; --kensa-hover: #C77D06; --kensa-soft: #FBF0DC; --kensa-border: #F2CD8B; --kensa-text: #9C6500;
+            --radius: 14px; --btn-radius: 10px;
+            --shadow-card: 0 1px 3px rgba(16, 24, 40, 0.06);
+            --shadow-pop: 0 16px 40px rgba(16, 24, 40, 0.18);
+            --header-height: 64px;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+        body {
+            font-family: 'Nunito Sans', 'Noto Sans JP', -apple-system, "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif;
+            background: var(--bg-app); color: var(--text-main);
+            height: 100vh; height: 100dvh; width: 100vw; overflow: hidden;
+            display: flex; flex-direction: column; user-select: none; -webkit-user-select: none;
+            -webkit-font-smoothing: antialiased;
+        }
+        input, textarea, button { font-family: inherit; }
+        input, textarea { user-select: text; -webkit-user-select: text; }
+        button { cursor: pointer; }
+
+        /* ---------- header (copied from DCP interactive) ---------- */
+        header {
+            height: var(--header-height); background: var(--bg-surface); border-bottom: 1px solid var(--border);
+            display: flex; align-items: center; justify-content: space-between; padding: 0 20px; position: relative; z-index: 20; flex-shrink: 0;
+            box-shadow: inset 0 4px 0 var(--kensa);   /* yellow band = kensa */
+        }
+        .freya-center-mark {
+            position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); font-size: 0.625rem; font-weight: 700; letter-spacing: 0.12em;
+            color: var(--text-soft); text-transform: uppercase; pointer-events: none; white-space: nowrap; user-select: none;
+        }
+        .header-title-section { display: flex; align-items: center; gap: 12px; min-width: 0; }
+        .header-title-section h1 { font-size: 1.125rem; font-weight: 800; letter-spacing: -0.02em; color: var(--text-main); white-space: nowrap; }
+        .status-tag {
+            background: var(--bg-inset); border: 1px solid var(--border); padding: 5px 10px; border-radius: 999px; font-size: 0.75rem;
+            color: var(--text-muted); font-weight: 700; white-space: nowrap;
+        }
+        .header-action-section { display: flex; align-items: center; gap: 12px; }
+        .link-tag { display: inline-flex; align-items: center; gap: 6px; }
+        .link-tag i { width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); display: inline-block; }
+        .link-tag.ok { color: #15803d; } .link-tag.ok i { background: var(--brand); }
+        .link-tag.bad { color: #b91c1c; } .link-tag.bad i { background: var(--red); }
+        .language-selector select {
+            min-height: 40px; padding: 8px 12px; background: var(--bg-surface); border: 1px solid var(--border-strong); border-radius: var(--btn-radius);
+            color: var(--text-main); font-family: inherit; font-size: 0.875rem; font-weight: 600; outline: none; cursor: pointer;
+        }
+        .language-selector select:hover { border-color: var(--blue); }
+        .btn-sidebar-toggle {
+            background: var(--bg-surface); border: 1px solid var(--border-strong); color: var(--text-muted); width: 40px; height: 40px; border-radius: var(--btn-radius);
+            display: flex; align-items: center; justify-content: center; font-size: 1rem; font-weight: 800; font-style: italic; cursor: pointer; flex-shrink: 0;
+        }
+        .btn-sidebar-toggle:hover { border-color: var(--blue); color: var(--blue); }
+        .worker-chip { display: inline-flex; align-items: center; gap: 8px; font-weight: 800; }
+        .worker-chip .newbie { font-size: 0.7rem; padding: 2px 7px; border-radius: 999px; background: var(--amber-soft); color: var(--amber); }
+        @media (max-width: 900px) {
+            header { padding: 0 12px; }
+            .header-title-section { gap: 8px; } .header-title-section h1 { font-size: 1rem; }
+            .status-tag { font-size: 0.65rem; padding: 4px 7px; }
+            .header-action-section { gap: 8px; }
+            .language-selector select { min-height: 36px; padding: 6px 8px; font-size: 0.8rem; }
+            .freya-center-mark { display: none; }
+        }
+
+        /* ---------- info sidebar (copied from DCP interactive) ---------- */
+        .sidebar-backdrop { position: fixed; inset: 0; background: rgba(16, 24, 40, 0.45); z-index: 80; opacity: 0; pointer-events: none; transition: opacity .25s ease; }
+        .sidebar-backdrop.open { opacity: 1; pointer-events: auto; }
+        .info-sidebar {
+            position: fixed; top: 0; right: -380px; width: 360px; max-width: 90vw; height: 100vh; height: 100dvh; background: var(--bg-surface);
+            border-left: 1px solid var(--border); z-index: 81; padding: 24px; padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+            display: flex; flex-direction: column; gap: 20px; box-shadow: var(--shadow-pop); transition: right .25s ease; overflow-y: auto;
+        }
+        .info-sidebar.open { right: 0; }
+        .info-sidebar > * { flex-shrink: 0; }
+        .sidebar-header { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); padding-bottom: 16px; }
+        .sidebar-header h2 { font-size: 1.0625rem; font-weight: 800; }
+        .sidebar-close { background: transparent; border: none; color: var(--text-soft); font-size: 1.5rem; line-height: 1; }
+        .info-sidebar-grid { display: flex; flex-direction: column; gap: 16px; }
+        .info-sidebar-grid label { font-size: 0.6875rem; color: var(--text-soft); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 700; }
+        .info-sidebar-grid p { font-size: 0.9375rem; font-weight: 700; color: var(--text-main); margin-top: 3px; word-break: break-word; }
+        #sbRows, #sbRows2 { display: flex; flex-direction: column; gap: 16px; }
+        .sb-sep, #sbRows2 > div:first-child { border-top: 1px solid var(--border); padding-top: 15px; }
+        .info-sidebar-image-container {
+            width: 100%; border-radius: var(--btn-radius); border: 1px solid var(--border); overflow: hidden; background: var(--bg-subtle);
+            display: flex; align-items: center; justify-content: center; min-height: 150px;
+        }
+        .info-sidebar-image-container img { width: 100%; height: auto; max-height: 180px; object-fit: contain; display: none; }
+        .info-sidebar-image-container img.show { display: block; }
+
+        /* ---------- DCP cards: glass card, submit summary, gallery ---------- */
+        .glass-card { background: var(--bg-surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 16px; box-shadow: var(--shadow-card); }
+        .glass-card h3 { font-size: 0.9375rem; font-weight: 800; letter-spacing: -0.01em; margin-bottom: 16px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+        .gallery-sub { color: var(--text-muted); font-size: 0.85rem; line-height: 1.5; margin-bottom: 16px; }
+        .gallery-empty { text-align: center; color: var(--text-soft); padding: 32px 16px; }
+        .gallery-empty svg { width: 40px; height: 40px; stroke: currentColor; stroke-width: 1.5; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+        .gallery-empty p { margin-top: 10px; font-size: 0.9rem; font-weight: 600; }
+        /* gallery: same as DCP interactive's 画像 tab */
+        .gallery-sections { display: flex; flex-direction: column; gap: 18px; }
+        .gallery-section-head { font-weight: 800; font-size: 0.85rem; color: var(--text-main); margin-bottom: 8px; display: flex; align-items: center; gap: 8px; }
+        .gallery-section-head .gallery-count { font-size: 0.72rem; font-weight: 700; color: var(--blue, #2E6FF2); background: rgba(46, 111, 242, 0.10); border-radius: 999px; padding: 2px 9px; }
+        .image-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px; }
+        .gallery-thumb { position: relative; aspect-ratio: 1; border-radius: var(--btn-radius); overflow: hidden; border: 1px solid var(--border); cursor: pointer; background: var(--bg-inset); transition: border-color .15s, transform .1s; }
+        .gallery-thumb:hover { border-color: var(--blue, #2E6FF2); }
+        .gallery-thumb:active { transform: scale(0.98); }
+        .gallery-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+        .gallery-thumb .thumb-tag { position: absolute; left: 0; bottom: 0; right: 0; background: rgba(16, 24, 40, 0.62); color: #fff; font-size: 0.7rem; font-weight: 700; padding: 4px 6px; text-align: center; }
+        .gallery-thumb .thumb-edit-btn { position: absolute; top: 6px; left: 6px; z-index: 3; background: rgba(16, 24, 40, 0.66); color: #fff; border: none; border-radius: 7px; padding: 5px 9px; font-size: 0.7rem; font-weight: 800; cursor: pointer; font-family: inherit; }
+        .gallery-thumb .thumb-edit-btn:active { transform: scale(0.95); }
+        .gallery-empty-box { border: 1px dashed var(--border-strong); border-radius: var(--btn-radius); background: var(--bg-subtle); padding: 24px 16px; }
+        .def-photo-btn { margin-top: 14px; }
+        .def-photo-btn.full { opacity: .55; }
+        .def-photo-count { min-width: 26px; padding: 2px 9px; border-radius: 999px; background: var(--kensa); color: #fff; font-size: .8rem; font-weight: 900; }
+        .validation-errors-card { background: var(--red-soft); border: 1px solid #F4C9CB; border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+        .validation-errors-card h4 { color: var(--red); margin-bottom: 12px; font-size: 0.95rem; }
+        .validation-success-card { background: var(--brand-soft); border: 1px solid #C4E7D8; border-radius: 12px; padding: 16px; margin-bottom: 16px; display: flex; align-items: center; gap: 12px; }
+        .validation-success-card p { font-weight: 800; color: var(--brand); }
+        .success-checkmark { color: var(--brand); font-size: 1.4rem; font-weight: 800; }
+        .validation-list { list-style: none; display: flex; flex-direction: column; gap: 8px; }
+        .validation-item {
+            display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px; border-radius: var(--btn-radius); font-size: 0.875rem;
+            font-weight: 600; cursor: pointer; background: var(--bg-surface); border: 1px solid var(--border); border-left: 3px solid var(--red);
+        }
+        .validation-item.warn { border-left-color: var(--amber); }
+        .validation-item .fix-btn { font-size: 0.75rem; font-weight: 800; color: var(--blue); background: var(--blue-soft); padding: 5px 10px; border-radius: 999px; white-space: nowrap; }
+        .summary-details-grid { background: var(--bg-surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; box-shadow: var(--shadow-card); }
+        .summary-details-grid h3 { font-size: 0.9375rem; font-weight: 800; margin-bottom: 12px; }
+        .summary-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--border); font-size: 0.875rem; }
+        .summary-details-grid > .summary-row:last-child { border-bottom: none; }
+        .summary-row .lbl { color: var(--text-muted); font-weight: 600; }
+        .summary-row .val { font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
+        .summary-row .row-edit-btn { margin-left: 10px; border: 1px solid var(--border-strong); background: var(--bg-surface); color: var(--blue); border-radius: 8px; padding: 3px 10px; font-size: 0.78rem; font-weight: 700; }
+        .summary-edit input { font-size: 0.95rem; font-weight: 700; padding: 6px 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg-surface); }
+        .summary-row.summary-defects { display: block; }
+        .summary-defects__head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+        .summary-defects__ng { display: inline-block; padding: 2px 10px; border-radius: 999px; background: #F2F4F7; color: #667085; font-weight: 800; }
+        .summary-defects__ng.has-ng { background: #FEE4E2; color: #B42318; }
+        .summary-defects__list { list-style: none; margin: 8px 0 0; padding: 8px 12px; border-radius: 10px; background: #F8F9FB; display: grid; gap: 6px; }
+        .summary-defects__list li { display: flex; justify-content: space-between; gap: 12px; }
+        .summary-defects__none { margin-top: 6px; color: var(--text-soft); font-weight: 600; font-size: 0.82rem; }
+        .comment-box { width: 100%; min-height: 80px; font-size: 1rem; padding: 10px 12px; border: 1.5px solid var(--border-strong); border-radius: 8px; resize: vertical; }
+        .submit-actions { display: flex; flex-direction: column; gap: 12px; margin-top: 25px; }
+
+        /* ---------- banners ---------- */
+        .banner { display: none; padding: 10px 18px; font-weight: 800; font-size: 0.92rem; border-bottom: 1px solid var(--border); }
+        .banner.show { display: flex; align-items: center; gap: 10px; }
+        .banner.warn { background: var(--amber-soft); color: #8a5a06; }
+        .banner.info { background: var(--blue-soft); color: #1d4fc0; }
+        .banner.ok { background: var(--brand-soft); color: #136b49; }
+
+        /* ---------- progressive tabs (same pattern as DCP interactive) ---------- */
+        .tab-bar { height: 66px; background: var(--bg-surface); border-bottom: 1px solid var(--border); display: flex; position: relative; flex-shrink: 0; z-index: 5; }
+        .tab-bar.hide, .tab-viewport.hide { display: none; }
+        .tab-btn {
+            flex: 1; min-width: 0; background: transparent; border: none; color: var(--text-soft); font-size: 0.8125rem; font-weight: 800;
+            display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; position: relative; transition: color .25s ease;
+        }
+        .tab-btn.active { color: var(--kensa-text); }
+        .tab-btn .tab-icon { display: flex; align-items: center; justify-content: center; height: 24px; position: relative; }
+        .tab-btn .tab-icon svg { width: 22px; height: 22px; stroke: currentColor; stroke-width: 1.8; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+        .tab-btn.locked { opacity: 0.4; }
+        .tab-btn.locked .tab-icon::after { content: ''; position: absolute; top: -2px; right: -12px; width: 10px; height: 10px;
+            background: no-repeat center / contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2364748B' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M7 11V8a5 5 0 0 1 10 0v3'/%3E%3Crect x='5' y='11' width='14' height='10' rx='2'/%3E%3C/svg%3E"); }
+        .btn svg.bi { width: 20px; height: 20px; stroke: currentColor; stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+        .tab-btn.done:not(.locked) .tab-icon::after {
+            content: '✓'; position: absolute; top: -4px; right: -13px; width: 14px; height: 14px; border-radius: 50%;
+            background: var(--brand); color: #fff; font-size: 9px; font-weight: 900; line-height: 14px; text-align: center;
+        }
+        .tab-indicator { position: absolute; bottom: 0; height: 3px; background: var(--kensa); border-radius: 3px 3px 0 0; transition: left .35s cubic-bezier(0.4, 0, 0.2, 1), width .35s cubic-bezier(0.4, 0, 0.2, 1); }
+        .tab-viewport { flex: 1; min-height: 0; width: 100%; overflow: hidden; position: relative; }
+        .tab-panels { display: flex; height: 100%; transition: transform .35s cubic-bezier(0.4, 0, 0.2, 1); transform: translate3d(0, 0, 0); }
+        .tab-panel { height: 100%; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 18px 18px calc(64px + env(safe-area-inset-bottom, 0px)); }
+        .tab-panel .wrap { max-width: 980px; margin: 0 auto; }
+        /* inspector step: DCP interactive step 0 card + worker modal */
+        .step-card { max-width: 640px; margin: 0 auto 20px; border-radius: 12px; padding: 20px; }
+        .step-title { font-size: 1.15rem; font-weight: 700; text-align: center; margin-bottom: 20px; color: var(--kensa-text); }
+        .step-state { display: none; flex-direction: column; align-items: center; gap: 15px; width: 100%; }
+        .step-state.show { display: flex; }
+        .step-confirm { font-size: 1.1rem; margin: 0; text-align: center; line-height: 1.5; }
+        .step-confirm strong { color: var(--kensa-text); font-size: 1.4rem; display: block; margin: 8px 0; white-space: pre-line; line-height: 1.6; }
+        .step-prompt { font-size: 1rem; margin: 0; text-align: center; }
+        .step-row { display: flex; gap: 10px; width: 100%; margin-top: 10px; }
+        .wslots { width: 100%; display: flex; flex-direction: column; gap: 10px; }
+        .wslot { display: flex; gap: 8px; align-items: center; width: 100%; }
+        .wslot .tap-field {
+            flex: 1; margin: 0; background: #f8f9fa; cursor: pointer; font-weight: 700; border: 1px solid #e6e8ef; border-radius: 10px;
+            padding: 12px; font-size: 1rem; text-align: left; color: var(--text-main); min-height: 48px; display: flex; align-items: center; gap: 8px;
+        }
+        .wslot .tap-field.empty { color: var(--text-soft); font-weight: 600; }
+        .wslot .tap-field .nb { font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; background: var(--amber-soft); color: var(--amber); }
+        .wslot .rm { padding: 8px 14px; font-weight: 800; font-size: 1.1rem; border-radius: 10px; min-width: 44px; min-height: 48px; background: var(--red); color: #fff; border: 0; }
+        .plus { font-size: 1.2rem; font-weight: 800; }
+        .btn.alert { background: var(--red); color: #fff; }
+        .btn.ghost.block { justify-content: center; }
+        #wModal { z-index: 55; }
+        #wModal .wpick {
+            background: var(--bg-surface); border: 1px solid var(--border); border-radius: 12px; padding: 24px; box-shadow: var(--shadow-pop);
+            width: 100%; max-width: 580px; max-height: 86vh; overflow-y: auto; display: flex; flex-direction: column;
+        }
+        #wModal h2 { font-size: 1.25rem; font-weight: 800; text-align: center; margin-bottom: 20px; }
+        .wpick-list { max-height: 50vh; overflow-y: auto; padding-top: 8px; }
+        .worker-section { margin-bottom: 18px; }
+        .worker-section-header { font-size: 0.78rem; font-weight: 800; letter-spacing: 0.03em; padding: 6px 14px; border-radius: 999px; display: inline-block; margin-bottom: 12px; background: var(--blue); color: #fff; }
+        .recent-section .worker-section-header { background: var(--amber); }
+        .worker-names-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+        .worker-name-btn {
+            width: 100%; min-height: 58px; padding: 12px 14px; font-size: 1rem; font-weight: 700; display: flex; flex-direction: column; align-items: center;
+            justify-content: center; text-align: center; gap: 4px; background: var(--bg-surface); border: 1px solid var(--border-strong); color: var(--text-main);
+            border-radius: var(--btn-radius); position: relative;
+        }
+        .worker-name-btn:active { transform: scale(0.97); }
+        .recent-section .worker-name-btn { background: var(--amber-soft); border-color: #EAD2A0; color: #8A5A00; }
+        .worker-name-btn.is-disabled-selected { opacity: 0.42; background: #f1f5f9; border-color: #cbd5e1; color: #94a3b8; pointer-events: none; }
+        .worker-name-btn .nb { font-size: 0.68rem; padding: 1px 7px; border-radius: 999px; background: var(--amber-soft); color: var(--amber); border: 1px solid #EAD2A0; }
+        .wcell { position: relative; }
+        .delete-recent-btn {
+            position: absolute; top: -7px; right: -7px; width: 26px; height: 26px; border-radius: 50%; background: var(--red); color: #fff;
+            border: 2px solid var(--bg-surface); font-size: 0.9rem; font-weight: 700; line-height: 1; z-index: 1;
+        }
+        .wmanual { display: flex; gap: 8px; margin-top: 12px; }
+        .wmanual input { flex: 1; font-size: 1rem; padding: 10px 12px; border: 1.5px solid var(--border-strong); border-radius: 10px; }
+        .boxacts { margin-top: 12px; }
+        .boxacts .btn:only-child { grid-column: 1 / -1; }
+        .card { background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; box-shadow: var(--shadow-card); margin-bottom: 16px; }
+        /* only the 検査 tab's cards = DCP's 検査 card (soft yellow); tiles and inputs inside stay white; the product card stays white */
+        #panel-kensa .sprow, #panel-kensa .pdrow, #panel-kensa .boxrow, #panel-kensa .bx-hist div { background: var(--bg-surface); }
+        #panel-kensa .card:not(.prod-info-card) { background: var(--kensa-soft); border-color: var(--kensa-border); box-shadow: 0 4px 12px rgba(224, 144, 14, 0.08); }
+        /* product card = DCP's Production product card (white, thumb + 背番号 / 品番) */
+        .card.prod-info-card { background: var(--bg-surface); border-color: var(--border); box-shadow: var(--shadow-card); padding: 14px 16px; }
+        .prod-info-card .product { display: flex; align-items: center; gap: 14px; }
+        .prod-info-thumb { width: 64px; height: 64px; min-width: 64px; object-fit: contain; border-radius: var(--btn-radius); border: 1px solid var(--border); background: var(--bg-subtle); padding: 4px; }
+        .prod-info-thumb.none { display: flex; align-items: center; justify-content: center; color: var(--text-soft); font-size: 1.4rem; }
+        .prod-info-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; cursor: pointer; flex: 1; padding: 6px 8px; border-radius: var(--btn-radius); transition: background .15s; }
+        .prod-info-text:active { background: var(--bg-subtle); }
+        .prod-info-row { display: flex; align-items: baseline; gap: 6px; font-size: 0.875rem; }
+        .prod-info-label { color: var(--text-muted); font-weight: 600; white-space: nowrap; font-size: 0.75rem; }
+        .prod-info-value { font-weight: 800; color: var(--text-main); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .card h3 { font-size: 0.95rem; font-weight: 900; margin-bottom: 14px; display: flex; align-items: center; gap: 8px; }
+        .card h3 .sub { font-weight: 700; color: var(--text-soft); font-size: 0.8rem; }
+
+        .product { display: flex; align-items: center; gap: 16px; }
+        .product .seban { font-size: 2rem; font-weight: 900; letter-spacing: -0.02em; }
+        .product .meta { color: var(--text-muted); font-weight: 700; font-size: 0.9rem; line-height: 1.5; }
+        .product .empty { color: var(--text-soft); font-weight: 800; }
+
+        .nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+        .nums.four { grid-template-columns: repeat(4, 1fr); }
+        .num.spare { background: #EEF4FF; border-color: #C7D7FE; } .num.spare .val { color: #2E6FF2; }
+        .num.spare { position: relative; cursor: pointer; transition: transform .08s ease, box-shadow .15s ease; }
+        .num.spare:active { transform: scale(0.98); }
+        .num.spare::after { content: ""; position: absolute; top: 12px; right: 12px; width: 8px; height: 8px; border-top: 2.5px solid #8DA8F5; border-right: 2.5px solid #8DA8F5; transform: rotate(45deg); }
+        .sph { display: grid; gap: 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+        .sph-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--border); color: var(--text-main); font-weight: 700; white-space: normal; line-height: 1.35; }
+        .sph-row:last-child { border-bottom: 0; }
+        .sph-row.pending { background: #EEF4FF; }
+        .sph-row small { display: block; font-size: 0.78rem; color: var(--text-muted); font-weight: 700; }
+        .sph-main { min-width: 0; overflow-wrap: anywhere; }
+        .sph-where { text-align: right; font-size: 0.9rem; flex-shrink: 0; }
+        .sph-row.pending .sph-where { color: #2E6FF2; font-weight: 800; }
+        .sph-tot { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; margin-top: 10px; color: var(--text-muted); font-size: 0.9rem; }
+        .sph-tot b { color: var(--text-main); }
+        .sph-note { margin-top: 4px; font-size: 0.8rem; color: var(--text-soft); }
+        .inline-spare { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+        .inline-spare .splist { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+        .inline-spare .sprow .x { margin-left: auto; }
+        .num { border-radius: 12px; padding: 14px 12px; background: var(--bg-surface); border: 1px solid var(--border); text-align: center; }
+        .num .lbl { font-size: 0.8rem; font-weight: 800; color: var(--text-muted); }
+        .num .val { font-size: 2.6rem; font-weight: 900; font-variant-numeric: tabular-nums; line-height: 1.15; }
+        .num.good { background: var(--brand-soft); border-color: #bfe6d4; } .num.good .val { color: var(--brand); }
+        .num.ng { background: var(--red-soft); border-color: #f4c7c9; } .num.ng .val { color: var(--red); }
+        .num .src { font-size: 0.72rem; font-weight: 700; color: var(--text-soft); margin-top: 2px; }
+        .num .src.est { color: var(--kensa-text); background: var(--kensa-soft); border: 1px solid var(--kensa-border); border-radius: 999px; padding: 2px 10px; display: inline-block; margin-top: 6px; }
+        .cutter-line { margin-top: 10px; font-size: 0.82rem; font-weight: 700; color: var(--text-soft); display: flex; gap: 16px; flex-wrap: wrap; }
+        /* tap field -> number keypad (same idea as DCP's tap-field + 数字キーパッド) */
+        .tap-num { min-width: 170px; min-height: 52px; font: inherit; font-size: 1.2rem; font-weight: 800; color: var(--text-main); background: var(--bg-surface); border: 1.5px solid var(--border-strong); border-radius: 10px; padding: 8px 44px 8px 14px; text-align: right; cursor: pointer;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='22' fill='none' stroke='%23E0900E' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 14px center; background-size: 20px; }
+        .tap-num.empty { color: var(--text-muted); font-size: 0.95rem; font-weight: 700; }
+        .tap-num:active { background-color: var(--bg-subtle); }
+        .kp { position: fixed; inset: 0; background: rgba(16, 24, 40, .45); display: none; align-items: center; justify-content: center; z-index: 60; padding: 16px; }
+        .kp.show { display: flex; }
+        .kp .kp-box { background: var(--bg-surface); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow-pop); width: 340px; max-width: 100%; padding: 20px; }
+        .kp .kp-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+        .kp h4 { font-size: 1.15rem; font-weight: 900; margin: 0; }
+        .kp .kp-x { border: 0; background: none; font-size: 1.8rem; line-height: 1; color: var(--text-muted); cursor: pointer; padding: 0 4px; }
+        .kp .kp-disp { background: var(--bg-subtle); border: 2px solid var(--kensa); border-radius: 10px; padding: 12px 14px; text-align: right; font-size: 1.9rem; font-weight: 800; font-variant-numeric: tabular-nums; min-height: 62px; margin-bottom: 14px; }
+        .kp .kp-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+        .kp .kp-grid button { min-height: 58px; font: inherit; font-size: 1.5rem; font-weight: 800; color: var(--text-main); background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 10px; cursor: pointer; }
+        .kp .kp-grid button:active { background: var(--bg-inset); }
+        .kp .kp-grid button.kp-c { color: var(--red); }
+        .kp .kp-ok { width: 100%; margin-top: 14px; min-height: 56px; font: inherit; font-size: 1.15rem; font-weight: 900; color: #fff; background: var(--kensa); border: 0; border-radius: 10px; cursor: pointer; }
+        .kp .kp-ok:active { background: var(--kensa-hover); }
+        .kp .kp-live { width: 100%; margin-top: 10px; min-height: 46px; font: inherit; font-weight: 800; color: var(--text-muted); background: none; border: 1.5px solid var(--border); border-radius: 10px; cursor: pointer; }
+
+        .defects { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+        .dtile {
+            position: relative; min-height: 104px; border-radius: 12px; border: 1.5px solid #F4C9CB; background: #FFF8F8; cursor: pointer;
+            display: grid; grid-template-rows: auto 1fr; justify-items: center; align-items: center; row-gap: 4px; padding: 10px 10px 12px; text-align: center;
+            box-shadow: 0 1px 2px rgba(229, 72, 77, 0.08);
+            transition: transform .08s ease, background .15s ease, border-color .15s ease, box-shadow .15s ease;
+        }
+        .dtile:active { transform: scale(0.97); background: #FDE7E8; }
+        .dtile .dcarried { font-size: 0.72rem; font-weight: 800; color: #8a5a06; margin-top: 2px; }
+        .dtile .dname { font-size: 0.92rem; font-weight: 800; line-height: 1.25; color: #7A2E31; overflow-wrap: break-word; hyphens: manual; }
+        .dtile .dcount { font-size: 1.7rem; font-weight: 900; line-height: 1.1; color: #EBA9AC; font-variant-numeric: tabular-nums; }
+        .dtile.has { border-color: var(--red); background: var(--red-soft); box-shadow: 0 2px 8px rgba(229, 72, 77, 0.18); }
+        .dtile.has .dcount { color: var(--red); }
+        .dtile.has .dname { color: #B42318; }
+        .dtile .dminus {
+            position: absolute; top: 6px; right: 6px; width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--border);
+            background: var(--bg-surface); font-size: 1.1rem; font-weight: 900; color: var(--red); border-color: #F4C9CB; display: none;
+        }
+        .dtile.has .dminus { display: block; }
+        /* image preview (same as DCP interactive) */
+        .img-preview-modal { position: fixed; inset: 0; z-index: 1000; display: none; flex-direction: column; align-items: center; justify-content: center; background: rgba(16, 24, 40, 0.88); padding: 20px; box-sizing: border-box; overflow: hidden; }
+        .img-preview-modal.open { display: flex; }
+        .img-preview-modal img { max-width: 90vw; max-height: 72vh; object-fit: contain; border-radius: 14px; box-shadow: 0 20px 40px rgba(0,0,0,0.3); background: #fff; }
+        .img-preview-modal .img-preview-close { position: absolute; top: 18px; right: 20px; width: 44px; height: 44px; border-radius: 50%; border: none; background: rgba(255, 255, 255, 0.2); color: #fff; font-size: 1.6rem; cursor: pointer; line-height: 1; z-index: 2; }
+        #imgPreviewTitle { position: absolute; top: 20px; left: 50%; transform: translateX(-50%); color: #fff; font-size: 1.1rem; font-weight: 800; text-align: center; max-width: 70vw; word-break: break-word; line-height: 1.35; background: rgba(0,0,0,0.72); padding: 8px 20px; border-radius: 12px; pointer-events: none; border: 1px solid rgba(255,255,255,0.2); }
+        #sbImage, img.prod-info-thumb { cursor: zoom-in; }
+        /* inline, before the cutter starts */
+        #waitCard { display: none; }
+        body.wait-cutter #waitCard { display: block; }
+        body.wait-cutter #panel-kensa .wrap > *:not(#waitCard) { display: none !important; }
+        #panel-kensa .card.wait-card { background: var(--bg-surface); border-color: var(--border); box-shadow: var(--shadow-sm, 0 1px 3px rgba(16,24,40,.06)); padding: 24px; }
+        .wc-head { display: flex; align-items: center; gap: 16px; }
+        .wc-head h3 { margin: 0; font-size: 1.15rem; font-weight: 900; color: var(--text-main); }
+        .wc-head p { margin: 4px 0 0; font-weight: 700; color: var(--text-muted); font-size: 0.92rem; }
+        .wc-pulse { position: relative; flex: 0 0 44px; width: 44px; height: 44px; border-radius: 50%; background: var(--kensa-soft); }
+        .wc-pulse::before, .wc-pulse::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--kensa); animation: wcPulse 1.8s ease-out infinite; }
+        .wc-pulse::after { animation-delay: .9s; }
+        .wc-pulse { box-shadow: inset 0 0 0 13px var(--kensa-soft), inset 0 0 0 22px var(--kensa); }
+        @keyframes wcPulse { 0% { transform: scale(.6); opacity: .9; } 100% { transform: scale(1.35); opacity: 0; } }
+        .wc-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 20px; }
+        @media (max-width: 640px) { .wc-choices { grid-template-columns: 1fr; } }
+        .wc-opt { display: flex; align-items: center; gap: 14px; text-align: left; min-height: 96px; padding: 18px; border-radius: 14px; border: 1.5px solid var(--border-strong); background: var(--bg-surface); font: inherit; color: var(--text-main); cursor: pointer; transition: transform .08s ease, border-color .15s ease, background .15s ease; }
+        .wc-opt:active { transform: scale(0.98); }
+        .wc-opt:hover { border-color: var(--kensa-border); background: #FFFBF3; }
+        .wc-ico { flex: 0 0 48px; width: 48px; height: 48px; border-radius: 12px; background: var(--kensa-soft); display: flex; align-items: center; justify-content: center; }
+        .wc-ico svg { width: 26px; height: 26px; stroke: var(--kensa-text); stroke-width: 1.9; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+        .wc-txt b { display: block; font-size: 1.05rem; font-weight: 900; }
+        .wc-txt small { display: block; margin-top: 3px; font-size: 0.82rem; font-weight: 700; color: var(--text-muted); line-height: 1.35; }
+        .wc-waiting { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); font-weight: 700; color: var(--text-muted); }
+        .back-inline { margin-bottom: 12px; }
+        .muted-note { color: var(--text-soft); font-weight: 700; font-size: 0.85rem; }
+
+        .field { margin-bottom: 12px; }
+        .field label { display: block; font-size: 0.8rem; font-weight: 800; color: var(--text-muted); margin-bottom: 6px; }
+        .field input, .field textarea { width: 100%; font-size: 1rem; padding: 10px 12px; border: 1.5px solid var(--border-strong); border-radius: 8px; background: var(--bg-surface); }
+        .field textarea { min-height: 70px; resize: vertical; }
+        .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+        .photo { display: block; }
+        .photo img { width: 100%; max-height: 360px; object-fit: contain; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-subtle); display: none; }
+        .photo img.show { display: block; }
+        .photo img.show + .gallery-empty { display: none; }
+        .opt { font-size: 0.72rem; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: var(--bg-inset); color: var(--text-soft); }
+
+        .btn { border: 0; border-radius: var(--btn-radius); padding: 14px 18px; font-size: 1rem; font-weight: 900; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+        .btn.primary { background: var(--kensa); color: #fff; } .btn.primary:active { background: var(--kensa-hover); }
+        .btn.ghost { background: var(--bg-surface); color: var(--text-main); border: 1.5px solid var(--border-strong); }
+        .btn.danger { background: var(--bg-surface); color: var(--red); border: 1.5px solid #f1a7aa; }
+        .btn.block { width: 100%; }
+        .manual-recv { margin-top: 12px; flex-direction: column; border-color: var(--kensa-border); background: var(--kensa-soft); color: var(--kensa-text); font-weight: 900; }
+        .manual-recv small { display: block; font-weight: 700; font-size: 0.78rem; }
+        .btn:disabled { opacity: .45; }
+        .ho-note { margin: -4px 2px 4px; padding: 10px 12px; border-radius: 10px; background: var(--kensa-soft); border: 1px solid var(--kensa-border); color: var(--kensa-text); font-size: .85rem; font-weight: 700; line-height: 1.45; }
+        body.mode-box #hoNote { display: none !important; }
+        .actions { display: grid; gap: 10px; }
+
+        /* ---------- solo / sai (box modes) ---------- */
+        .boxmode-only, .sai-only { display: none; }
+        body.mode-box .boxmode-only { display: block; }
+        body.mode-sai .sai-only { display: block; }
+        body.mode-box #btnHandover, body.mode-box .inline-spare, body.mode-box #numSpare, body.mode-box #bnRun, body.mode-box #bnInfo { display: none !important; }
+        .scanrow { display: flex; gap: 10px; align-items: stretch; }
+        .scanrow .btn { flex: 0 0 auto; }
+        .scanrow input { flex: 1; min-width: 0; font-size: 1rem; padding: 10px 12px; border: 1.5px solid var(--border-strong); border-radius: 10px; }
+        .boxinfo { margin-top: 12px; }
+        .boxinfo .bx-id { font-weight: 900; font-size: 1.15rem; font-variant-numeric: tabular-nums; word-break: break-all; }
+        .boxinfo .bx-meta { color: var(--text-soft); font-weight: 700; font-size: 0.85rem; margin-top: 4px; line-height: 1.5; }
+        .boxinfo .bx-hist { margin-top: 8px; display: grid; gap: 4px; font-size: 0.82rem; }
+        .boxinfo .bx-hist div { background: var(--bg-subtle); border-radius: 8px; padding: 6px 9px; }
+        .boxinfo .bx-empty { color: var(--text-muted); font-weight: 700; }
+        .sparelist, .pendlist { display: grid; gap: 8px; margin-bottom: 10px; }
+        .sprow, .pdrow { display: flex; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; background: var(--bg-subtle); font-weight: 700; font-size: 0.88rem; }
+        .sprow b, .pdrow b { margin-left: auto; font-size: 1rem; }
+        .sprow .x { border: 1px solid var(--border-strong); background: var(--bg-surface); border-radius: 8px; padding: 4px 9px; font-weight: 900; }
+        .pdrow { cursor: pointer; }
+        .pdrow small { color: var(--text-muted); font-weight: 700; }
+
+        /* ---------- labels / boxes ---------- */
+        .btn.print { background: var(--blue); color: #fff; font-size: 1.1rem; padding: 18px; }
+        .btn.print:active { background: #2359c9; }
+        .btn.print.printing { background: var(--text-soft); }
+        .btn.print.ok { background: var(--brand); }
+        .btn.print.err { background: var(--red); }
+        .boxes { display: grid; gap: 8px; margin-top: 12px; }
+        .boxrow { display: flex; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 9px 10px; background: var(--bg-subtle); }
+        .boxrow .bid { font-weight: 800; font-size: 0.85rem; font-variant-numeric: tabular-nums; word-break: break-all; }
+        .boxrow .bq { margin-left: auto; font-weight: 900; font-size: 1.05rem; white-space: nowrap; }
+        .lay { font-size: 0.7rem; font-weight: 900; padding: 3px 8px; border-radius: 999px; white-space: nowrap; }
+        .lay.final { background: var(--brand-soft); color: var(--brand); }
+        .lay.saiPending { background: var(--amber-soft); color: var(--amber); }
+        .lay.spare, .lay.none { background: var(--bg-inset); color: var(--text-muted); }
+        .boxrow .rp { border: 1px solid var(--border-strong); background: var(--bg-surface); border-radius: 8px; padding: 6px 10px; font-weight: 800; font-size: 0.8rem; }
+        .choice { display: grid; gap: 10px; }
+        .choice .btn { justify-content: space-between; text-align: left; }
+        .choice .btn small { font-weight: 700; opacity: .85; }
+        .qtyrow { display: flex; gap: 10px; align-items: center; margin: 6px 0 4px; }
+        .qtyrow input { flex: 1; font-size: 1.6rem; font-weight: 900; padding: 10px 12px; border: 1.5px solid var(--border-strong); border-radius: 10px; text-align: right; }
+        .warnline { color: #8a5a06; background: var(--amber-soft); border-radius: 8px; padding: 8px 10px; font-weight: 800; font-size: 0.85rem; margin-bottom: 10px; }
+
+        /* ---------- full-screen panels (worker step, lock, blocked) ---------- */
+        .screen { flex: 1; min-height: 0; overflow-y: auto; display: none; padding: 28px 18px; }
+        .screen.show { display: block; }
+        .screen .box { max-width: 860px; margin: 0 auto; background: var(--bg-surface); border: 1px solid var(--border); border-radius: 18px; padding: 26px; box-shadow: var(--shadow-card); }
+        .screen h2 { font-size: 1.35rem; font-weight: 900; margin-bottom: 6px; }
+        .screen p.lead { color: var(--text-muted); font-weight: 700; margin-bottom: 18px; }
+        .search { width: 100%; font-size: 1rem; padding: 12px 14px; border: 1.5px solid var(--border-strong); border-radius: 10px; margin-bottom: 14px; }
+        .names { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; max-height: 52vh; overflow-y: auto; padding: 2px; }
+        .name {
+            border: 1.5px solid var(--border-strong); background: var(--bg-surface); border-radius: 12px; padding: 14px 10px;
+            font-weight: 800; font-size: 1rem; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 6px;
+        }
+        .name.sel { border-color: var(--kensa); background: var(--kensa-soft); color: var(--kensa-text); }
+        .name .nb { font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; background: var(--amber-soft); color: var(--amber); }
+        .name.recent { border-style: dashed; }
+        .screen .foot, .wcard .foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 18px; }
+        .big-icon { margin-bottom: 8px; color: var(--text-soft); }
+        .big-icon svg { width: 48px; height: 48px; stroke: currentColor; stroke-width: 1.8; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+
+        /* ---------- modal ---------- */
+        .modal { position: fixed; inset: 0; background: rgba(15, 23, 42, .55); display: none; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
+        .modal.show { display: flex; }
+        .modal .dlg { background: var(--bg-surface); border-radius: 16px; max-width: 520px; width: 100%; padding: 22px; box-shadow: var(--shadow-pop); max-height: 90vh; overflow-y: auto; }
+        .modal h4 { font-size: 1.1rem; font-weight: 900; margin-bottom: 10px; }
+        .modal .body { color: var(--text-muted); font-weight: 700; line-height: 1.6; margin-bottom: 16px; white-space: pre-line; }
+        .modal .btns { display: grid; gap: 10px; }
+        .modal .scan-sub { color: var(--text-muted); font-weight: 700; font-size: 0.9rem; margin: -4px 0 12px; }
+        .modal .btn.scan-man { min-height: 56px; font-size: 1.05rem; }
+        .sumtable { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-weight: 700; }
+        .sumtable td { padding: 6px 4px; border-bottom: 1px solid var(--border); }
+        .sumtable td:last-child { text-align: right; font-variant-numeric: tabular-nums; font-weight: 900; }
+
+        .toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: #0F172A; color: #fff; padding: 12px 18px; border-radius: 10px; font-weight: 800; z-index: 60; display: none; max-width: 90vw; pointer-events: none; }
+        .toast.show { display: block; }
+        .busy { position: fixed; inset: 0; background: rgba(255,255,255,.6); display: none; align-items: center; justify-content: center; z-index: 70; font-weight: 900; font-size: 1.1rem; }
+        .busy.show { display: flex; }
+    </style>
+</head>
+
+<body>
+    <!-- header: same as DCP interactive (title + machine tag | Freya System v4 | language + i) -->
+    <header>
+        <div class="header-title-section">
+            <h1 id="hTitle">インライン検査</h1>
+            <span class="status-tag" id="hMachine">—</span>
+        </div>
+        <span class="freya-center-mark">Freya System v4</span>
+        <div class="header-action-section">
+            <span class="status-tag link-tag" id="hLink"><i></i><span id="hLinkText">—</span></span>
+            <div class="language-selector">
+                <select id="hLang">
+                    <option value="ja">日本語</option>
+                    <option value="en">English</option>
+                    <option value="pt">Português</option>
+                </select>
+            </div>
+            <button type="button" class="btn-sidebar-toggle" id="hInfo">i</button>
+        </div>
+    </header>
+
+    <div class="banner warn" id="bnRun"></div>
+    <div class="banner info" id="bnInfo"></div>
+
+    <!-- Progressive tabs (like DCP interactive): later tabs stay locked until the earlier step is done -->
+    <nav class="tab-bar" id="tabBar">
+        <button type="button" class="tab-btn" data-tab="worker"><span class="tab-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20.5c1.2-4 4.1-6 7.5-6s6.3 2 7.5 6"/></svg></span><span class="tab-label" id="tbWorker">検査者</span></button>
+        <button type="button" class="tab-btn" data-tab="box" data-modes="box"><span class="tab-icon"><svg viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.3 7 12 12 20.7 7"/><line x1="12" y1="12" x2="12" y2="21.5"/></svg></span><span class="tab-label" id="tbBox">箱</span></button>
+        <button type="button" class="tab-btn" data-tab="kensa"><span class="tab-icon"><svg viewBox="0 0 24 24"><path d="M9 3h6v4l4 9a3 3 0 0 1-2.7 4.3H7.7A3 3 0 0 1 5 16l4-9z"/><line x1="9" y1="3" x2="15" y2="3"/></svg></span><span class="tab-label" id="tbKensa">検査</span></button>
+        <button type="button" class="tab-btn" data-tab="label"><span class="tab-icon"><svg viewBox="0 0 24 24"><path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9-9-9z"/><circle cx="7.5" cy="7.5" r="1.4"/></svg></span><span class="tab-label" id="tbLabel">ラベル</span></button>
+        <button type="button" class="tab-btn" data-tab="images"><span class="tab-icon"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.6"/><polyline points="4 17 9 12 13 16 16.5 12.5 20 16"/></svg></span><span class="tab-label" id="tbImages">画像</span></button>
+        <button type="button" class="tab-btn" data-tab="submit"><span class="tab-icon"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 9 12 4 17 9"/><line x1="12" y1="4" x2="12" y2="16"/></svg></span><span class="tab-label" id="tbSubmit">提出</span></button>
+        <div class="tab-indicator" id="tabInd"></div>
+    </nav>
+
+    <div class="tab-viewport" id="tabView">
+        <div class="tab-panels" id="tabPanels">
+
+            <!-- 1. inspector: same step card as DCP interactive's step 0 (作業者確認) -->
+            <section class="tab-panel" id="panel-worker" data-tab="worker"><div class="wrap">
+                <div class="card step-card">
+                    <h2 class="step-title" id="wTitle">検査者確認</h2>
+                    <!-- confirm: inspectors already chosen -->
+                    <div class="step-state" id="wConfirm">
+                        <p class="step-confirm"><span id="wConfirmPre">検査を続ける検査者は</span><strong id="wCurrent"></strong><span id="wConfirmPost">ですか？</span></p>
+                        <div class="step-row">
+                            <button type="button" class="btn ghost" id="wChange" style="flex:1">変更</button>
+                            <button type="button" class="btn primary" id="wYes" style="flex:2">はい</button>
+                        </div>
+                    </div>
+                    <!-- select: one tap field per inspector -->
+                    <div class="step-state" id="wSelect">
+                        <p class="step-prompt" id="wLead">検査者を選択してください / Select Inspector(s)</p>
+                        <div class="wslots" id="wSlots"></div>
+                        <button type="button" class="btn ghost block" id="wAdd"><b class="plus">+</b> <span id="wAddText">検査者を追加</span></button>
+                        <button type="button" class="btn primary block" id="wStart">次へ</button>
+                    </div>
+                </div>
+            </div></section>
+
+            <!-- 2. box (solo / sai only) -->
+            <section class="tab-panel" id="panel-box" data-tab="box" data-modes="box"><div class="wrap">
+                <button type="button" class="btn ghost block back-inline" id="btnBackInline" style="display:none"><svg class="bi" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg> <span id="btnBackInlineText"></span></button>
+                <div class="card" id="boxCard">
+                    <h3><span id="xTitle">箱</span><span class="sub" id="xSub"></span></h3>
+                    <div class="scanrow">
+                        <button class="btn primary" id="btnScan" type="button"><svg class="bi" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> <span id="btnScanText">箱のQRをスキャン</span></button>
+                        <input id="scanInput" type="text" autocomplete="off" placeholder="QR / ボックスID">
+                    </div>
+                    <div id="boxInfo" class="boxinfo"></div>
+                    <div class="row2 boxacts">
+                        <button class="btn ghost" id="btnDropBox" type="button" style="display:none">この箱をやめる</button>
+                        <button class="btn primary" id="btnToKensa" type="button" style="display:none">検査へ →</button>
+                    </div>
+                </div>
+                <div class="card sai-only" id="pendCard">
+                    <h3><span id="qTitle">再検査待ちの箱</span><span class="sub" id="qSub"></span></h3>
+                    <div class="pendlist" id="pendList"></div>
+                </div>
+            </div></section>
+
+            <!-- 3. inspect: product, numbers, defects (sai: spare refill) -->
+            <section class="tab-panel" id="panel-kensa" data-tab="kensa"><div class="wrap">
+                <!-- inline, before the cutter starts: kensa only (solo) or keep waiting -->
+                <div class="card wait-card" id="waitCard">
+                    <div class="wc-head">
+                        <span class="wc-pulse" aria-hidden="true"></span>
+                        <div><h3 id="wcTitle">切断機の作業開始を待っています…</h3><p id="wcSub"></p></div>
+                    </div>
+                    <div class="wc-choices" id="wcChoices">
+                        <button type="button" class="wc-opt" id="wcSolo">
+                            <span class="wc-ico"><svg viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></svg></span>
+                            <span class="wc-txt"><b id="wcSoloT">検査のみで使う</b><small id="wcSoloS"></small></span>
+                        </button>
+                        <button type="button" class="wc-opt" id="wcWait">
+                            <span class="wc-ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+                            <span class="wc-txt"><b id="wcWaitT">CNCを待ち続ける</b><small id="wcWaitS"></small></span>
+                        </button>
+                    </div>
+                    <div class="wc-waiting" id="wcWaiting" style="display:none">
+                        <span id="wcWaitingT"></span>
+                        <button type="button" class="btn ghost" id="wcSwitch"></button>
+                    </div>
+                </div>
+                <div class="card prod-info-card">
+                    <div class="product" id="pBox"><span class="empty" id="pEmpty"></span></div>
+                </div>
+                <div class="card">
+                    <h3><span id="nTitle">数量</span><span class="sub" id="nSub"></span></h3>
+                    <div class="nums" id="numsRow">
+                        <div class="num"><div class="lbl" id="lReceived">受入数</div><div class="val" id="vReceived">0</div><div class="src" id="vSrc"></div></div>
+                        <div class="num ng"><div class="lbl" id="lNg">検査不良</div><div class="val" id="vNg">0</div></div>
+                        <div class="num good"><div class="lbl" id="lGood">良品</div><div class="val" id="vGood">0</div></div>
+                        <div class="num spare" id="numSpare" style="display:none"><div class="lbl" id="lSpare">予備</div><div class="val" id="vSpare">0</div><div class="src" id="vSpareSub"></div></div>
+                    </div>
+                    <div class="inline-spare">
+                        <button class="btn ghost" id="btnAddSpare" type="button"><svg class="bi" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg> <span id="btnAddSpareText">予備を追加</span></button>
+                        <div class="splist" id="spareList"></div>
+                    </div>
+                    <div class="cutter-line" id="cutterLine"></div>
+                </div>
+                <div class="card">
+                    <h3><span id="dTitle">不良</span><span class="sub" id="dSub"></span></h3>
+                    <div class="defects" id="dGrid"></div>
+                    <!-- optional defect photos: shown in the 画像 tab -->
+                    <button class="btn ghost block def-photo-btn" id="btnDefPhoto" type="button"><svg class="bi" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> <span id="btnDefPhotoText">不良写真を撮影</span> <span class="opt" id="lDefPhotoOpt">任意</span><span class="def-photo-count" id="defPhotoCount" style="display:none"></span></button>
+                    <input id="photoInput" type="file" accept="image/*" capture="environment" style="display:none">
+                </div>
+                <div class="card sai-only" id="spareCard">
+                    <h3><span id="sTitle">予備で補充</span><span class="sub" id="sSub"></span></h3>
+                    <div class="sparelist" id="spareList"></div>
+                    <div class="row2">
+                        <button class="btn ghost" id="btnSpareLot" type="button">＋ <span id="btnSpareLotText">ロットで追加</span></button>
+                        <button class="btn ghost" id="btnSpareBox" type="button"><svg class="bi" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> <span id="btnSpareBoxText">予備箱をスキャン</span></button>
+                    </div>
+                </div>
+                <!-- same action as the ラベル tab's print button, so a full box can be labelled without leaving this tab -->
+                <button class="btn print block" id="btnPrintQuick" type="button"><svg class="bi" viewBox="0 0 24 24"><path d="M3 12V4h8l10 10-8 8L3 12z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg> <span id="btnPrintQuickText">ラベル印刷</span></button>
+            </div></section>
+
+            <!-- 4. labels -->
+            <section class="tab-panel" id="panel-label" data-tab="label"><div class="wrap">
+                <div class="card">
+                    <h3><span id="bTitle">ラベル</span><span class="sub" id="bSub"></span></h3>
+                    <button class="btn print block" id="btnPrint" type="button"><svg class="bi" viewBox="0 0 24 24"><path d="M3 12V4h8l10 10-8 8L3 12z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg> <span id="btnPrintText">ラベル印刷</span></button>
+                    <div class="boxes" id="boxList"></div>
+                    <div class="muted-note" id="boxEmpty"></div>
+                </div>
+            </div></section>
+
+            <!-- 5. images (same gallery as DCP's 画像 tab): defect photos taken on 検査, optional -->
+            <section class="tab-panel" id="panel-images" data-tab="images"><div class="wrap">
+                <div class="glass-card">
+                    <h3 id="gTitle">撮影画像</h3>
+                    <p class="gallery-sub" id="gSub">検査中に撮った不良写真（任意）はここに集約されます。サムネイルをタップで拡大</p>
+                    <div id="imageGallery" class="gallery-sections"></div>
+                </div>
+            </div></section>
+
+            <!-- 6. submit (DCP 提出 tab): check card, summary with 編集 buttons, comment, actions -->
+            <section class="tab-panel" id="panel-submit" data-tab="submit"><div class="wrap">
+                <div id="submitCheck"></div>
+                <div class="summary-details-grid">
+                    <h3 id="iTitle">データ概要</h3>
+                    <div id="sumRows"></div>
+                    <div class="summary-row summary-edit">
+                        <span class="lbl" id="lDate">日付</span>
+                        <span class="val"><input id="fDate" type="date"></span>
+                    </div>
+                    <div class="summary-row summary-edit">
+                        <span class="lbl" id="lStart">開始時間</span>
+                        <span class="val"><input id="fStart" type="time"></span>
+                    </div>
+                </div>
+                <div class="glass-card" style="margin-top:16px">
+                    <h3 id="lComment">コメント</h3>
+                    <textarea id="fComment" class="comment-box"></textarea>
+                </div>
+                <div class="submit-actions">
+                    <button class="btn primary block" id="btnSubmit" type="button" style="height:52px;font-size:1.1rem">提出</button>
+                    <button class="btn ghost block" id="btnHandover" type="button">切断者に引き継ぐ</button>
+                    <p class="ho-note" id="hoNote" style="display:none"></p>
+                    <button class="btn alert block" id="btnReset" type="button" style="height:48px">リセット</button>
+                </div>
+            </div></section>
+
+        </div>
+    </div>
+
+    <!-- Lock: session closed elsewhere (taken over by DCP) / another tablet / fatal -->
+    <section class="screen" id="scrLock">
+        <div class="box" style="text-align:center">
+            <div class="big-icon" id="lkIcon"></div>
+            <h2 id="lkTitle"></h2>
+            <p class="lead" id="lkText"></p>
+            <div class="actions" style="max-width:420px;margin:0 auto" id="lkBtns"></div>
+        </div>
+    </section>
+
+    <div class="modal" id="scanOv"><div class="dlg"><h4 id="scanTitle"></h4>
+        <div class="scan-sub" id="scanSub" style="display:none"></div>
+        <div id="scanReader" style="width:100%;min-height:240px;border-radius:10px;overflow:hidden;background:#000;"></div>
+        <div class="muted-note" id="scanMsg" style="color:var(--red);min-height:18px;margin-top:8px;"></div>
+        <div class="qtyrow" id="scanTyped"><input id="scanManual" type="text" autocomplete="off"></div>
+        <div class="btns"><button class="btn primary block" id="scanOk" type="button">OK</button><button class="btn primary block scan-man" id="scanManBtn" type="button" style="display:none"></button><button class="btn ghost block" id="scanCancel" type="button"></button></div>
+    </div></div>
+    <!-- slide-out info sidebar (same as DCP interactive's 製品情報) -->
+    <div class="sidebar-backdrop" id="sbBack"></div>
+    <aside class="info-sidebar" id="sidebar">
+        <div class="sidebar-header">
+            <h2 id="sbTitle">製品情報</h2>
+            <button type="button" class="sidebar-close" id="sbClose">&times;</button>
+        </div>
+        <div class="info-sidebar-grid">
+            <div class="info-sidebar-image-container"><img id="sbImage" alt=""><span class="muted-note" id="sbNoImage">—</span></div>
+            <div id="sbRows"></div>
+            <div class="sb-sep"><label id="sbWorkerL">検査者</label><p><span class="worker-chip" id="hWorker"></span></p></div>
+            <div id="sbRows2"></div>
+        </div>
+    </aside>
+
+    <!-- inspector picker (same look as DCP interactive #workerNameModal) -->
+    <div class="modal" id="wModal"><div class="wpick">
+        <h2 id="wPickTitle">検査者を選択</h2>
+        <div class="wpick-list" id="wNames"></div>
+        <div class="wmanual" id="wManualRow" style="display:none">
+            <input id="wManualInput" type="text" autocomplete="off">
+            <button type="button" class="btn primary" id="wManualOk">OK</button>
+        </div>
+        <button type="button" class="btn ghost block" id="wManualBtn" style="margin-top:15px">手動入力</button>
+        <button type="button" class="btn alert block" id="wClose" style="margin-top:10px">閉じる</button>
+    </div></div>
+    <div class="modal" id="mdl"><div class="dlg"><h4 id="mdlTitle"></h4><div id="mdlBody" class="body"></div><div class="btns" id="mdlBtns"></div></div></div>
+    <div class="kp" id="kp"><div class="kp-box">
+        <div class="kp-head"><h4 id="kpTitle"></h4><button type="button" class="kp-x" id="kpX" aria-label="close">&times;</button></div>
+        <div class="kp-disp" id="kpDisp"></div>
+        <div class="kp-grid" id="kpGrid">
+            <button type="button" data-k="7">7</button><button type="button" data-k="8">8</button><button type="button" data-k="9">9</button>
+            <button type="button" data-k="4">4</button><button type="button" data-k="5">5</button><button type="button" data-k="6">6</button>
+            <button type="button" data-k="1">1</button><button type="button" data-k="2">2</button><button type="button" data-k="3">3</button>
+            <button type="button" data-k="C" class="kp-c">C</button><button type="button" data-k="0">0</button><button type="button" data-k="B" aria-label="backspace">&#9003;</button>
+        </div>
+        <button type="button" class="kp-ok" id="kpOk"></button>
+        <button type="button" class="kp-live" id="kpLive"></button>
+    </div></div>
+    <!-- image preview (same as DCP interactive) -->
+    <div id="imgPreviewModal" class="img-preview-modal">
+        <button type="button" class="img-preview-close" id="imgPreviewClose">&times;</button>
+        <div id="imgPreviewTitle" style="display:none"></div>
+        <img id="imgPreviewTarget" src="" alt="preview">
+    </div>
+    <div class="toast" id="toast"></div>
+    <div class="busy" id="busy"><span id="busyText">…</span></div>
+
+    <script src="html5-qrcode.min.js"></script>
+    <script src="tablet storage cleanup.js?v=sc1"></script>
+    <script src="Kensa interactive OZE.js?v=22"></script>
+</body>
+
+</html>

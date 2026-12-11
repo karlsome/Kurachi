@@ -4577,6 +4577,90 @@ app.post('/logPrintAndUpdateMaterialRequest', async (req, res) => {
 
 //this is the route for DCP submit, it has pressDB and kensaDB combined and handles image upload
 // DCP Combined Route - Handles image upload + document creation in one transaction
+// Maintenance done while no production run is in progress (e.g. a belt change before the first
+// product scan): saved on its own into submittedDB.maintenanceSubmitted, never into pressDB, so
+// approvals / analytics / live counts only ever see production runs. Same Maintenance_Data shape.
+app.post('/submitMaintenanceOnly', async (req, res) => {
+    try {
+        await client.connect();
+        const body = req.body || {};
+        const factory = String(body.工場 || '').trim();
+        const machine = String(body.設備 || '').trim();
+        const records = Array.isArray(body.Maintenance_Data?.records) ? body.Maintenance_Data.records : [];
+        if (!factory || !machine || !records.length) {
+            return res.status(400).json({ success: false, error: '工場, 設備 and at least one maintenance record are required' });
+        }
+        const workerName = normalizeWorkerName(body.Worker_Name);
+        const date = String(body.Date || '').trim() || new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
+        const images = Array.isArray(body.maintenanceImages) ? body.maintenanceImages : [];
+        console.log(`🟢 POST /submitMaintenanceOnly ${factory} / ${machine}: ${records.length} record(s), ${images.length} photo(s)`);
+
+        const photoUrls = [];
+        const safe = v => String(v).replace(/[^a-zA-Z0-9_-]/g, '_');
+        for (const img of images) {
+            if (!img || !img.base64 || !img.id || !img.timestamp) continue;
+            try {
+                const buffer = Buffer.from(img.base64, 'base64');
+                const fileName = `maintenanceOnly_${date}_${safe(img.timestamp)}_${safe(img.id)}_maintenanceImage.jpg`;
+                const filePath = `maintenance/${factory}/${machine}/${fileName}`;
+                const file = bucket.file(filePath);
+                const downloadToken = "masterDBToken69";
+                await uploadToFirebaseWithRetry(file, buffer, {
+                    metadata: { contentType: "image/jpeg", metadata: { firebaseStorageDownloadTokens: downloadToken } },
+                    validation: false
+                });
+                photoUrls.push({
+                    url: `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/${encodeURIComponent(filePath)}?alt=media&token=${downloadToken}`,
+                    maintenanceRecordId: img.maintenanceRecordId
+                });
+            } catch (e) {
+                console.error(`❌ /submitMaintenanceOnly photo ${img.id} failed:`, e);
+            }
+        }
+
+        const outRecords = records.map(record => {
+            const out = {
+                id: record.id,
+                startTime: record.startTime,
+                endTime: record.endTime,
+                comment: record.comment,
+                timestamp: record.timestamp,
+                photos: photoUrls.filter(p => p.maintenanceRecordId === record.id).map(p => p.url)
+            };
+            if (record.type === 'bladeReplacement') {
+                out.type = 'bladeReplacement';
+                if (Array.isArray(record.blades)) {
+                    out.blades = record.blades.filter(b => b && b.head)
+                        .map(b => ({ head: String(b.head), bladeId: String(b.bladeId || ''), bladeName: String(b.bladeName || '') }));
+                }
+            }
+            if (Array.isArray(record.machines) && record.machines.length) out.machines = record.machines.map(String);
+            return out;
+        });
+
+        const doc = {
+            工場: factory,
+            設備: machine,
+            Date: date,
+            Worker_Name: workerName,
+            Maintenance_Data: {
+                records: outRecords,
+                totalMinutes: Number(body.Maintenance_Data?.totalMinutes) || 0,
+                totalHours: Number(body.Maintenance_Data?.totalHours) || 0
+            },
+            source: 'DCP',
+            deviceId: body.deviceId ? String(body.deviceId) : undefined,
+            createdAt: new Date()
+        };
+        if (doc.deviceId === undefined) delete doc.deviceId;
+        const result = await client.db('submittedDB').collection('maintenanceSubmitted').insertOne(doc);
+        res.json({ success: true, insertedId: result.insertedId, records: outRecords.length, photos: photoUrls.length });
+    } catch (error) {
+        console.error('❌ /submitMaintenanceOnly error:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
 app.post('/submitToDCP', async (req, res) => {
     console.log("🟢 POST /submitToDCP received");
     
@@ -4607,6 +4691,9 @@ app.post('/submitToDCP', async (req, res) => {
         const bucket = admin.storage().bucket();
         let uploadedImageURLs = {};
         let maintenancePhotosUrls = [];
+        // 初物 / 終物 per machine (DCP "cycle checks" add-on: images carry cycleMachine / cycleKind / cycleNo / timeStamp)
+        const cycleChecks = { first: [], last: [] };
+        let hasPerMachineChecks = false;
 
         // Upload cycle check images (existing logic)
         for (const img of cycleCheckImages) {
@@ -4614,7 +4701,8 @@ app.post('/submitToDCP', async (req, res) => {
 
             try {
                 const buffer = Buffer.from(img.base64, 'base64');
-                const fileName = `${img.sebanggo}_${img.date}_${img.worker}_${img.factory}_${img.machine}_${img.label}.jpg`;
+                const cycleMachine = img.cycleMachine ? String(img.cycleMachine).replace(/[\/\\]/g, '_').slice(0, 40) : '';
+                const fileName = `${img.sebanggo}_${img.date}_${img.worker}_${img.factory}_${img.machine}_${img.label}${cycleMachine ? '_' + cycleMachine : ''}.jpg`;
                 const filePath = `CycleCheck/${img.factory}/${fileName}`;
                 const file = bucket.file(filePath);
                 const downloadToken = "masterDBToken69";
@@ -4630,8 +4718,24 @@ app.post('/submitToDCP', async (req, res) => {
                 const publicUrl = `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/${encodeURIComponent(file.name)}?alt=media&token=${downloadToken}`;
                 
                 // Map to specific fields (removed 材料ラベル - now handled separately)
-                if (img.label === "初物チェック") uploadedImageURLs["初物チェック画像"] = publicUrl;
-                else if (img.label === "終物チェック") uploadedImageURLs["終物チェック画像"] = publicUrl;
+                const kind = img.label === "初物チェック" ? 'first' : img.label === "終物チェック" ? 'last' : '';
+                const legacyField = kind === 'first' ? "初物チェック画像" : kind === 'last' ? "終物チェック画像" : '';
+                if (kind && cycleMachine) {
+                    hasPerMachineChecks = true;
+                    const n = Number(img.cycleNo);
+                    cycleChecks[kind].push({
+                        machine: cycleMachine,
+                        image: publicUrl,
+                        timeStamp: img.timeStamp || null,
+                        cycleNo: img.cycleNo === null || img.cycleNo === undefined || !Number.isFinite(n) ? null : n,
+                        // retaken after the leader QR (read-only once taken)
+                        ...(img.editedBy && typeof img.editedBy === 'object' ? { editedBy: { username: String(img.editedBy.username || '').slice(0, 60), name: String(img.editedBy.name || '').slice(0, 80) } } : {})
+                    });
+                    // old reports read one URL: the first machine's photo
+                    if (!uploadedImageURLs[legacyField]) uploadedImageURLs[legacyField] = publicUrl;
+                } else if (legacyField) {
+                    uploadedImageURLs[legacyField] = publicUrl;
+                }
                 // 材料ラベル is now handled by the new multi-photo system below
                 
                 console.log(`✅ Cycle check image uploaded: ${img.label} -> ${publicUrl}`);
@@ -4684,7 +4788,7 @@ app.post('/submitToDCP', async (req, res) => {
                     .filter(photo => photo.maintenanceRecordId === record.id)
                     .map(photo => photo.url);
                 
-                return {
+                const out = {
                     id: record.id,
                     startTime: record.startTime,
                     endTime: record.endTime,
@@ -4692,6 +4796,18 @@ app.post('/submitToDCP', async (req, res) => {
                     timestamp: record.timestamp,
                     photos: recordPhotos // Array of Firebase URLs
                 };
+                // Blade replacement (CNC tablets): which heads/blades
+                if (record.type === 'bladeReplacement') {
+                    out.type = 'bladeReplacement';
+                    if (Array.isArray(record.blades)) {
+                        out.blades = record.blades
+                            .filter(b => b && b.head)
+                            .map(b => ({ head: String(b.head), bladeId: String(b.bladeId || ''), bladeName: String(b.bladeName || '') }));
+                    }
+                }
+                // Paired tablet: which machine(s) this record is for (blade replacement or Other repair)
+                if (Array.isArray(record.machines) && record.machines.length) out.machines = record.machines.map(String);
+                return out;
             }),
             totalMinutes: formData.Maintenance_Data?.totalMinutes || 0,
             totalHours: formData.Maintenance_Data?.totalHours || 0
@@ -4780,6 +4896,18 @@ app.post('/submitToDCP', async (req, res) => {
             });
         }
 
+        // machines stopped during the run (DCP "machine broken down": leader approved, or reported in the planner)
+        const machineStops = Array.isArray(formData.Cycle_Checks_Stopped) ? formData.Cycle_Checks_Stopped
+            .filter(s => s && s.machine)
+            .map(s => ({
+                machine: String(s.machine), reason: String(s.reason || ''), comment: String(s.comment || ''),
+                source: s.source === 'planner' ? 'planner' : 'tablet',
+                timeStamp: s.timeStamp || null, cycleNo: s.cycleNo == null ? null : Number(s.cycleNo),
+                approvedBy: s.approvedBy || null, resumedAt: s.resumedAt || null, resumedBy: s.resumedBy || null
+            })) : [];
+        delete formData.Cycle_Checks_Stopped;
+        if (machineStops.length) cycleChecks.stopped = machineStops;
+        if (hasPerMachineChecks || machineStops.length) uploadedImageURLs["Cycle_Checks"] = cycleChecks;
         console.log(`🔍 Final uploadedImageURLs object:`, uploadedImageURLs);
 
         // 3. Prepare pressDB data (exclude inspection fields and other kensaDB-specific data)
@@ -4855,6 +4983,7 @@ app.post('/submitToDCP', async (req, res) => {
         delete pressDBData.images;
         delete pressDBData.maintenanceImages;
         delete pressDBData.Counters; // Counters are only for kensaDB, not pressDB
+        delete pressDBData.Oze_Kensa; // OZE kensa add-on data, kensaDB only
         delete pressDBData.isToggleChecked; // This is just a UI state flag, not data to store
         
         // Remove inspection-specific fields from pressDB (these belong only in kensaDB)
@@ -4910,7 +5039,7 @@ app.post('/submitToDCP', async (req, res) => {
                 背番号: formData.背番号,
                 工場: formData.工場,
                 Total: Total_KensaDB,
-                Worker_Name: formData.Inspector_Name || formData.Worker_Name, // Use Inspector_Name if available, fallback to Worker_Name
+                Worker_Name: formData.Inspector_Name || formData.Inspection_Name || formData.Worker_Name, // inspector: Inspector_Name (SCNA pages) or Inspection_Name (DCP interactive), fallback to Worker_Name
                 Process_Quantity: formData.Total, // kensaDB Process_Quantity = production Total (already minus production defects)
                 Remaining_Quantity: formData.Inspection_Good_Total || formData.Total,
                 Date: formData.Inspection_Date || formData.Date, // Use Inspection_Date if available
@@ -4932,6 +5061,13 @@ app.post('/submitToDCP', async (req, res) => {
                 Total_Work_Hours: formData.Total_Work_Hours,
                 createdAt: new Date().toISOString() // Add server timestamp
             };
+
+            // OZE kensa (DCP interactive OZE kensa.js, non-SCNA only): dynamic kensa defects instead of counter-1..12,
+            // and only the part of the run that inline kensa did not record (teleport / 検査 checkbox after inline).
+            if (formData.Oze_Kensa && typeof formData.Oze_Kensa === "object" && formData.工場 !== "SCNA") {
+                try { await _ozeDcpKensaFields(kensaDBData, formData, database); }
+                catch (e) { console.error("OZE kensa fields on /submitToDCP (record saved without them):", e); }
+            }
 
             // Check for correction_needed doc before inserting (prevents duplicate on re-submit)
             const _dcpExistingCorrection = await kensaDB.findOne({
@@ -4970,6 +5106,12 @@ app.post('/submitToDCP', async (req, res) => {
             }
             _invalidateFinancialsCache('kensaDB insert (DCP)');
             _invalidateFactoryOverviewCache('kensaDB insert (DCP)');
+        }
+
+        // OZE: a kensa record of this run saved with its count pending (DCP was silent) gets the real count now
+        if (formData.Run_ID && formData.工場 && formData.工場 !== "SCNA") {
+            try { await _ozeReconcilePending(formData.工場, String(formData.Run_ID), pressDBData.Total, pressResult.insertedId); }
+            catch (e) { console.warn("OZE kensa: pending reconcile on /submitToDCP failed", e.message); }
         }
 
         // 6. Send success response
@@ -12183,6 +12325,23 @@ app.post('/api/analytics-data', async (req, res) => {
             }
           })(),
 
+          // Dynamic defect list (不良管理) records keep their defects in Defects: [{ id, jp, en, count }] instead of
+          // Counters / fixed fields: totals per defect id, merged with the fixed breakdown by name on the frontend.
+          dynamicDefects: [
+            { $match: { Defects: { $type: "array" } } },
+            { $unwind: "$Defects" },
+            { $group: {
+                _id: "$Defects.id",
+                jp: { $first: "$Defects.jp" },
+                en: { $first: "$Defects.en" },
+                count: { $sum: { $convert: { input: "$Defects.count", to: "double", onError: 0, onNull: 0 } } }
+            } },
+            { $match: { count: { $gt: 0 } } },
+            { $sort: { count: -1 } },
+            { $limit: 100 },
+            { $project: { _id: 0, id: "$_id", jp: 1, en: 1, count: 1 } }
+          ],
+
           // Per-factory per-背番号 counter breakdown (kensaDB only — used by Top 5 Defects per Factory chart)
           factoryCountersByModel: collectionName === 'kensaDB' ? [
             {
@@ -12402,6 +12561,7 @@ app.post('/api/analytics-data', async (req, res) => {
         workerStats: [],
         equipmentStats: [],
         defectAnalysis: [{}],
+        dynamicDefects: [],
         factoryCountersByModel: [],
         temperatureTrend: climateData.temperatureTrend || [],
         humidityTrend: climateData.humidityTrend || [],
@@ -12960,6 +13120,8 @@ app.post("/login", async (req, res) => {
       工場: assignedFactories,
       department: user.department || user.部署 || "",
       部署: user.部署 || user.department || "",
+      // freyaAdmin2 session token (Chatwork panel); null until JWT_SECRET is set
+      token: require("./chatwork").issueAdminToken(user),
     });
   } catch (err) {
     console.error("Login error:", err);
@@ -13573,9 +13735,12 @@ async function computeLiveProduction(factory, date) {
 // POST /api/defects/ack { factory, date, machine, 背番号, sessionID, ng, pieces, pct, defects, by, role }
 //   An admin acknowledged a machine's NG alert -> Sasaki_Coating_MasterDB.freyaAdmin2Logs (who / when / what it was).
 //   The same collection also holds the Daily Report comments / checks (dailyReports.js), told apart by `type`.
+// GET  /api/defects/live/alerts?date=2026-12-08
+//   -> { alerts: [{ factory, machine, 背番号, sessionID, worker, pieces, ng, pct, defects, ack, ackCount }], rule }
+//   Every factory's machines whose alert is on right now (freyaAdmin2 top-bar bell). Factories = those with tablet logs that day.
 // Alert: NG >= 3% of the run's pieces and at least 5 NG. After an acknowledgement it stays quiet for that run (session)
-// unless NG grows by 3+ or the % rises by 1 point more.
-const DEFECT_ALERT_RULE = { pct: 3, minNg: 5, realertNg: 3, realertPct: 1 };
+// until the % is 3 points above the % that was acknowledged (acked at 3.4% -> again at 6.4%, acked there -> again at 9.4%).
+const DEFECT_ALERT_RULE = { pct: 3, minNg: 5, realertPct: 3 };
 const DEFECT_ACK_COLLECTION = 'freyaAdmin2Logs';
 const LIVE_DEFECTS_TTL_MS = 5000;
 const liveDefectsCache = new Map(); // key -> { at, promise }
@@ -13672,8 +13837,7 @@ async function computeLiveDefects(factory, date) {
         const over = pct != null && pct >= DEFECT_ALERT_RULE.pct && ng >= DEFECT_ALERT_RULE.minNg;
         const mine = acks.filter((a) => a.machine === id && a.sessionID === v.sessionID);
         const last = mine[0] || null;
-        const stillAcked = !!last && ng < (Number(last.ng) || 0) + DEFECT_ALERT_RULE.realertNg
-            && (pct == null || pct < (Number(last.pct) || 0) + DEFECT_ALERT_RULE.realertPct);
+        const stillAcked = !!last && (pct == null || pct < (Number(last.pct) || 0) + DEFECT_ALERT_RULE.realertPct);
         const pub = (a) => ({ by: a.by, role: a.role || '', at: a.at, ng: a.ng, pct: a.pct, pieces: a.pieces });
         machines.push({
             machine: id, 背番号: v.sebanggo, sessionID: v.sessionID, worker: sess.worker, defectsPerMachine: !!perMachine,
@@ -13685,23 +13849,51 @@ async function computeLiveDefects(factory, date) {
     return { machines, rule: DEFECT_ALERT_RULE };
 }
 
+function cachedLiveDefects(factory, date) {
+    const cacheKey = `${factory}|${date}`;
+    const hit = liveDefectsCache.get(cacheKey);
+    if (hit && Date.now() - hit.at < LIVE_DEFECTS_TTL_MS) return hit.promise;
+    const promise = computeLiveDefects(factory, date);
+    liveDefectsCache.set(cacheKey, { at: Date.now(), promise });
+    promise.catch(() => { if (liveDefectsCache.get(cacheKey)?.promise === promise) liveDefectsCache.delete(cacheKey); });
+    if (liveDefectsCache.size > 50) {
+        for (const [k, v] of liveDefectsCache) if (Date.now() - v.at > LIVE_DEFECTS_TTL_MS * 4) liveDefectsCache.delete(k);
+    }
+    return promise;
+}
+
 app.get('/api/defects/live', async (req, res) => {
     try {
         const factory = String(req.query.factory || '');
         const date = String(req.query.date || '');
         if (!factory || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ success: false, error: 'factory and date are required' });
-        const cacheKey = `${factory}|${date}`;
-        const hit = liveDefectsCache.get(cacheKey);
-        if (hit && Date.now() - hit.at < LIVE_DEFECTS_TTL_MS) return res.json({ success: true, data: await hit.promise });
-        const promise = computeLiveDefects(factory, date);
-        liveDefectsCache.set(cacheKey, { at: Date.now(), promise });
-        promise.catch(() => { if (liveDefectsCache.get(cacheKey)?.promise === promise) liveDefectsCache.delete(cacheKey); });
-        if (liveDefectsCache.size > 50) {
-            for (const [k, v] of liveDefectsCache) if (Date.now() - v.at > LIVE_DEFECTS_TTL_MS * 4) liveDefectsCache.delete(k);
-        }
-        res.json({ success: true, data: await promise });
+        res.json({ success: true, data: await cachedLiveDefects(factory, date) });
     } catch (error) {
         console.error('Error computing live defects:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+app.get('/api/defects/live/alerts', async (req, res) => {
+    try {
+        const date = String(req.query.date || '');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ success: false, error: 'date is required' });
+        // aggregate, not distinct: the Mongo client runs with apiStrict (distinct is not in API v1)
+        const factories = (await client.db('submittedDB').collection('tabletLogDB')
+            .aggregate([{ $match: { Date: date } }, { $group: { _id: '$工場' } }]).toArray())
+            .map((g) => String(g._id || '').trim()).filter(Boolean);
+        const results = await Promise.all(factories.map((f) => cachedLiveDefects(f, date).then((d) => [f, d]).catch(() => [f, null])));
+        const alerts = [];
+        results.forEach(([factory, d]) => {
+            (d?.machines || []).filter((m) => m.alert).forEach((m) => alerts.push({
+                factory, machine: m.machine, 背番号: m.背番号, sessionID: m.sessionID, worker: m.worker,
+                pieces: m.pieces, ng: m.ng, pct: m.pct, defects: m.defects, ack: m.ack, ackCount: (m.acks || []).length,
+            }));
+        });
+        alerts.sort((a, b) => (b.pct || 0) - (a.pct || 0));
+        res.json({ success: true, data: { alerts, rule: DEFECT_ALERT_RULE } });
+    } catch (error) {
+        console.error('Error computing live defect alerts:', error);
         res.status(500).json({ success: false, error: error.message });
     }
 });
@@ -14673,6 +14865,8 @@ function buildDigitalTwinTimelineSegments({
   dayEndMin = 1140,
   extraBreaks = [],
   extraStops = [],
+  currentModeStartMin = null, // when the current break / maintenance / stop call began (JST minutes)
+  nowMin = null, // JST minutes now: time after it is 'upcoming' (not idle), the segment holding it is marked live
 }) {
   const segments = [];
   const addSegment = (type, sMin, eMin, meta = {}) => {
@@ -14791,6 +14985,20 @@ function buildDigitalTwinTimelineSegments({
       : currentStatus === 'maintenance' ? 'maintenance'
       : currentStatus === 'idle' ? 'idle'
       : 'running';
+    // A break / maintenance / stop call covers only the time since it started, not the whole run:
+    // the run was producing before that (e.g. run 09:00〜, break 12:30〜 → running 09:00-12:30, break 12:30-now).
+    if (actType !== 'running' && actType !== 'idle') {
+      const modeStart = Number.isFinite(currentModeStartMin)
+        ? Math.min(Math.max(currentModeStartMin, cursor), activeRun.endMin)
+        : activeRun.endMin; // start unknown: keep the run as running; the break / stop overlays below still paint it
+      addSegment('running', cursor, modeStart, {
+        sebanggo: activeRun.sebanggo,
+        hinban: activeRun.hinban,
+        worker: activeRun.worker,
+        label: activeRun.sebanggo || '稼働中',
+      });
+      cursor = modeStart;
+    }
     addSegment(actType, cursor, activeRun.endMin, {
       sebanggo: activeRun.sebanggo,
       hinban: activeRun.hinban,
@@ -14800,10 +15008,15 @@ function buildDigitalTwinTimelineSegments({
     cursor = activeRun.endMin;
   }
 
+  // Up to now: idle / off as before. After now: 'upcoming' (has not happened yet, so not idle and not in the uptime %;
+  // same type name freyaAdmin2 already uses for it).
+  const hasNow = Number.isFinite(nowMin) && nowMin >= minShiftStart;
   if (cursor < maxShiftEnd) {
-    addSegment(currentStatus === 'off' ? 'off' : 'idle', cursor, maxShiftEnd, {
+    const pastEnd = hasNow ? Math.min(Math.max(nowMin, cursor), maxShiftEnd) : maxShiftEnd;
+    addSegment(currentStatus === 'off' ? 'off' : 'idle', cursor, pastEnd, {
       label: currentStatus === 'off' ? '停止' : '待機',
     });
+    if (pastEnd < maxShiftEnd) addSegment('upcoming', pastEnd, maxShiftEnd, { label: '' });
   }
 
   // Overlay breaks reported by the tablet (Break started / Break ended). pressDB.Break_Time_Data is usually empty,
@@ -14877,6 +15090,12 @@ function buildDigitalTwinTimelineSegments({
     }
   }
 
+  // The segment going on right now (the dashboard draws it filling up, like a charging battery)
+  if (hasNow) {
+    const live = segments.find((x) => x.type !== 'upcoming' && x.startMin < nowMin && x.endMin >= nowMin);
+    if (live) live.live = true;
+  }
+
   const summary = {
     runningMin: 0,
     idleMin: 0,
@@ -14943,7 +15162,7 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
     const masterDb = client.db(DB_NAME);
     const submittedDb = client.db('submittedDB');
 
-    const [cycleDocs, setsubiDocs, logDocs, pressDocs, goalRows, recentEquipment] = await Promise.all([
+    const [cycleDocs, setsubiDocs, logDocs, pressDocs, goalRows, recentEquipment, planDocs, goalDocs] = await Promise.all([
       masterDb.collection('cycleCountDB').find({ factory }).toArray(),
       masterDb.collection(CHECK_FORM_EQUIPMENT_COLLECTION)
         .find({ 工場: factory, _archived: { $ne: true } })
@@ -14966,6 +15185,16 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
         .aggregate([{ $match: { 工場: factory, Date: { $gte: recentSince } } }, { $group: { _id: '$設備' } }])
         .toArray()
         .then((rows) => rows.map((r) => r._id).filter(Boolean)),
+      // Today's production plan: which machines the goal was planned on (the goal % counts only those)
+      submittedDb.collection('productionPlansDB')
+        .find({ factory, date: productionDate })
+        .project({ 'products.equipment': 1, 'products.goalId': 1, 'products.背番号': 1, 'products.quantity': 1 })
+        .toArray(),
+      // The goals behind `goal` (for the "how was this calculated" pop-up)
+      submittedDb.collection('productionGoalsDB')
+        .find({ factory, date: productionDate })
+        .project({ 背番号: 1, 品番: 1, targetQuantity: 1 })
+        .toArray(),
     ]);
     const recentlyUsedIds = new Set(recentEquipment.flatMap((e) => splitDigitalTwinEquipment(e)));
 
@@ -15338,6 +15567,16 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
         runs: completedRuns,
         activeRun,
         currentStatus: status,
+        nowMin: (() => { const d = new Date(nowMs + DIGITAL_TWIN_JST_OFFSET_MS); return d.getUTCHours() * 60 + d.getUTCMinutes(); })(),
+        currentModeStartMin: (() => {
+          const ms = status === 'break' ? m.breakAt
+            : status === 'maintenance' ? m.maintenanceAt
+            : status === 'stopCall' ? m.stopCallAt
+            : null;
+          if (!ms) return null;
+          const d = new Date(ms + DIGITAL_TWIN_JST_OFFSET_MS);
+          return d.getUTCHours() * 60 + d.getUTCMinutes();
+        })(),
         dayStartMin: 480,
         dayEndMin: 1140,
         extraBreaks: (m.breakIntervals || []).map((b) => {
@@ -15454,6 +15693,25 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
       r.pair.completedRuns = r.completedRuns.length >= partner.completedRuns.length ? r.completedRuns : partner.completedRuns;
     });
 
+    // A pair running together is one job, but each machine's timeline comes from its OWN cycle counter: when one
+    // counter is dead or stalls (OZNC03's last cycle was 2026-10-21) that machine shows idle while the pair runs.
+    // Both machines show the timeline of the one whose counter really counts (more running minutes today).
+    const sharedTimelineDone = new Set();
+    results.forEach((r) => {
+      if (!r.pair?.together || sharedTimelineDone.has(r.id)) return;
+      const partner = results.get(r.pair.partner);
+      if (!partner || !partner.pair?.together) return;
+      sharedTimelineDone.add(r.id);
+      sharedTimelineDone.add(partner.id);
+      const runMin = (x) => Number(x.timelineSummary?.runningMin) || 0;
+      const [best, other] = runMin(partner) > runMin(r) ? [partner, r] : [r, partner];
+      if (runMin(best) <= runMin(other)) return; // same picture already
+      other.ownTimelineSummary = other.timelineSummary; // the machine's own counter view, kept for debugging
+      other.timeline = best.timeline.map((seg) => ({ ...seg }));
+      other.timelineSummary = { ...best.timelineSummary };
+      other.timelineFrom = best.id;
+    });
+
     const machineList = [...results.values()]
       .map(({ _sessionEquipment, ...rest }) => rest)
       .sort((a, b) => a.id.localeCompare(b.id));
@@ -15492,6 +15750,19 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
       idleThresholdMinutes: DIGITAL_TWIN_IDLE_MS / 60000,
       hasCycleSensors: machineList.some((m) => m.hasCycleSensor),
       goal: goalRows[0]?.target || 0,
+      // Machines in today's plan ("OZNC01,OZNC18" -> both); empty = no plan with machines -> the UI counts every machine
+      plannedMachines: [...new Set(planDocs.flatMap((p) => (p.products || [])
+        .flatMap((x) => String(x.equipment || '').split(',').map((id) => id.trim().toUpperCase()).filter(Boolean))))].sort(),
+      // Each goal + the machine(s) the plan put it on: [{ 背番号, 品番, target, machines: [{ equipment, quantity }] }]
+      goalItems: goalDocs.map((g) => {
+        const id = String(g._id);
+        const slots = planDocs.flatMap((p) => (p.products || []).filter((x) => (x.goalId ? String(x.goalId) === id : x.背番号 === g.背番号)));
+        const t = Number(g.targetQuantity);
+        return {
+          背番号: g.背番号 || '', 品番: g.品番 || '', target: Number.isFinite(t) ? t : 0,
+          machines: slots.map((x) => ({ equipment: String(x.equipment || ''), quantity: Number(x.quantity) || 0 })),
+        };
+      }).sort((a, b) => String(a.背番号).localeCompare(String(b.背番号), 'ja', { numeric: true })),
       machines: machineList,
     });
   } catch (error) {
@@ -16707,6 +16978,8 @@ app.post("/createWorker", async (req, res) => {
       Picture: Picture || "",
       createdAt: new Date()
     };
+    // OZE kensa: new staff -> every inspection needs a 再検査 (sai kensa). Optional, boolean only.
+    if (typeof req.body.needsSaiKensa === "boolean") workerData.needsSaiKensa = req.body.needsSaiKensa;
 
     // Insert worker
     await workerDB.insertOne(workerData);
@@ -16739,6 +17012,8 @@ app.post("/updateWorker", async (req, res) => {
       ...(idNumber !== undefined && { "ID number": idNumber }),
       ...(部署 !== undefined && { 部署 }),
       ...(Picture !== undefined && { Picture }),
+      // OZE kensa new-staff flag (optional, boolean only)
+      ...(typeof req.body.needsSaiKensa === "boolean" && { needsSaiKensa: req.body.needsSaiKensa }),
       updatedAt: new Date()
     };
 
@@ -17555,7 +17830,7 @@ app.post('/defectDefinitions', async (req, res) => {
 
 // ---- Defect master + per-process lists + per-model differences (不良管理) ----
 // MasterDB collections:
-//   defectCatalog            { id, jp, en, system?, deleted, createdAt, updatedAt, updatedBy }
+//   defectCatalog            { id, jp, en, pt?, system?, deleted, createdAt, updatedAt, updatedBy }   (pt = Portuguese)
 //   processDefectDefinitions { process, items: [id], updatedAt, updatedBy }   (base list, その他 last)
 //   modelDefectOverrides     { process, model, sources?: ['base'|setId], hidden: [id], extras: [id], updatedAt, updatedBy }
 //   defectSets               { id, name, items: [id], createdAt, updatedAt, updatedBy }  (shared across processes)
@@ -17696,7 +17971,7 @@ function resolveDefectList(baseIds, override, catalogById, setsById = new Map())
   return ids
     .map(id => catalogById.get(id))
     .filter(it => it && (it.id === DEFECT_OTHER_ID || !it.deleted))
-    .map(it => ({ id: it.id, jp: it.jp, en: it.en || '' }));
+    .map(it => ({ id: it.id, jp: it.jp, en: it.en || '', pt: it.pt || '' }));
 }
 
 function _isEmptyOverride(sources, hidden, extras) {
@@ -17719,7 +17994,7 @@ app.get('/defectCatalog', async (req, res) => {
   }
 });
 
-// POST /defectCatalog — { action: 'create'|'update'|'delete'|'restore', id?, jp?, en?, username }
+// POST /defectCatalog — { action: 'create'|'update'|'delete'|'restore', id?, jp?, en?, pt?, username }
 app.post('/defectCatalog', async (req, res) => {
   const { action, id } = req.body || {};
   const username = _defectUsername(req);
@@ -17739,9 +18014,10 @@ app.post('/defectCatalog', async (req, res) => {
     if (action === 'create') {
       const jp = _cleanDefectName(req.body.jp);
       const en = _cleanDefectName(req.body.en);
+      const pt = _cleanDefectName(req.body.pt);
       const problem = await checkName(jp);
       if (problem) return res.status(400).json({ error: problem });
-      const item = { id: _newDefectId(), jp, en, deleted: false, createdAt: now, updatedAt: now, updatedBy: username };
+      const item = { id: _newDefectId(), jp, en, pt, deleted: false, createdAt: now, updatedAt: now, updatedBy: username };
       await colls.catalog.insertOne({ ...item });
       return res.json({ success: true, item });
     }
@@ -17753,9 +18029,11 @@ app.post('/defectCatalog', async (req, res) => {
     if (action === 'update') {
       const jp = current.system ? current.jp : _cleanDefectName(req.body.jp);
       const en = _cleanDefectName(req.body.en);
+      // pt left out of the request (an older admin page) keeps the stored Portuguese name
+      const pt = req.body.pt === undefined ? (current.pt || '') : _cleanDefectName(req.body.pt);
       const problem = current.system ? '' : await checkName(jp, id);
       if (problem) return res.status(400).json({ error: problem });
-      await colls.catalog.updateOne({ id }, { $set: { jp, en, updatedAt: now, updatedBy: username } });
+      await colls.catalog.updateOne({ id }, { $set: { jp, en, pt, updatedAt: now, updatedBy: username } });
     } else if (action === 'delete') {
       await colls.catalog.updateOne({ id }, { $set: { deleted: true, deletedAt: now, updatedAt: now, updatedBy: username } });
     } else if (action === 'restore') {
@@ -29472,6 +29750,1418 @@ app.post("/api/scna-boxes", async (req, res) => {
   } catch (error) {
     console.error("❌ Error saving SCNA box:", error);
     res.status(500).json({ error: "Failed to save box", details: error.message });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// OZE box IDs (小瀬 / non-SCNA DCP interactive). OZE has NO work orders, so the ID is always
+// <背番号>-<YYYYMMDD JST>-B<seq>, from its own counter (ozeBoxCounters) in its own collection (ozeBoxDB);
+// SCNA's scnaBoxDB is not touched. One label print = one box. boxUid comes from the tablet, so a retry
+// of the same print returns the same box instead of making a second one.
+// ---------------------------------------------------------------------------
+let _ozeBoxIndexesReady = false;
+async function _ensureOzeBoxIndexes() {
+  if (_ozeBoxIndexesReady) return;
+  const col = client.db(DB_NAME).collection("ozeBoxDB");
+  await col.createIndex({ boxUid: 1 }, { unique: true });
+  await col.createIndex({ boxId: 1 }, { unique: true });
+  await col.createIndex({ runId: 1 });
+  await col.createIndex({ 背番号: 1, printedAt: -1 });
+  _ozeBoxIndexesReady = true;
+}
+const _OZE_BOX_FIELDS = [
+  "runId", "背番号", "品番", "モデル", "machines", "factory", "worker", "printedAt", "qtyLabel", "lots", "productionLot",
+  "qtyFull", "partial", "sparePieces"
+];
+
+app.post("/api/oze-boxes", async (req, res) => {
+  try {
+    const body = req.body || {};
+    const boxUid = String(body.boxUid || "").trim();
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(boxUid)) return res.status(400).json({ error: "boxUid is required (8-64 letters, numbers, _ or -)" });
+    const sebanggo = String(body.背番号 || "").trim();
+    if (!sebanggo) return res.status(400).json({ error: "背番号 is required" });
+    if (body.lots !== undefined && !Array.isArray(body.lots)) return res.status(400).json({ error: "lots must be an array" });
+    // Optional kensa stage (OZE kensa interactive prints the box itself; see "OZE KENSA" section). Without it the
+    // box is a press print, exactly as before, plus stages:[press] and kensaStatus 'none'.
+    let kensaStage = null;
+    if (body.stage !== undefined && body.stage !== null) {
+      kensaStage = _ozeSanitizeStage(body.stage);
+      if (!kensaStage) return res.status(400).json({ error: "stage is invalid (needs stageUid, process, worker, sessionId)" });
+      if (kensaStage.process !== "kensa") return res.status(400).json({ error: "a new box can only carry a kensa stage" });
+    }
+
+    await client.connect();
+    await _ensureOzeBoxIndexes();
+    const db = client.db(DB_NAME);
+    const col = db.collection("ozeBoxDB");
+
+    const existing = await col.findOne({ boxUid });
+    if (existing) return res.json({ ...existing, existing: true });
+    if (kensaStage) await _ozeApplyStageRules(kensaStage, null);   // layout from the inspector's new-staff flag
+
+    const ymd = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10).replace(/-/g, "");
+    const key = `${sebanggo}-${ymd}`.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 60);
+    const counter = await db.collection("ozeBoxCounters").findOneAndUpdate(
+      { _id: key }, { $inc: { seq: 1 } }, { upsert: true, returnDocument: "after" }
+    );
+    const seq = (counter && (counter.value ? counter.value.seq : counter.seq)) || 1;
+
+    const doc = { boxId: `${key}-B${String(seq).padStart(3, "0")}`, boxUid, seq };
+    for (const f of _OZE_BOX_FIELDS) if (body[f] !== undefined) doc[f] = body[f];
+    doc.lots = Array.isArray(doc.lots) ? doc.lots : [];
+    doc.createdAt = new Date().toISOString();
+    // Traceability chain (additive): what happened to this box, process by process
+    doc.stages = [{
+      process: "press", machines: doc.machines || null, worker: doc.worker || null, runId: doc.runId || null,
+      qty: kensaStage ? null : (doc.qtyLabel !== undefined ? doc.qtyLabel : null), lots: doc.lots,
+      at: doc.printedAt || doc.createdAt
+    }];
+    // old stock without a box ID, labelled by solo kensa: origin unknown, so the chain starts with 'stock', not a press print
+    if (body.legacyStock === true && kensaStage) {
+      doc.legacyStock = true;
+      doc.stages[0] = { process: "stock", machines: null, worker: null, runId: null, qty: doc.qtyLabel !== undefined ? doc.qtyLabel : null, lots: [], at: doc.printedAt || doc.createdAt };
+    }
+    doc.kensaStatus = "none";
+    doc.labelVersion = 1;
+    if (kensaStage) {
+      kensaStage.at = kensaStage.at || doc.printedAt || doc.createdAt;
+      doc.stages.push(kensaStage);
+      doc.kensaStatus = kensaStage.kensaStatusAfter;
+      doc.layout = kensaStage.layout;
+      delete kensaStage.kensaStatusAfter;
+    } else {
+      doc.layout = "press";
+    }
+
+    try {
+      await col.insertOne(doc);
+    } catch (e) {
+      if (e && e.code === 11000) {   // same boxUid arrived twice at once: return the first
+        const again = await col.findOne({ boxUid });
+        if (again) return res.json({ ...again, existing: true });
+      }
+      throw e;
+    }
+    // Spare scanned from another box's label: note on that box where its pieces went (the tablet warns when
+    // the same box label is scanned as spare again). Best effort: the new box is already saved.
+    const fromBoxes = doc.lots.filter(l => l && l.source === "spare" && l.sourceBoxId && l.sourceBoxId !== doc.boxId);
+    for (const l of fromBoxes) {
+      try {
+        await col.updateOne({ boxId: String(l.sourceBoxId) },
+          { $push: { usedAsSpare: { intoBoxId: doc.boxId, pieces: Number(l.pieces) || 0, at: doc.printedAt || doc.createdAt } } });
+      } catch (e) { console.warn("OZE box: could not mark spare source", l.sourceBoxId, e.message); }
+    }
+    res.status(201).json(doc);
+  } catch (error) {
+    console.error("❌ Error saving OZE box:", error);
+    res.status(500).json({ error: "Failed to save box", details: error.message });
+  }
+});
+
+app.get("/api/oze-boxes/:boxId", async (req, res) => {
+  try {
+    await client.connect();
+    const doc = await client.db(DB_NAME).collection("ozeBoxDB").findOne({ boxId: String(req.params.boxId || "").trim() });
+    if (!doc) return res.status(404).json({ error: "Box not found" });
+    res.json(doc);
+  } catch (error) {
+    res.status(500).json({ error: "Failed to load box", details: error.message });
+  }
+});
+
+// ?runId=… (all boxes of one run, in print order) or ?背番号=… (latest first)
+app.get("/api/oze-boxes", async (req, res) => {
+  try {
+    const runId = String(req.query.runId || "").trim();
+    const sebanggo = String(req.query.背番号 || "").trim();
+    if (!runId && !sebanggo) return res.status(400).json({ error: "runId or 背番号 is required" });
+    await client.connect();
+    const filter = runId ? { runId } : { 背番号: sebanggo };
+    const list = await client.db(DB_NAME).collection("ozeBoxDB").find(filter)
+      .sort(runId ? { printedAt: 1, seq: 1 } : { printedAt: -1 }).limit(500).toArray();
+    res.json(list);
+  } catch (error) {
+    res.status(500).json({ error: "Failed to list boxes", details: error.message });
+  }
+});
+
+// ==== OZE KENSA START =======================================================
+// 小瀬 kensa interactive (inline / solo / sai). Plan: docs/kensa-interactive-oze-plan.md.
+// SCNA is refused on every route here; the SCNA kensa routes (/api/kensa-*, /submitToKensaDBInteractive) and the
+// shared /api/machine-assert + machine_state are NOT used or changed. The inline link (cutter <-> kensa tablet) has
+// its own memory store and its own SSE message type 'oze_inline' on /sse/factory/<factory>.
+//   unit  = the cutter page's machines, normalised: "OZNC04,OZNC06" (pair) or "OZNC02" (single)
+//   live  = the cutter's live count, posted by DCP interactive (pieces, cutter NG, good, lots)
+//   kensa = the inline kensa session of that unit (memory + ozeKensaSessionDB, so a dead tablet's work survives a restart)
+// ---------------------------------------------------------------------------
+const OZE_KENSA_STALE_MS = Number(process.env.OZE_KENSA_STALE_MS) || 90 * 1000;   // (env: tests only) no kensa heartbeat for this long -> DCP may "continue where kensa left off"
+const OZE_KENSA_PERSIST_MS = 60 * 1000;        // same snapshot: write lastSeenAt to Mongo at most this often
+const OZE_KENSA_KINDS = ["inline", "solo", "dcp", "sai"];
+const _ozeInline = new Map();                  // factory -> Map(unit -> { live, kensa, handover })
+
+function _ozeUnit(machines) {
+  const list = (Array.isArray(machines) ? machines : String(machines || "").split(","))
+    .map(m => String(m || "").trim().toUpperCase()).filter(Boolean);
+  return Array.from(new Set(list)).sort().join(",");
+}
+function _ozeFactory(req) {
+  const f = String((req.body && (req.body.factory || req.body.工場)) || req.query.factory || req.query.filter || "").trim();
+  return f;
+}
+function _ozeUnitEntry(factory, unit) {
+  if (!_ozeInline.has(factory)) _ozeInline.set(factory, new Map());
+  const m = _ozeInline.get(factory);
+  if (!m.has(unit)) m.set(unit, { live: null, kensa: null, handover: null });
+  return m.get(unit);
+}
+const _ozeStr = (v, n = 60) => String(v == null ? "" : v).slice(0, n);
+const _ozeNum = (v) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0; };
+function _ozeDefects(arr) {
+  return (Array.isArray(arr) ? arr : []).slice(0, 60).map(d => ({
+    id: _ozeStr(d && d.id, 40), jp: _ozeStr(d && d.jp, 60), en: _ozeStr(d && d.en, 60), count: _ozeNum(d && d.count)
+  })).filter(d => d.id && d.count > 0);
+}
+function _ozeWorkers(v) {
+  return (Array.isArray(v) ? v : String(v || "").split(/[,、]/)).map(s => String(s || "").trim()).filter(Boolean).slice(0, 6);
+}
+
+// Cutter live count. Bounded and re-typed, so a bad payload can never bloat the SSE stream.
+function _ozeSanitizeLive(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  return {
+    runId: _ozeStr(raw.runId, 80), 背番号: _ozeStr(raw.背番号, 40), 品番: _ozeStr(raw.品番, 60), worker: _ozeStr(raw.worker, 60),
+    pieces: _ozeNum(raw.pieces), cutterNG: _ozeNum(raw.cutterNG), good: _ozeNum(raw.good),
+    source: ["listener", "manual", "none"].includes(raw.source) ? raw.source : "none",
+    lots: (Array.isArray(raw.lots) ? raw.lots : []).slice(0, 20).map(l => ({
+      machine: _ozeStr(l && l.machine, 20), lotNumber: _ozeStr(l && l.lotNumber, 60), pieces: _ozeNum(l && l.pieces)
+    })),
+    // listener readings (cycles_total per machine) behind this count: the kensa tablet counts on from them while the cutter tablet sleeps
+    cycles: (Array.isArray(raw.cycles) ? raw.cycles : []).slice(0, 4).map(c => ({
+      machine: _ozeStr(c && c.machine, 20),
+      total: Number.isFinite(Number(c && c.total)) && Number(c.total) >= 0 ? Math.floor(Number(c.total)) : null,
+      pc: Number.isFinite(Number(c && c.pc)) && Number(c.pc) > 0 && Number(c.pc) <= 1000 ? Number(c.pc) : null,
+      ip: /^[A-Za-z0-9.-]{1,64}$/.test(String((c && c.ip) || "")) ? String(c.ip) : null,
+      port: Number.isInteger(Number(c && c.port)) && Number(c.port) > 0 && Number(c.port) < 65536 ? Number(c.port) : null
+    })).filter(c => c.machine && c.total != null && c.pc != null && c.ip),
+    // machines without a live count (miniPC broken / off): their pieces come only with the shots typed on DCP
+    manual: (Array.isArray(raw.manual) ? raw.manual : []).slice(0, 4).map(m => _ozeStr(m, 20)).filter(Boolean),
+    // spare added on the cutter tablet for this run (not yet in a DCP box): the inline kensa takes it into its next label
+    spare: (Array.isArray(raw.spare) ? raw.spare : []).slice(0, 30).map(x => ({
+      id: _ozeStr(x && x.id, 40), pieces: _ozeNum(x && x.pieces), lotNumber: _ozeStr(x && x.lotNumber, 60),
+      sourceBoxId: _ozeStr(x && x.sourceBoxId, 80) || null, worker: _ozeStr(x && x.worker, 60), at: _ozeStr(x && x.at, 40)
+    })).filter(x => x.id && x.pieces > 0),
+    at: Date.now()
+  };
+}
+// Kensa tablet snapshot: enough to write its kensaDB record if the tablet dies (dead-tablet teleport).
+function _ozeSanitizeSnapshot(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  return {
+    runId: _ozeStr(raw.runId, 80), 背番号: _ozeStr(raw.背番号, 40), 品番: _ozeStr(raw.品番, 60), モデル: _ozeStr(raw.モデル, 40),
+    workers: _ozeWorkers(raw.workers), timeStart: _ozeStr(raw.timeStart, 8), date: _ozeStr(raw.date, 10),
+    received: _ozeNum(raw.received), good: _ozeNum(raw.good), ngTotal: _ozeNum(raw.ngTotal), defects: _ozeDefects(raw.defects),
+    corrections: _ozeDefects(raw.corrections),
+    boxes: (Array.isArray(raw.boxes) ? raw.boxes : []).slice(0, 100).map(b => ({
+      boxId: _ozeStr(b && b.boxId, 80), qty: _ozeNum(b && b.qty), partial: !!(b && b.partial), layout: _ozeStr(b && b.layout, 12)
+    })).filter(b => b.boxId),
+    spare: _ozeNum(raw.spare), carriedUnboxed: _ozeNum(raw.carriedUnboxed), lots: (Array.isArray(raw.lots) ? raw.lots : []).slice(0, 20).map(l => _ozeStr(l, 60)).filter(Boolean),
+    comment: _ozeStr(raw.comment, 300),
+    // cutter spare the kensa took: { id, boxId, printed } (printed false = waiting for kensa's next label) -> DCP marks it 「→ 検査」
+    dcpSpare: (Array.isArray(raw.dcpSpare) ? raw.dcpSpare : []).slice(0, 60).map(x => ({
+      id: _ozeStr(x && x.id, 40), boxId: (x && x.boxId) ? _ozeStr(x.boxId, 80) : null, printed: !!(x && x.printed)
+    })).filter(x => x.id)
+  };
+}
+function _ozeKensaView(k) {
+  if (!k) return null;
+  const ageMs = Date.now() - (k.lastSeen || 0);
+  return {
+    sessionId: k.sessionId, workers: k.workers || [], needsSai: !!k.needsSai, status: k.status, startedAt: k.startedAt,
+    lastSeen: k.lastSeen, ageMs, stale: k.status === "open" && ageMs >= OZE_KENSA_STALE_MS, snapshot: k.snapshot || null
+  };
+}
+function _ozeUnitView(factory, unit) {
+  const e = (_ozeInline.get(factory) || new Map()).get(unit) || { live: null, kensa: null, handover: null };
+  const kensa = e.kensa && e.kensa.status === "open" ? _ozeKensaView(e.kensa) : null;
+  return { type: "oze_inline", factory, unit, live: e.live, ended: e.ended || null, kensa, inlineActive: !!(kensa && !kensa.stale), handover: e.handover, handback: e.handback || null, serverNow: Date.now() };
+}
+// What earlier kensa records of one run already took (inline parts, DCP parts given back, mid-run submits):
+// pieces received, NG and the defects by id. The next inspector of the run starts after these (hand-over both ways).
+async function _ozeRunTaken(factory, runId) {
+  const out = { runId: runId || null, qty: 0, ng: 0, defects: [], ids: [] };
+  if (!runId) return out;
+  const recs = await client.db("submittedDB").collection("kensaDB").find(
+    { Source_Run_ID: runId, 工場: factory, Kensa_Type: { $in: ["inline", "teleport", "dcp"] } },
+    { projection: { Process_Quantity: 1, Total_NG: 1, Defects: 1 } }).toArray();
+  const byId = new Map();
+  for (const r of recs) {
+    out.qty += Number(r.Process_Quantity) || 0;
+    out.ng += Number(r.Total_NG) || 0;
+    out.ids.push(String(r._id));
+    for (const d of (Array.isArray(r.Defects) ? r.Defects : [])) {
+      if (!d || !d.id) continue;
+      const x = byId.get(d.id) || { id: d.id, jp: d.jp || d.id, en: d.en || "", count: 0 };
+      x.count += Number(d.count) || 0;
+      byId.set(d.id, x);
+    }
+  }
+  out.defects = Array.from(byId.values()).filter(d => d.count > 0);
+  return out;
+}
+// "Count pending" kensa records (the kensa tablet submitted while DCP was silent: received was an estimate, a leader's
+// manual number or DCP's last count). When the cutter's press record of the run exists (pressDB Run_ID), the NEWEST kensa
+// record of the run, if pending, gets received = press Total − every other kensa part of the run; the estimate is kept.
+// An older pending record (a later kensa part exists) is left as it was (Received_Reconcile_Skipped).
+async function _ozeReconcilePending(factory, runId, pressTotal, pressId) {
+  if (!runId || factory === "SCNA") return null;
+  const col = client.db("submittedDB").collection("kensaDB");
+  const recs = await col.find({ Source_Run_ID: runId, 工場: factory, Kensa_Type: { $in: ["inline", "teleport", "dcp"] } })
+    .sort({ createdAt: 1, _id: 1 }).toArray();
+  if (!recs.some(r => r.Received_Pending)) return null;
+  const last = recs[recs.length - 1], at = new Date().toISOString();
+  let out = null;
+  if (last.Received_Pending) {
+    const others = recs.slice(0, -1).reduce((n, r) => n + (Number(r.Process_Quantity) || 0), 0);
+    const from = Number(last.Process_Quantity) || 0, to = Math.max(0, (Number(pressTotal) || 0) - others);
+    await col.updateOne({ _id: last._id, Received_Pending: true }, {
+      $set: { Process_Quantity: to, Total: Math.max(0, to - (Number(last.Total_NG) || 0)), Received_Pending: false, Received_Estimate: from,
+        Received_Reconciled: { at, pressId: pressId ? String(pressId) : null, from, to } }
+    });
+    out = { recordId: String(last._id), from, to };
+  }
+  const older = recs.filter(r => r.Received_Pending && r._id !== last._id).map(r => r._id);
+  if (older.length) await col.updateMany({ _id: { $in: older } }, { $set: { Received_Pending: false, Received_Reconcile_Skipped: at } });
+  return out;
+}
+// Carried defects taken back on the next tablet of the run (− on a carried count): corrections [{id, jp, en, count}]
+// lower that defect in the earlier kensa records of the run (newest first): Defects[].count − n, Total_NG − n, Total + n,
+// and an audit entry Defect_Corrections {id, jp, count:-n, by, at, byRecordId}. Returns what was applied.
+async function _ozeApplyCorrections(factory, runId, corrections, by, byRecordId, excludeId) {
+  const list = _ozeDefects(corrections);
+  if (!runId || !list.length) return [];
+  const col = client.db("submittedDB").collection("kensaDB");
+  const q = { Source_Run_ID: runId, 工場: factory, Kensa_Type: { $in: ["inline", "teleport", "dcp"] } };
+  if (excludeId) q._id = { $ne: excludeId };
+  const recs = await col.find(q).sort({ createdAt: -1, _id: -1 }).toArray();
+  const applied = [], at = new Date().toISOString();
+  for (const c of list) {
+    let left = c.count;
+    for (const r of recs) {
+      if (!left) break;
+      const d = (Array.isArray(r.Defects) ? r.Defects : []).find(x => x && x.id === c.id && (Number(x.count) || 0) > 0);
+      if (!d) continue;
+      const k = Math.min(left, Number(d.count) || 0);
+      const res = await col.updateOne({ _id: r._id, Defects: { $elemMatch: { id: c.id, count: { $gte: k } } } }, {
+        $inc: { "Defects.$.count": -k, Total_NG: -k, Total: k },
+        $push: { Defect_Corrections: { id: c.id, jp: d.jp || c.jp, count: -k, by: _ozeWorkers(by), at, byRecordId: byRecordId ? String(byRecordId) : null } }
+      });
+      if (!res.modifiedCount) continue;
+      d.count -= k; left -= k;
+      applied.push({ id: c.id, jp: d.jp || c.jp, count: k, recordId: String(r._id) });
+    }
+    // a corrected defect at 0 drops out of the record's list
+    await col.updateMany({ Source_Run_ID: runId, 工場: factory }, { $pull: { Defects: { id: c.id, count: { $lte: 0 } } } });
+  }
+  return applied;
+}
+function _ozeBroadcast(factory, unit) {
+  try { broadcastToFactory(factory, _ozeUnitView(factory, unit)); } catch (e) { console.warn("oze_inline broadcast failed:", e.message); }
+}
+
+let _ozeKensaIndexesReady = false;
+async function _ensureOzeKensaIndexes() {
+  if (_ozeKensaIndexesReady) return;
+  const master = client.db(DB_NAME);
+  await master.collection("ozeKensaSessionDB").createIndex({ sessionId: 1 }, { unique: true });
+  await master.collection("ozeKensaSessionDB").createIndex({ factory: 1, unit: 1, status: 1 });
+  await master.collection("ozeBoxDB").createIndex({ factory: 1, kensaStatus: 1 });
+  // kensaDB: the same specs the SCNA kensa route uses (identical spec = no-op), plus OZE lookups
+  const kensaDB = client.db("submittedDB").collection("kensaDB");
+  await kensaDB.createIndex({ Submit_UID: 1 }, { unique: true, partialFilterExpression: { Submit_UID: { $type: "string" } } });
+  await kensaDB.createIndex({ Box_IDs: 1 });
+  await kensaDB.createIndex({ Source_Run_ID: 1 });
+  _ozeKensaIndexesReady = true;
+}
+
+// A unit's open kensa session: memory first, else Mongo (after a server restart).
+async function _ozeLoadKensa(factory, unit) {
+  const e = _ozeUnitEntry(factory, unit);
+  if (e.kensa && e.kensa.status === "open") return e.kensa;
+  if (e._loadedFromDb) return null;
+  const doc = await client.db(DB_NAME).collection("ozeKensaSessionDB").findOne({ factory, unit, status: "open" }, { sort: { startedAt: -1 } });
+  e._loadedFromDb = true;
+  if (!doc) return null;
+  e.kensa = {
+    sessionId: doc.sessionId, workers: doc.workers || [], needsSai: !!doc.needsSai, status: "open",
+    startedAt: doc.startedAt, lastSeen: doc.lastSeenAt || doc.startedAt, snapshot: doc.snapshot || null, _persistedAt: Date.now()
+  };
+  return e.kensa;
+}
+
+// New-staff flag (workerDB.needsSaiKensa; set in freyaAdmin2 user management, phase P2)
+async function _ozeNeedsSai(workers) {
+  const names = _ozeWorkers(workers);
+  if (!names.length) return false;
+  const hit = await client.db(DB_NAME).collection("workerDB").findOne({ Name: { $in: names }, needsSaiKensa: true }, { projection: { _id: 1 } });
+  return !!hit;
+}
+
+// A kensa / sai kensa stage on a box (ozeBoxDB.stages[])
+function _ozeSanitizeStage(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const stageUid = String(raw.stageUid || "").trim();
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(stageUid)) return null;
+  const process = raw.process === "saiKensa" ? "saiKensa" : raw.process === "kensa" ? "kensa" : "";
+  if (!process) return null;
+  const workers = _ozeWorkers(raw.workers || raw.worker);
+  const sessionId = _ozeStr(raw.sessionId, 64);
+  if (!workers.length || !sessionId) return null;
+  const kind = process === "saiKensa" ? "sai" : (OZE_KENSA_KINDS.includes(raw.kind) && raw.kind !== "sai" ? raw.kind : "solo");
+  return {
+    stageUid, process, kind, sessionId, workers, machine: _ozeStr(raw.machine, 40),
+    qtyIn: _ozeNum(raw.qtyIn), ngTotal: _ozeNum(raw.ngTotal), defects: _ozeDefects(raw.defects), qtyOut: _ozeNum(raw.qtyOut),
+    full: raw.full === undefined ? null : !!raw.full,
+    spareAdded: (Array.isArray(raw.spareAdded) ? raw.spareAdded : []).slice(0, 20).map(s => ({
+      lotNumber: _ozeStr(s && s.lotNumber, 60), sourceBoxId: _ozeStr(s && s.sourceBoxId, 80) || null, qty: _ozeNum(s && s.qty)
+    })).filter(s => s.qty > 0 && (s.lotNumber || s.sourceBoxId)),
+    at: raw.at ? _ozeStr(raw.at, 40) : null
+  };
+}
+// Server decides the layout: kensa by new staff -> saiPending; sai kensa short with no spare left -> spare.
+async function _ozeApplyStageRules(stage, box) {
+  if (stage.process === "kensa") {
+    stage.needsSai = await _ozeNeedsSai(stage.workers);
+    stage.layout = stage.needsSai ? "saiPending" : "final";
+    stage.kensaStatusAfter = stage.needsSai ? "saiPending" : "done";
+  } else {
+    const fullQty = box && (Number(box.qtyFull) || 0);
+    const full = stage.full !== null ? stage.full : (fullQty > 0 ? stage.qtyOut >= fullQty : true);
+    stage.full = full;
+    stage.layout = full ? "final" : "spare";
+    stage.kensaStatusAfter = full ? "done" : "spare";
+  }
+  return stage;
+}
+
+// ---- inline link -----------------------------------------------------------
+// GET /api/oze-kensa/unit?factory=小瀬&machines=OZNC04,OZNC06 -> current live + kensa session (both tablets on load / poll)
+app.get("/api/oze-kensa/unit", async (req, res) => {
+  try {
+    const factory = _ozeFactory(req), unit = _ozeUnit(req.query.machines || req.query.machine);
+    if (!factory || !unit) return res.status(400).json({ error: "factory and machines are required" });
+    if (factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
+    await client.connect();
+    await _ozeLoadKensa(factory, unit);
+    res.json(_ozeUnitView(factory, unit));
+  } catch (error) {
+    res.status(500).json({ error: "Failed to load unit", details: error.message });
+  }
+});
+
+// POST /api/oze-kensa/live  (DCP interactive cutter) { factory, machines, live:{runId,背番号,品番,worker,pieces,cutterNG,good,lots,source} | null }
+// live:null = run ended (submit / reset). With live:null the cutter also sends ended:{ reason:'submit'|'reset', runId } once,
+// so the kensa tablet can tell a submitted run from a reset one (kept until the next live run).
+// Reply carries the kensa session so the cutter knows whether to hide 検査 + print.
+app.post("/api/oze-kensa/live", async (req, res) => {
+  try {
+    const factory = _ozeFactory(req), unit = _ozeUnit(req.body && req.body.machines);
+    if (!factory || !unit) return res.status(400).json({ error: "factory and machines are required" });
+    if (factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
+    const live = req.body.live === null ? null : _ozeSanitizeLive(req.body.live);
+    if (req.body.live !== null && !live) return res.status(400).json({ error: "live is required (object or null)" });
+    await client.connect();
+    await _ozeLoadKensa(factory, unit);
+    const e = _ozeUnitEntry(factory, unit);
+    const same = JSON.stringify(e.live && { ...e.live, at: 0 }) === JSON.stringify(live && { ...live, at: 0 }) && !(req.body && req.body.ended);
+    e.live = live;
+    const en = req.body.ended;
+    if (live) e.ended = null;
+    else if (en && (en.reason === "submit" || en.reason === "reset")) e.ended = { reason: en.reason, runId: String(en.runId || "").slice(0, 80), at: Date.now() };
+    if (live && e.handover && e.handover.runId && e.handover.runId !== live.runId) e.handover = null;   // a new run forgets the old handover
+    if (!live) e.handover = null;
+    if (live && e.handback && e.handback.runId !== live.runId) e.handback = null;
+    if (!live) e.handback = null;
+    if (!same) _ozeBroadcast(factory, unit);
+    res.json(_ozeUnitView(factory, unit));
+  } catch (error) {
+    res.status(500).json({ error: "Failed to save live count", details: error.message });
+  }
+});
+
+// POST /api/oze-kensa/session  (inline kensa tablet)
+//   { action:'start', sessionId, factory, machines, workers, snapshot?, takeOver? }
+//   { action:'heartbeat', sessionId, factory, machines, snapshot? }   every ~20 s and on every change
+//   { action:'end', sessionId, factory, machines, reason? }           reset without submit
+// start: 409 {conflict:'active'} while another fresh session runs on the unit; 409 {conflict:'stale', session} when the other
+// one is stale (the new tablet may resend with takeOver:true to continue that session's work under its own id).
+// heartbeat/end on a closed session: 409 {closed:true, status, handover} (e.g. taken over by DCP).
+app.post("/api/oze-kensa/session", async (req, res) => {
+  try {
+    const b = req.body || {};
+    const factory = _ozeFactory(req), unit = _ozeUnit(b.machines);
+    const action = String(b.action || "");
+    const sessionId = String(b.sessionId || "").trim();
+    if (!factory || !unit) return res.status(400).json({ error: "factory and machines are required" });
+    if (factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(sessionId)) return res.status(400).json({ error: "sessionId is required (8-64 letters, numbers, _ or -)" });
+    if (!["start", "heartbeat", "end"].includes(action)) return res.status(400).json({ error: "action must be start, heartbeat or end" });
+    const snapshot = b.snapshot !== undefined ? _ozeSanitizeSnapshot(b.snapshot) : undefined;
+
+    await client.connect();
+    await _ensureOzeKensaIndexes();
+    const col = client.db(DB_NAME).collection("ozeKensaSessionDB");
+    const e = _ozeUnitEntry(factory, unit);
+    const cur = await _ozeLoadKensa(factory, unit);
+    const now = Date.now();
+
+    if (action === "start") {
+      if (cur && cur.sessionId !== sessionId) {
+        const stale = now - (cur.lastSeen || 0) >= OZE_KENSA_STALE_MS;
+        if (!stale) return res.status(409).json({ error: "another kensa tablet is in session on this machine", conflict: "active", session: _ozeKensaView(cur) });
+        if (!b.takeOver) return res.status(409).json({ error: "a stopped kensa session is open on this machine", conflict: "stale", session: _ozeKensaView(cur) });
+        // continue the stale session's work on this tablet: the session keeps its id, the tablet adopts it
+        cur.lastSeen = now;
+        cur._persistedAt = now;
+        await col.updateOne({ sessionId: cur.sessionId }, { $set: { lastSeenAt: now }, $push: { takeOvers: { at: now, byTablet: sessionId } } });
+        _ozeBroadcast(factory, unit);
+        return res.json({ ..._ozeUnitView(factory, unit), adoptedSessionId: cur.sessionId });
+      }
+      if (cur && cur.sessionId === sessionId) {          // the same tablet started again (reload): just refresh
+        cur.lastSeen = now;
+        if (snapshot) cur.snapshot = snapshot;
+        _ozeBroadcast(factory, unit);
+        return res.json(_ozeUnitView(factory, unit));
+      }
+      const old = await col.findOne({ sessionId });
+      if (old) return res.status(409).json({ error: "this session is already closed", closed: true, status: old.status, handover: old.handover || null });
+      const workers = _ozeWorkers(b.workers);
+      if (!workers.length) return res.status(400).json({ error: "workers is required to start" });
+      // the cutter's tablet is inspecting this run (handed over to it): it gives the run back with 「検査タブレットに戻す」.
+      // force:true starts anyway (e.g. the DCP tablet is gone); both would then inspect, as before.
+      if (!b.force && e.handover && e.live && e.handover.runId && e.handover.runId === e.live.runId) {
+        return res.status(409).json({ error: "the cutter's tablet is inspecting this run", conflict: "dcp", handover: e.handover });
+      }
+      const needsSai = await _ozeNeedsSai(workers);
+      // a run given back by the cutter's tablet: this session continues it (taken once, by the first session that starts)
+      const handback = e.handback && (!e.live || e.handback.runId === e.live.runId) ? e.handback : null;
+      const doc = {
+        sessionId, factory, unit, machines: unit.split(","), workers, needsSai, status: "open",
+        startedAt: now, lastSeenAt: now, snapshot: snapshot || null, createdAt: new Date(now).toISOString(),
+        ...(handback ? { handback } : {})
+      };
+      await col.insertOne(doc);
+      e.kensa = { sessionId, workers, needsSai, status: "open", startedAt: now, lastSeen: now, snapshot: doc.snapshot, _persistedAt: now };
+      e.handover = null;
+      e.handback = null;
+      _ozeBroadcast(factory, unit);
+      return res.status(201).json({ ..._ozeUnitView(factory, unit), ...(handback ? { handbackForYou: handback } : {}) });
+    }
+
+    // heartbeat / end: the session must be the unit's open one
+    if (!cur || cur.sessionId !== sessionId) {
+      const doc = await col.findOne({ sessionId });
+      if (!doc) return res.status(404).json({ error: "session not found" });
+      return res.status(409).json({ error: "session is closed", closed: true, status: doc.status, handover: doc.handover || null });
+    }
+    if (action === "heartbeat") {
+      const wasStale = now - (cur.lastSeen || 0) >= OZE_KENSA_STALE_MS;
+      const changed = snapshot !== undefined && JSON.stringify(snapshot) !== JSON.stringify(cur.snapshot);
+      cur.lastSeen = now;
+      if (changed) cur.snapshot = snapshot;
+      if (changed || now - (cur._persistedAt || 0) >= OZE_KENSA_PERSIST_MS) {
+        cur._persistedAt = now;
+        await col.updateOne({ sessionId, status: "open" }, { $set: changed ? { lastSeenAt: now, snapshot } : { lastSeenAt: now } });
+      }
+      if (changed || wasStale) _ozeBroadcast(factory, unit);
+      return res.json(_ozeUnitView(factory, unit));
+    }
+    // end (reset without submit)
+    const r = await col.updateOne({ sessionId, status: "open" }, { $set: { status: "ended", endedAt: now, endReason: _ozeStr(b.reason, 120) } });
+    if (!r.matchedCount) return res.status(409).json({ error: "session is closed", closed: true });
+    cur.status = "ended";
+    e.kensa = null;
+    _ozeBroadcast(factory, unit);
+    res.json(_ozeUnitView(factory, unit));
+  } catch (error) {
+    console.error("❌ OZE kensa session:", error);
+    res.status(500).json({ error: "Failed to update kensa session", details: error.message });
+  }
+});
+
+// ---- kensaDB record ----------------------------------------------------------
+// Builds + inserts one kensaDB record (legacy fields kept for the dashboards + new OZE fields). Shared by submit and handover.
+// Returns { status, body } for the route to send.
+async function _ozeInsertKensaRecord(body, extra) {
+  const f = { ...(body || {}), ...(extra || {}) };
+  const factory = _ozeStr(f.工場, 40);
+  const type = String(f.Kensa_Type || "");
+  const submitUid = String(f.Submit_UID || "").trim();
+  const sessionId = _ozeStr(f.Session_ID, 64);
+  const missing = ["品番", "背番号", "工場", "Worker_Name", "Date"].filter(k => !String(f[k] || "").trim());
+  if (missing.length) return { status: 400, body: { error: `missing: ${missing.join(", ")}` } };
+  if (factory === "SCNA") return { status: 400, body: { error: "not for SCNA" } };
+  if (!["inline", "solo", "sai", "dcp", "teleport"].includes(type)) return { status: 400, body: { error: "Kensa_Type must be inline, solo, sai, dcp or teleport" } };
+  if (!/^[A-Za-z0-9_-]{8,80}$/.test(submitUid)) return { status: 400, body: { error: "Submit_UID is required" } };
+  if (!sessionId) return { status: 400, body: { error: "Session_ID is required" } };
+
+  await _ensureOzeKensaIndexes();
+  const kensaDB = client.db("submittedDB").collection("kensaDB");
+  const done = await kensaDB.findOne({ Submit_UID: submitUid }, { projection: { _id: 1 } });
+  if (done) return { status: 200, body: { message: "Already saved", insertedId: done._id, existing: true } };
+
+  const boxCol = client.db(DB_NAME).collection("ozeBoxDB");
+  const boxIds = Array.from(new Set((Array.isArray(f.Box_IDs) ? f.Box_IDs : []).map(x => _ozeStr(x, 80)).filter(Boolean))).slice(0, 200);
+  const defects = _ozeDefects(f.Defects);
+  const totalNG = defects.length ? defects.reduce((s, d) => s + d.count, 0) : _ozeNum(f.Total_NG);
+  const workers = _ozeWorkers(f.Worker_Name);
+
+  const rec = {
+    // legacy kensaDB fields (dashboards / analytics)
+    品番: _ozeStr(f.品番, 60), 背番号: _ozeStr(f.背番号, 40), 工場: factory,
+    Total: _ozeNum(f.Total), Worker_Name: workers.join(", "), Process_Quantity: _ozeNum(f.Process_Quantity),
+    Remaining_Quantity: _ozeNum(f.Remaining_Quantity), Date: _ozeStr(f.Date, 10),
+    Time_start: _ozeStr(f.Time_start, 8), Time_end: _ozeStr(f.Time_end, 8), 設備: _ozeStr(f.設備, 60),
+    Total_NG: totalNG, Cycle_Time: Number(f.Cycle_Time) || 0, 製造ロット: _ozeStr(f.製造ロット, 300),
+    Comment: _ozeStr(f.Comment, 1000), Spare: _ozeNum(f.Spare),
+    Spare_Added: f.Spare_Added !== undefined ? _ozeNum(f.Spare_Added) : undefined,   // sai: pieces refilled from spare
+    // OZE kensa interactive
+    Kensa_Type: type, Defects: defects, Box_IDs: boxIds, Session_ID: sessionId, Submit_UID: submitUid,
+    Source_Run_ID: _ozeStr(f.Source_Run_ID, 80) || null, Source_Press_ID: _ozeStr(f.Source_Press_ID, 40) || null,
+    Needs_SaiKensa: type === "sai" ? false : await _ozeNeedsSai(workers),
+    Kensa_Handover: f.Kensa_Handover || null,
+    ...(f.Received_Pending === true && f.Source_Run_ID ? { Received_Pending: true } : {}),
+    ...(f.Received_Source ? { Received_Source: _ozeStr(f.Received_Source, 20) } : {}),
+    ...(f.Received_Manual && typeof f.Received_Manual === "object" ? { Received_Manual: {
+      qty: _ozeNum(f.Received_Manual.qty), leader: _ozeStr(f.Received_Manual.leader, 60), at: _ozeStr(f.Received_Manual.at, 40), reason: _ozeStr(f.Received_Manual.reason, 120) } } : {}),
+    ...(f.Kensa_Handback ? { Kensa_Handback: f.Kensa_Handback } : {}),
+    ...(f.Kensa_Handover_From ? { Kensa_Handover_From: f.Kensa_Handover_From } : {}),
+    Lot_Details: Array.isArray(f.Lot_Details) ? f.Lot_Details.slice(0, 50) : undefined,
+    Printed_Boxes: Array.isArray(f.Printed_Boxes) ? f.Printed_Boxes.slice(0, 200).map(b => ({
+      boxId: _ozeStr(b && b.boxId, 80) || null, qty: _ozeNum(b && b.qty), partial: !!(b && b.partial),
+      layout: _ozeStr(b && b.layout, 12), at: _ozeStr(b && b.at, 40), reprints: _ozeNum(b && b.reprints),
+      ...(b && b.qtyIn !== undefined ? { qtyIn: _ozeNum(b.qtyIn), ng: _ozeNum(b.ng), spareAdded: _ozeNum(b.spareAdded) } : {})
+    })) : undefined,
+    createdAt: new Date().toISOString()
+  };
+  if (rec.Spare_Added === undefined) delete rec.Spare_Added;
+  if (rec.Lot_Details === undefined) delete rec.Lot_Details;
+  if (rec.Printed_Boxes === undefined) delete rec.Printed_Boxes;
+  if (f.モデル) rec.モデル = _ozeStr(f.モデル, 40);
+
+  // sai kensa: the parent kensa records + who missed what (sai NG per box credited to that box's first inspector)
+  if (type === "sai" && boxIds.length) {
+    const boxes = await boxCol.find({ boxId: { $in: boxIds } }).toArray();
+    const parents = new Set(), missed = new Map();
+    for (const box of boxes) {
+      const st = box.stages || [];
+      const sai = st.filter(s => s.process === "saiKensa" && s.sessionId === sessionId).pop();
+      const first = st.filter(s => s.process === "kensa").pop();
+      if (!first) continue;
+      if (first.kensaRecordId) parents.add(String(first.kensaRecordId));
+      const key = (first.workers || []).join(", ");
+      const m = missed.get(key) || { worker: key, kensaRecordId: first.kensaRecordId || null, ng: 0, boxes: [] };
+      m.ng += sai ? (sai.ngTotal || 0) : 0;
+      m.boxes.push(box.boxId);
+      missed.set(key, m);
+    }
+    rec.Parent_Kensa_IDs = Array.from(parents);
+    rec.Parent_Kensa_ID = rec.Parent_Kensa_IDs[0] || null;
+    rec.Missed_By = Array.from(missed.values());
+  }
+
+  // optional 初物 photo (never required; a failed upload is logged and skipped)
+  const images = Array.isArray(f.images) ? f.images : [];
+  const first = images.find(i => i && i.label === "初物チェック" && i.base64);
+  if (first) {
+    try {
+      const safe = (v) => String(v === undefined || v === null || v === "" ? "x" : v).replace(/[\\/]+/g, "_");
+      const bucket = admin.storage().bucket();
+      const fileName = `${safe(rec.背番号)}_${safe(rec.Date)}_${safe(rec.Worker_Name)}_${safe(factory)}_${safe(rec.設備)}_初物チェック.jpg`;
+      const file = bucket.file(`CycleCheck/${safe(factory)}/${fileName}`);
+      const downloadToken = "masterDBToken69";
+      await uploadToFirebaseWithRetry(file, Buffer.from(first.base64, "base64"), {
+        metadata: { contentType: "image/jpeg", metadata: { firebaseStorageDownloadTokens: downloadToken } }
+      });
+      rec.初物チェック画像 = `https://firebasestorage.googleapis.com/v0/b/${file.bucket.name}/o/${encodeURIComponent(file.name)}?alt=media&token=${downloadToken}`;
+    } catch (uploadError) {
+      console.error("❌ OZE kensa: 初物 photo upload failed (skipped):", uploadError.message);
+    }
+  }
+  // optional defect photos (tablet: 検査 tab 不良写真を撮影, up to 10) -> 不良写真画像: [url]; a failed upload is skipped
+  const defectPics = images.filter(i => i && i.label === "不良写真" && i.base64).slice(0, 10);
+  if (defectPics.length) {
+    const safe = (v) => String(v === undefined || v === null || v === "" ? "x" : v).replace(/[\\/]+/g, "_");
+    const bucket = admin.storage().bucket();
+    const downloadToken = "masterDBToken69";
+    const urls = [];
+    for (let i = 0; i < defectPics.length; i++) {
+      try {
+        const fileName = `${safe(rec.背番号)}_${safe(rec.Date)}_${safe(rec.Worker_Name)}_${safe(factory)}_${safe(rec.設備)}_${safe(submitUid)}_不良写真_${i + 1}.jpg`;
+        const file = bucket.file(`KensaDefects/${safe(factory)}/${fileName}`);
+        await uploadToFirebaseWithRetry(file, Buffer.from(defectPics[i].base64, "base64"), {
+          metadata: { contentType: "image/jpeg", metadata: { firebaseStorageDownloadTokens: downloadToken } }
+        });
+        urls.push(`https://firebasestorage.googleapis.com/v0/b/${file.bucket.name}/o/${encodeURIComponent(file.name)}?alt=media&token=${downloadToken}`);
+      } catch (uploadError) {
+        console.error("❌ OZE kensa: defect photo upload failed (skipped):", uploadError.message);
+      }
+    }
+    if (urls.length) rec.不良写真画像 = urls;
+  }
+
+  let result;
+  try {
+    result = await kensaDB.insertOne(rec);
+  } catch (e) {
+    if (e && e.code === 11000) {
+      const again = await kensaDB.findOne({ Submit_UID: submitUid }, { projection: { _id: 1 } });
+      if (again) return { status: 200, body: { message: "Already saved", insertedId: again._id, existing: true } };
+    }
+    throw e;
+  }
+  // link the record into the boxes' stages made in this session (best effort: the record is already saved)
+  if (boxIds.length) {
+    try {
+      await boxCol.updateMany({ boxId: { $in: boxIds } },
+        { $set: { "stages.$[s].kensaRecordId": String(result.insertedId) }, $addToSet: { kensaRecordIds: String(result.insertedId) } },
+        { arrayFilters: [{ "s.sessionId": sessionId, "s.process": { $in: ["kensa", "saiKensa"] } }] });
+    } catch (e) { console.warn("OZE kensa: box link failed", e.message); }
+  }
+  // carried defects taken back on this tablet: lower them in the earlier records of the run (best effort, logged on both)
+  if (Array.isArray(f.Carried_Corrections) && f.Carried_Corrections.length && rec.Source_Run_ID && ["inline", "teleport", "dcp"].includes(type)) {
+    try {
+      const applied = await _ozeApplyCorrections(factory, rec.Source_Run_ID, f.Carried_Corrections, rec.Worker_Name, result.insertedId, result.insertedId);
+      if (applied.length) await kensaDB.updateOne({ _id: result.insertedId }, { $set: { Carried_Corrections: applied } });
+    } catch (e) { console.warn("OZE kensa: carried corrections failed", e.message); }
+  }
+  // count pending: the cutter may already have submitted (its press record was not found by the tablet) -> fill it in now
+  if (rec.Received_Pending) {
+    try {
+      const press = await client.db("submittedDB").collection("pressDB").findOne({ Run_ID: rec.Source_Run_ID }, { projection: { Total: 1 } });
+      if (press) await _ozeReconcilePending(factory, rec.Source_Run_ID, press.Total, press._id);
+    } catch (e) { console.warn("OZE kensa: pending reconcile failed", e.message); }
+  }
+  return { status: 201, body: { message: "Saved to kensaDB", insertedId: result.insertedId, Needs_SaiKensa: rec.Needs_SaiKensa } };
+}
+
+// POST /api/oze-kensa/submit  (inline / solo / sai kensa tablet; also DCP's Kensa tab later)
+// Legacy kensaDB fields + Kensa_Type, Defects[], Box_IDs[], Session_ID, Submit_UID (retry-safe), Source_Run_ID, Source_Press_ID,
+// optional images:[{base64, label:'不良写真'}] (up to 10 -> 不良写真画像[]; old tablets: '初物チェック'). An inline session is closed ('submitted') by its submit.
+app.post("/api/oze-kensa/submit", async (req, res) => {
+  try {
+    await client.connect();
+    const b = req.body || {};
+    const out = await _ozeInsertKensaRecord(b, { 工場: b.工場 || b.factory });
+    if (out.status === 201 && b.Kensa_Type === "inline") {
+      const factory = _ozeStr(b.工場 || b.factory, 40), unit = _ozeUnit(b.machines || b.設備);
+      await client.db(DB_NAME).collection("ozeKensaSessionDB").updateOne({ sessionId: b.Session_ID, status: "open" },
+        { $set: { status: "submitted", endedAt: Date.now(), kensaRecordId: String(out.body.insertedId) } });
+      const e = unit && (_ozeInline.get(factory) || new Map()).get(unit);
+      if (e && e.kensa && e.kensa.sessionId === b.Session_ID) { e.kensa = null; _ozeBroadcast(factory, unit); }
+    }
+    res.status(out.status).json(out.body);
+  } catch (error) {
+    console.error("❌ OZE kensa submit:", error);
+    res.status(500).json({ error: "Failed to save kensa record", details: error.message });
+  }
+});
+
+// POST /api/oze-kensa/handover  — teleport the inline kensa to the cutter's DCP Kensa tab.
+//   by:'button'     (kensa tablet) { factory, machines, sessionId, toWorker?, record:{…same as submit, without Kensa_Type} }
+//   by:'deadTablet' (DCP tablet)   { factory, machines, toWorker? }  — only when the session is stale; the record is built from
+//                                   the last saved snapshot.
+// Either way: the kensa's work so far becomes its own kensaDB record (Kensa_Type 'inline', Kensa_Handover), the session is
+// closed as 'handedOver', and DCP gets oze_inline { handover } to reveal its 検査 checkbox. Submit_UID = handover-<sessionId>,
+// and the session is claimed atomically, so a button press and a dead-tablet press can never both write.
+app.post("/api/oze-kensa/handover", async (req, res) => {
+  try {
+    const b = req.body || {};
+    const factory = _ozeFactory(req), unit = _ozeUnit(b.machines);
+    const by = b.by === "deadTablet" ? "deadTablet" : b.by === "button" ? "button" : "";
+    if (!factory || !unit) return res.status(400).json({ error: "factory and machines are required" });
+    if (factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
+    if (!by) return res.status(400).json({ error: "by must be button or deadTablet" });
+
+    await client.connect();
+    await _ensureOzeKensaIndexes();
+    const col = client.db(DB_NAME).collection("ozeKensaSessionDB");
+    const cur = await _ozeLoadKensa(factory, unit);
+    if (!cur) return res.status(404).json({ error: "no open kensa session on this machine" });
+    if (by === "button" && String(b.sessionId || "") !== cur.sessionId) return res.status(409).json({ error: "session is not the open one", closed: true });
+    const now = Date.now();
+    if (by === "deadTablet" && now - (cur.lastSeen || 0) < OZE_KENSA_STALE_MS) {
+      return res.status(409).json({ error: "the kensa tablet is still active", ageMs: now - (cur.lastSeen || 0), staleAfterMs: OZE_KENSA_STALE_MS });
+    }
+    // the cutter already runs another product: the DCP tablet would continue the wrong one -> kensa must submit instead
+    if (by === "button") {
+      const lv = _ozeUnitEntry(factory, unit).live;
+      const kRun = String((b.record && b.record.Source_Run_ID) || (cur.snapshot && cur.snapshot.runId) || "");
+      if (lv && lv.runId && kRun && lv.runId !== kRun) {
+        return res.status(409).json({ error: "the cutter has started the next product", runChanged: true, live背番号: lv.背番号 || "" });
+      }
+    }
+    const claim = await col.findOneAndUpdate({ sessionId: cur.sessionId, status: "open" }, { $set: { status: "handingOver", handoverStartedAt: now } }, { returnDocument: "after" });
+    const claimed = claim && (claim.value !== undefined ? claim.value : claim);
+    if (!claimed) return res.status(409).json({ error: "session is already closed", closed: true });
+
+    const handover = { by, at: now, toWorker: _ozeStr(b.toWorker, 60) || null, lastSeenAt: cur.lastSeen || null };
+    let record;
+    if (by === "button") {
+      record = { ...(b.record || {}) };
+    } else {
+      const s = cur.snapshot || {};
+      const jst = (ms) => new Date(ms + 9 * 3600 * 1000).toISOString();
+      record = {
+        品番: s.品番, 背番号: s.背番号, モデル: s.モデル, Worker_Name: (s.workers && s.workers.length ? s.workers : cur.workers || []).join(", "),
+        Date: s.date || jst(cur.lastSeen || now).slice(0, 10), Time_start: s.timeStart || "", Time_end: jst(cur.lastSeen || now).slice(11, 16),
+        Process_Quantity: s.received || 0, Total: s.good || 0, Defects: s.defects || [], Total_NG: s.ngTotal || 0,
+        Box_IDs: (s.boxes || []).map(x => x.boxId), 製造ロット: (s.lots || []).join(", "), Spare: s.spare || 0,
+        Comment: s.comment || "", Source_Run_ID: s.runId || null, Carried_Corrections: s.corrections || []
+      };
+    }
+    const out = await _ozeInsertKensaRecord(record, {
+      工場: factory, 設備: unit, Kensa_Type: "inline", Session_ID: cur.sessionId,
+      Submit_UID: `handover-${cur.sessionId}`, Kensa_Handover: handover
+    });
+    if (out.status !== 201 && out.status !== 200) {
+      await col.updateOne({ sessionId: cur.sessionId, status: "handingOver" }, { $set: { status: "open" }, $unset: { handoverStartedAt: "" } });
+      return res.status(out.status).json(out.body);
+    }
+    handover.kensaRecordId = String(out.body.insertedId);
+    handover.runId = (cur.snapshot && cur.snapshot.runId) || record.Source_Run_ID || null;
+    // what the cutter tablet needs to continue: what kensa took, its NG, its boxes, who inspected
+    handover.qtyTaken = _ozeNum(record.Process_Quantity);
+    handover.ngTaken = _ozeNum(record.Total_NG);
+    handover.workers = _ozeWorkers(record.Worker_Name);
+    handover.boxes = (Array.isArray(record.Printed_Boxes) ? record.Printed_Boxes : (cur.snapshot && cur.snapshot.boxes) || [])
+      .slice(0, 200).filter(x => x && x.boxId).map(x => ({ boxId: _ozeStr(x.boxId, 80), qty: _ozeNum(x.qty) }));
+    // everything kensa records of this run hold so far (this part + earlier parts): DCP shows these defects in its tiles
+    try { if (handover.runId) handover.runTaken = await _ozeRunTaken(factory, handover.runId); } catch (err) { console.warn("OZE kensa runTaken:", err.message); }
+    await col.updateOne({ sessionId: cur.sessionId }, { $set: { status: "handedOver", endedAt: now, handover, kensaRecordId: handover.kensaRecordId } });
+    const e = _ozeUnitEntry(factory, unit);
+    e.kensa = null;
+    e.handover = handover;
+    _ozeBroadcast(factory, unit);
+    res.status(201).json({ ok: true, handover, kensaRecordId: handover.kensaRecordId, existing: !!out.body.existing });
+  } catch (error) {
+    console.error("❌ OZE kensa handover:", error);
+    res.status(500).json({ error: "Failed to hand over", details: error.message });
+  }
+});
+
+// POST /api/oze-kensa/handback  — the cutter's DCP tablet gives its Kensa tab back to the inline kensa tablet.
+//   { factory, machines, runId, submitUid, goodNow, unboxed, handover?:{kensaRecordId,by,at},
+//     record:{ 品番, 背番号, モデル, Worker_Name, Date, Time_start, Time_end, Defects, 製造ロット, Comment } }
+// DCP's part so far becomes its own kensaDB record now (Kensa_Type teleport after a hand-over, else dcp):
+// Process_Quantity = goodNow (the run's good on DCP) - what earlier kensa records of the run took. The unit gets
+// handback {runId, at, runTaken, unboxed, fromWorkers}; the next kensa session that starts takes it (once) and continues
+// the run after it. Submit_UID = handback-<submitUid>, so a retry never writes twice.
+app.post("/api/oze-kensa/handback", async (req, res) => {
+  try {
+    const b = req.body || {};
+    const factory = _ozeFactory(req), unit = _ozeUnit(b.machines);
+    if (!factory || !unit) return res.status(400).json({ error: "factory and machines are required" });
+    if (factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
+    const runId = _ozeStr(b.runId, 80);
+    const submitUid = String(b.submitUid || "").trim();
+    if (!runId) return res.status(400).json({ error: "runId is required" });
+    if (!/^[A-Za-z0-9_-]{8,70}$/.test(submitUid)) return res.status(400).json({ error: "submitUid is required" });
+    await client.connect();
+    await _ensureOzeKensaIndexes();
+    await _ozeLoadKensa(factory, unit);
+    const e = _ozeUnitEntry(factory, unit);
+    const uid = `handback-${submitUid}`;
+    const again = await client.db("submittedDB").collection("kensaDB").findOne({ Submit_UID: uid }, { projection: { _id: 1 } });
+    if (!again) {
+      if (e.kensa && e.kensa.status === "open") return res.status(409).json({ error: "a kensa tablet is already in session on this machine", conflict: "active" });
+      if (e.live && e.live.runId && e.live.runId !== runId) return res.status(409).json({ error: "the cutter is on another run", runChanged: true });
+    }
+    const before = await _ozeRunTaken(factory, runId);
+    const r = b.record || {};
+    const defects = _ozeDefects(r.Defects);
+    const ng = defects.reduce((n, d) => n + d.count, 0);
+    const pq = Math.max(0, _ozeNum(b.goodNow) - before.qty);
+    const h = b.handover && typeof b.handover === "object" ? b.handover : null;
+    const now = Date.now();
+    let boxIds = [];
+    try {
+      const boxes = await client.db(DB_NAME).collection("ozeBoxDB").find({ runId, factory, "stages.kind": "dcp" }, { projection: { boxId: 1 } }).toArray();
+      boxIds = boxes.map(x => x.boxId);
+    } catch (err) { }
+    const handbackInfo = { at: now, by: _ozeWorkers(r.Worker_Name) };
+    const out = await _ozeInsertKensaRecord({
+      ...r, Defects: defects, Total_NG: ng, Process_Quantity: pq, Total: Math.max(0, pq - ng), Remaining_Quantity: Math.max(0, pq - ng),
+      Box_IDs: boxIds, Source_Run_ID: runId, Carried_Corrections: r.Carried_Corrections || []
+    }, {
+      工場: factory, 設備: unit, Kensa_Type: h ? "teleport" : "dcp", Session_ID: `dcp-${runId}`.slice(0, 64), Submit_UID: uid,
+      Kensa_Handback: handbackInfo,
+      ...(h ? { Kensa_Handover_From: { kensaRecordId: _ozeStr(h.kensaRecordId, 40) || null, by: _ozeStr(h.by, 12), at: _ozeNum(h.at) || null } } : {})
+    });
+    if (out.status !== 201 && out.status !== 200) return res.status(out.status).json(out.body);
+    if (before.qty) {
+      await client.db("submittedDB").collection("kensaDB").updateOne({ _id: out.body.insertedId },
+        { $set: { Inline_Kensa_Taken: before.qty, Inline_Kensa_IDs: before.ids } });
+    }
+    const runTaken = await _ozeRunTaken(factory, runId);
+    const handback = {
+      runId, at: out.body.existing && e.handback && e.handback.runId === runId ? e.handback.at : now,
+      kensaRecordId: String(out.body.insertedId), fromWorkers: handbackInfo.by, runTaken, unboxed: _ozeNum(b.unboxed)
+    };
+    if (!(out.body.existing && !e.handback)) e.handback = handback;   // a retry after the kensa tablet took it: nothing new
+    e.handover = null;
+    _ozeBroadcast(factory, unit);
+    res.status(out.body.existing ? 200 : 201).json({ ok: true, handback, kensaRecordId: handback.kensaRecordId, existing: !!out.body.existing });
+  } catch (error) {
+    console.error("❌ OZE kensa handback:", error);
+    res.status(500).json({ error: "Failed to give back to kensa", details: error.message });
+  }
+});
+
+// GET /api/oze-kensa/run-taken?factory=&runId=  — what kensa records of a run hold so far (qty, ng, defects by id)
+app.get("/api/oze-kensa/run-taken", async (req, res) => {
+  try {
+    const factory = _ozeFactory(req), runId = _ozeStr(req.query.runId, 80);
+    if (!factory || !runId) return res.status(400).json({ error: "factory and runId are required" });
+    if (factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
+    await client.connect();
+    res.json(await _ozeRunTaken(factory, runId));
+  } catch (error) {
+    res.status(500).json({ error: "Failed to read the run", details: error.message });
+  }
+});
+
+// ---- DCP kensa record (teleport / 検査 checkbox) -----------------------------------
+// formData.Oze_Kensa = { runId, defects:[{id,jp,en,count}], handover:{kensaRecordId,...}|null }. Mutates the kensaDB doc
+// /submitToDCP is about to insert. Process_Quantity = the run's good (formData.Total, counters 1-12 stay 0 on OZE pages)
+// minus what inline kensa records of the same run already took.
+async function _ozeDcpKensaFields(doc, formData, database) {
+  const k = formData.Oze_Kensa;
+  const kensaDB = database.collection("kensaDB");
+  const runId = _ozeStr(k.runId || formData.Run_ID, 80) || null;
+  const defects = _ozeDefects(k.defects);
+  const ng = defects.reduce((n, d) => n + d.count, 0);
+  let taken = 0, parents = [];
+  if (runId) {
+    const prev = await kensaDB.find({ Source_Run_ID: runId, 工場: formData.工場, Kensa_Type: { $in: ["inline", "teleport", "dcp"] } }, { projection: { Process_Quantity: 1 } }).toArray();
+    taken = prev.reduce((n, r) => n + (Number(r.Process_Quantity) || 0), 0);
+    parents = prev.map(r => String(r._id));
+  }
+  const total = Number(formData.Total) || 0;
+  const pq = Math.max(0, total - taken);
+  const h = k.handover && typeof k.handover === "object" ? k.handover : null;
+  doc.Process_Quantity = pq;
+  doc.Total = Math.max(0, pq - ng);
+  doc.Remaining_Quantity = doc.Total;
+  doc.Total_NG = ng;
+  doc.Defects = defects;
+  delete doc.Counters;
+  if (formData.Inspection_Name) doc.Worker_Name = _ozeStr(formData.Inspection_Name, 120);   // DCP sends Inspection_Name
+  doc.Kensa_Type = h ? "teleport" : "dcp";
+  doc.Source_Run_ID = runId;
+  if (taken) { doc.Inline_Kensa_Taken = taken; doc.Inline_Kensa_IDs = parents; }
+  if (h) doc.Kensa_Handover_From = { kensaRecordId: _ozeStr(h.kensaRecordId, 40) || null, by: _ozeStr(h.by, 12), at: _ozeNum(h.at) || null };
+  doc.Needs_SaiKensa = await _ozeNeedsSai(_ozeWorkers(doc.Worker_Name));
+  if (runId) {
+    const boxes = await client.db(DB_NAME).collection("ozeBoxDB").find({ runId, factory: formData.工場, "stages.kind": "dcp" }, { projection: { boxId: 1 } }).toArray();
+    doc.Box_IDs = boxes.map(b => b.boxId);
+  }
+  doc.Oze_Kensa_Version = 1;
+  // carried defects taken back on DCP (− on a carried tile): lower them in the earlier records of the run now
+  if (runId && Array.isArray(k.corrections) && k.corrections.length) {
+    try {
+      const applied = await _ozeApplyCorrections(formData.工場, runId, k.corrections, doc.Worker_Name, null, null);
+      if (applied.length) doc.Carried_Corrections = applied;
+    } catch (e) { console.warn("OZE kensa: carried corrections (DCP) failed", e.message); }
+  }
+}
+
+// ---- boxes: stages, sai pending ----------------------------------------------
+// POST /api/oze-boxes/:boxId/stage { stage:{stageUid, process:'kensa'|'saiKensa', kind, workers, sessionId, machine, qtyIn,
+//   ngTotal, defects, qtyOut, full?, spareAdded[]} }
+// Solo kensa / sai kensa reprint of an existing box (same box ID, labelVersion+1 = the old label is superseded).
+// kensa:    only a box not inspected yet (kensaStatus none) -> done | saiPending (inspector's new-staff flag)
+// saiKensa: only a saiPending box -> done (full, final label) | spare (short with no spare left)
+// Reply = the updated box; its `layout` is what the tablet prints. Same stageUid again = same reply (existing:true).
+app.post("/api/oze-boxes/:boxId/stage", async (req, res) => {
+  try {
+    const boxId = String(req.params.boxId || "").trim();
+    const stage = _ozeSanitizeStage(req.body && req.body.stage);
+    if (!stage) return res.status(400).json({ error: "stage is invalid (needs stageUid, process, workers, sessionId)" });
+    await client.connect();
+    await _ensureOzeBoxIndexes();
+    await _ensureOzeKensaIndexes();
+    const col = client.db(DB_NAME).collection("ozeBoxDB");
+    const again = await col.findOne({ boxId, "stages.stageUid": stage.stageUid });
+    if (again) return res.json({ ...again, existing: true });
+    const box = await col.findOne({ boxId });
+    if (!box) return res.status(404).json({ error: "Box not found" });
+    if (box.factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
+
+    const status = box.kensaStatus || "none";
+    const allowed = stage.process === "kensa" ? ["none"] : ["saiPending"];
+    if (!allowed.includes(status)) return res.status(409).json({ error: `box is ${status}`, kensaStatus: status });
+    await _ozeApplyStageRules(stage, box);
+    const next = stage.kensaStatusAfter;
+    delete stage.kensaStatusAfter;
+    stage.at = stage.at || new Date().toISOString();
+    stage.qtyBefore = box.qtyLabel !== undefined ? box.qtyLabel : null;
+    const set = { kensaStatus: next, layout: stage.layout, labelVersion: (Number(box.labelVersion) || 1) + 1, qtyLabel: stage.qtyOut };
+    if (stage.process === "saiKensa") set.partial = !stage.full || box.partial === true;   // a partial box stays partial
+    const statusFilter = status === "none" ? { $in: [null, "none"] } : status;
+    // no stages yet (box printed before stages existed): start the chain with its press print
+    const push = Array.isArray(box.stages) ? [stage] : [{
+      process: "press", machines: box.machines || null, worker: box.worker || null, runId: box.runId || null,
+      qty: box.qtyLabel !== undefined ? box.qtyLabel : null, lots: box.lots || [], at: box.printedAt || box.createdAt || null
+    }, stage];
+    const r = await col.updateOne({ boxId, kensaStatus: statusFilter }, { $push: { stages: { $each: push } }, $set: set });
+    if (!r.matchedCount) {
+      const now = await col.findOne({ boxId });
+      return res.status(409).json({ error: "box changed meanwhile", kensaStatus: now && now.kensaStatus });
+    }
+    for (const s of stage.spareAdded.filter(x => x.sourceBoxId && x.sourceBoxId !== boxId)) {
+      try {
+        await col.updateOne({ boxId: s.sourceBoxId }, { $push: { usedAsSpare: { intoBoxId: boxId, pieces: s.qty, at: stage.at, by: "saiKensa" } } });
+      } catch (e) { console.warn("OZE stage: could not mark spare source", s.sourceBoxId, e.message); }
+    }
+    res.status(201).json(await col.findOne({ boxId }));
+  } catch (error) {
+    console.error("❌ OZE box stage:", error);
+    res.status(500).json({ error: "Failed to save box stage", details: error.message });
+  }
+});
+
+// GET /api/oze-kensa/pending-sai?factory=小瀬 — boxes waiting for 再検査 (oldest first)
+app.get("/api/oze-kensa/pending-sai", async (req, res) => {
+  try {
+    const factory = _ozeFactory(req);
+    if (factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
+    await client.connect();
+    const filter = { kensaStatus: "saiPending" };
+    if (factory) filter.factory = factory;
+    const list = await client.db(DB_NAME).collection("ozeBoxDB").find(filter)
+      .project({ boxId: 1, 背番号: 1, 品番: 1, qtyLabel: 1, qtyFull: 1, lots: 1, stages: 1, printedAt: 1, factory: 1 })
+      .sort({ printedAt: 1 }).limit(500).toArray();
+    res.json(list);
+  } catch (error) {
+    res.status(500).json({ error: "Failed to list pending boxes", details: error.message });
+  }
+});
+
+// GET /api/oze-kensa/workers?factory=小瀬 — [{name, needsSaiKensa}] (/getWorkerNames is used by many pages: left alone)
+app.get("/api/oze-kensa/workers", async (req, res) => {
+  try {
+    const factory = _ozeFactory(req);
+    if (!factory) return res.status(400).json({ error: "factory is required" });
+    if (factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
+    await client.connect();
+    const esc = factory.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const rows = await client.db(DB_NAME).collection("workerDB")
+      .find({ 部署: { $regex: new RegExp(`(^|,)${esc}(,|$)`) } }, { projection: { Name: 1, needsSaiKensa: 1, _id: 0 } }).toArray();
+    res.json(rows.filter(r => r.Name).map(r => ({ name: r.Name, needsSaiKensa: !!r.needsSaiKensa })));
+  } catch (error) {
+    res.status(500).json({ error: "Failed to load workers", details: error.message });
+  }
+});
+
+// Stale sweep: tell the cutter tablets when an inline kensa tablet stops (shows "continue where kensa left off")
+setInterval(() => {
+  const now = Date.now();
+  for (const [factory, units] of _ozeInline.entries()) {
+    for (const [unit, e] of units.entries()) {
+      const k = e.kensa;
+      if (!k || k.status !== "open") continue;
+      const stale = now - (k.lastSeen || 0) >= OZE_KENSA_STALE_MS;
+      if (stale !== !!k._sentStale) { k._sentStale = stale; _ozeBroadcast(factory, unit); }
+    }
+  }
+}, 15000).unref?.();
+// ==== OZE KENSA END =========================================================
+
+// ---------------------------------------------------------------------------
+// Label templates (Brother P-touch .lbx) for the 小瀬 / OZE DCP interactive print. Uploaded in freyaAdmin2
+// (Master Product > label templates) and assigned to items (masterDB labelTemplate = file name). The miniPC
+// print server (ioT/brotherPrinterSend.py) downloads them by name and caches them; the same file name stays on
+// the tablet for the Smooth Print fallback. A .lbx is a small zip (20-250 KB), stored as binary in Mongo.
+// Replaced / deleted versions move to labelTemplatesHistoryDB.
+// ---------------------------------------------------------------------------
+const _LABEL_TEMPLATE_NAME = /^[^\\/:*?"<>|]{1,120}\.lbx$/i;
+const _LABEL_TEMPLATE_MAX = 3 * 1024 * 1024;
+
+app.get("/api/label-templates", async (req, res) => {
+  try {
+    await client.connect();
+    const list = await client.db(DB_NAME).collection("labelTemplatesDB").find({})
+      .project({ data: 0 }).sort({ name: 1 }).toArray();
+    res.json(list);
+  } catch (error) {
+    res.status(500).json({ error: "Failed to list label templates", details: error.message });
+  }
+});
+
+// ?name=sample6.lbx[&sha=<sha256 the caller already has>] -> 304 when unchanged, else { name, sha256, data(base64) }
+app.get("/api/label-templates/file", async (req, res) => {
+  try {
+    const name = String(req.query.name || "").trim();
+    if (!_LABEL_TEMPLATE_NAME.test(name)) return res.status(400).json({ error: "name must be a .lbx file name" });
+    await client.connect();
+    const doc = await client.db(DB_NAME).collection("labelTemplatesDB").findOne({ name });
+    if (!doc) return res.status(404).json({ error: "Label template not found" });
+    if (req.query.sha && String(req.query.sha) === doc.sha256) return res.status(304).end();
+    const buf = doc.data && doc.data.buffer ? Buffer.from(doc.data.buffer) : Buffer.from(doc.data || "");
+    res.json({ name: doc.name, sha256: doc.sha256, size: doc.size, updatedAt: doc.updatedAt, data: buf.toString("base64") });
+  } catch (error) {
+    res.status(500).json({ error: "Failed to load label template", details: error.message });
+  }
+});
+
+// { name, data (base64 of the .lbx), uploadedBy } -> upsert; the version it replaces goes to history
+app.post("/api/label-templates", async (req, res) => {
+  try {
+    const name = String((req.body && req.body.name) || "").trim();
+    if (!_LABEL_TEMPLATE_NAME.test(name)) return res.status(400).json({ error: "name must be a .lbx file name" });
+    const b64 = String((req.body && req.body.data) || "").replace(/^data:[^,]*,/, "");
+    const buf = Buffer.from(b64, "base64");
+    if (!buf.length) return res.status(400).json({ error: "data (base64 .lbx) is required" });
+    if (buf.length > _LABEL_TEMPLATE_MAX) return res.status(400).json({ error: "file is larger than 3 MB" });
+    if (buf[0] !== 0x50 || buf[1] !== 0x4b || !buf.includes(Buffer.from("label.xml"))) {
+      return res.status(400).json({ error: "not a P-touch .lbx file (zip with label.xml)" });
+    }
+    const sha256 = require("crypto").createHash("sha256").update(buf).digest("hex");
+    await client.connect();
+    const db = client.db(DB_NAME);
+    const col = db.collection("labelTemplatesDB");
+    const now = new Date().toISOString();
+    const uploadedBy = String((req.body && req.body.uploadedBy) || "unknown").slice(0, 80);
+    const old = await col.findOne({ name });
+    if (old && old.sha256 === sha256) return res.json({ name, sha256, size: buf.length, unchanged: true });
+    if (old) {
+      const { _id, ...rest } = old;
+      await db.collection("labelTemplatesHistoryDB").insertOne({ ...rest, templateId: _id, replacedAt: now, replacedBy: uploadedBy });
+    }
+    await col.updateOne(
+      { name },
+      { $set: { name, data: buf, sha256, size: buf.length, updatedAt: now, uploadedBy }, $setOnInsert: { createdAt: now } },
+      { upsert: true }
+    );
+    res.status(old ? 200 : 201).json({ name, sha256, size: buf.length, updatedAt: now, replaced: !!old });
+  } catch (error) {
+    console.error("❌ Error saving label template:", error);
+    res.status(500).json({ error: "Failed to save label template", details: error.message });
+  }
+});
+
+app.delete("/api/label-templates", async (req, res) => {
+  try {
+    const name = String(req.query.name || "").trim();
+    if (!_LABEL_TEMPLATE_NAME.test(name)) return res.status(400).json({ error: "name must be a .lbx file name" });
+    await client.connect();
+    const db = client.db(DB_NAME);
+    const old = await db.collection("labelTemplatesDB").findOne({ name });
+    if (!old) return res.status(404).json({ error: "Label template not found" });
+    const { _id, ...rest } = old;
+    await db.collection("labelTemplatesHistoryDB").insertOne({ ...rest, templateId: _id, deletedAt: new Date().toISOString(), deletedBy: String(req.query.by || "unknown").slice(0, 80) });
+    await db.collection("labelTemplatesDB").deleteOne({ _id });
+    res.json({ deleted: name });
+  } catch (error) {
+    res.status(500).json({ error: "Failed to delete label template", details: error.message });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// miniPC scripts (freyaAdmin2 master DB > miniPC): upload a new version of a miniPC script, choose the 設備 that
+// should run it; each miniPC's updater (ioT/minipc_update/minipc_updater.py) asks every minute what it should
+// run, installs it only when the machine is idle, checks it starts, puts the old file back if not, and reports.
+// Nothing here connects to a miniPC: the miniPCs ask (works through the factory network, no VPN).
+//   minipcScriptsDB    every uploaded version (never overwritten): factory, key, version, filename, data, sha256
+//   minipcAssignDB     per factory + machine + key: the version that machine should run
+//   minipcStatusDB     per machine: last heartbeat of its updater (what runs, busy, IPs, last result)
+//   minipcDeployLogDB  events: uploaded, assigned, updated, rolled_back, failed (history: what ran when)
+// 小瀬 only for now (SCNA has other scripts; add them to MINIPC_FACTORY_SCRIPTS).
+// ---------------------------------------------------------------------------
+const MINIPC_FACTORY_SCRIPTS = {
+  "小瀬": [
+    {
+      key: "listener", label: "NC listener", labelJa: "NC リスナー", wait: "cutter",
+      file: /^pclistenerNC[\w\-]*\.py$/i, notFile: /scna|kurachi/i,
+      // the updater writes each PC's own values into these lines (os.environ.get(...) form)
+      requires: [/^MACHINE_NAME\s*=\s*os\.environ\.get\(\s*["']MACHINE_NAME["']/m],
+    },
+    {
+      key: "printServer", label: "Label print server", labelJa: "ラベル印刷サーバー", wait: "print",
+      file: /^brotherPrinterSend[\w\-]*\.py$/i, notFile: null,
+      requires: [/^VERSION\s*=\s*["'][^"']+["']/m],
+    },
+  ],
+};
+const MINIPC_SCRIPT_MAX = 2 * 1024 * 1024;
+const MINIPC_ONLINE_MS = 3 * 60 * 1000;
+
+function _minipcScriptDef(factory, key) {
+  return (MINIPC_FACTORY_SCRIPTS[factory] || []).find(s => s.key === key) || null;
+}
+function _minipcPublicDef(s) {
+  return { key: s.key, label: s.label, labelJa: s.labelJa, wait: s.wait };
+}
+function _minipcStr(v, max = 120) {
+  return String(v == null ? "" : v).trim().slice(0, max);
+}
+// what an uploaded file says about itself (shown next to the version; warnings before deploying)
+function _minipcInspect(def, text) {
+  const warnings = [];
+  const ver = (text.match(/^VERSION\s*=\s*["']([^"']+)["']/m) || [])[1] || null;
+  const api = (text.match(/^API_URL\s*=\s*os\.environ\.get\(\s*["']API_URL["']\s*,\s*["']([^"']*)["']/m) || [])[1] || null;
+  if (api && !/^https:\/\/kurachi\.onrender\.com\/?$/.test(api)) warnings.push(`API_URL default is ${api} (not Render)`);
+  const plain = text.match(/^(MACHINE_NAME|API_URL)\s*=\s*["'][^"']*["']/gm);
+  if (plain) warnings.push(`fixed value that ignores the PC's settings: ${plain.join(", ")}`);
+  return { scriptVersion: ver, apiUrl: api, warnings };
+}
+
+// ?factory= -> the scripts of the factories (for the tab)
+app.get("/api/minipc/config", (req, res) => {
+  const out = {};
+  Object.entries(MINIPC_FACTORY_SCRIPTS).forEach(([f, list]) => { out[f] = list.map(_minipcPublicDef); });
+  res.json({ factories: out, onlineMs: MINIPC_ONLINE_MS });
+});
+
+// upload a new version: { factory, key, filename, data (base64), note, uploadedBy }
+app.post("/api/minipc/scripts", async (req, res) => {
+  try {
+    const b = req.body || {};
+    const factory = _minipcStr(b.factory, 40);
+    const key = _minipcStr(b.key, 40);
+    const def = _minipcScriptDef(factory, key);
+    if (!def) return res.status(400).json({ error: `no script "${key}" for factory "${factory}"` });
+    const filename = _minipcStr(b.filename, 120);
+    if (!def.file.test(filename) || (def.notFile && def.notFile.test(filename))) {
+      return res.status(400).json({ error: `${filename} is not a ${def.label} file for ${factory}` });
+    }
+    const buf = Buffer.from(String(b.data || "").replace(/^data:[^,]*,/, ""), "base64");
+    if (!buf.length) return res.status(400).json({ error: "data (base64 of the .py file) is required" });
+    if (buf.length > MINIPC_SCRIPT_MAX) return res.status(400).json({ error: "file is larger than 2 MB" });
+    const text = buf.toString("utf8");
+    if (text.includes("�")) return res.status(400).json({ error: "the file is not UTF-8 text" });
+    const missing = def.requires.filter(re => !re.test(text));
+    if (missing.length) {
+      return res.status(400).json({ error: `the file does not have the lines the updater needs (${missing.map(r => r.source).join(", ")})` });
+    }
+    const sha256 = require("crypto").createHash("sha256").update(buf).digest("hex");
+    await client.connect();
+    const db = client.db(DB_NAME);
+    const col = db.collection("minipcScriptsDB");
+    const same = await col.findOne({ factory, key, sha256 }, { projection: { data: 0 } });
+    if (same) return res.json({ ...same, unchanged: true });
+    const last = await col.find({ factory, key }).project({ version: 1 }).sort({ version: -1 }).limit(1).toArray();
+    const version = (last[0] ? last[0].version : 0) + 1;
+    const info = _minipcInspect(def, text);
+    const now = new Date().toISOString();
+    const doc = {
+      factory, key, version, filename, sha256, size: buf.length, data: buf,
+      scriptVersion: info.scriptVersion, apiUrl: info.apiUrl, warnings: info.warnings,
+      note: _minipcStr(b.note, 500), uploadedBy: _minipcStr(b.uploadedBy, 80) || "unknown", uploadedAt: now,
+    };
+    const r = await col.insertOne(doc);
+    await db.collection("minipcDeployLogDB").insertOne({
+      type: "uploaded", factory, key, version, sha256, filename, by: doc.uploadedBy, note: doc.note, at: now,
+    });
+    const { data, ...pub } = doc;
+    res.status(201).json({ ...pub, _id: r.insertedId });
+  } catch (error) {
+    console.error("❌ miniPC script upload:", error);
+    res.status(500).json({ error: "Failed to save the script", details: error.message });
+  }
+});
+
+// ?factory=&key= -> versions, newest first (no file data)
+app.get("/api/minipc/scripts", async (req, res) => {
+  try {
+    const q = { factory: _minipcStr(req.query.factory, 40) };
+    if (req.query.key) q.key = _minipcStr(req.query.key, 40);
+    await client.connect();
+    const list = await client.db(DB_NAME).collection("minipcScriptsDB").find(q)
+      .project({ data: 0 }).sort({ key: 1, version: -1 }).limit(500).toArray();
+    res.json(list);
+  } catch (error) {
+    res.status(500).json({ error: "Failed to list scripts", details: error.message });
+  }
+});
+
+// ?id= -> { filename, sha256, version, data (base64) }   (the updater downloads with this; freyaAdmin2 too)
+app.get("/api/minipc/scripts/file", async (req, res) => {
+  try {
+    let _id;
+    try { _id = new ObjectId(String(req.query.id || "")); } catch { return res.status(400).json({ error: "bad id" }); }
+    await client.connect();
+    const doc = await client.db(DB_NAME).collection("minipcScriptsDB").findOne({ _id });
+    if (!doc) return res.status(404).json({ error: "Script version not found" });
+    const buf = doc.data && doc.data.buffer ? Buffer.from(doc.data.buffer) : Buffer.from(doc.data || "");
+    res.json({ _id: doc._id, factory: doc.factory, key: doc.key, version: doc.version, filename: doc.filename,
+      sha256: doc.sha256, size: doc.size, data: buf.toString("base64") });
+  } catch (error) {
+    res.status(500).json({ error: "Failed to load the script", details: error.message });
+  }
+});
+
+// { factory, key, scriptId, machines: [...], by } -> those machines should run that version
+app.post("/api/minipc/assign", async (req, res) => {
+  try {
+    const b = req.body || {};
+    const factory = _minipcStr(b.factory, 40);
+    const key = _minipcStr(b.key, 40);
+    if (!_minipcScriptDef(factory, key)) return res.status(400).json({ error: "unknown factory / script" });
+    const machines = [...new Set((Array.isArray(b.machines) ? b.machines : []).map(m => _minipcStr(m, 40)).filter(Boolean))];
+    if (!machines.length) return res.status(400).json({ error: "no machines selected" });
+    let _id;
+    try { _id = new ObjectId(String(b.scriptId || "")); } catch { return res.status(400).json({ error: "bad scriptId" }); }
+    await client.connect();
+    const db = client.db(DB_NAME);
+    const script = await db.collection("minipcScriptsDB").findOne({ _id, factory, key }, { projection: { data: 0 } });
+    if (!script) return res.status(404).json({ error: "Script version not found" });
+    const by = _minipcStr(b.by, 80) || "unknown";
+    const now = new Date().toISOString();
+    const set = { scriptId: script._id, version: script.version, sha256: script.sha256, filename: script.filename, assignedAt: now, assignedBy: by };
+    const prev = await db.collection("minipcAssignDB").find({ factory, key, machine: { $in: machines } }).toArray();
+    const prevBy = new Map(prev.map(p => [p.machine, p]));
+    await db.collection("minipcAssignDB").bulkWrite(machines.map(machine => ({
+      updateOne: { filter: { factory, key, machine }, update: { $set: set, $setOnInsert: { factory, key, machine } }, upsert: true },
+    })));
+    await db.collection("minipcDeployLogDB").insertMany(machines.map(machine => ({
+      type: "assigned", factory, key, machine, version: script.version, sha256: script.sha256, filename: script.filename,
+      fromVersion: prevBy.get(machine) ? prevBy.get(machine).version : null, by, at: now,
+    })));
+    res.json({ assigned: machines.length, version: script.version });
+  } catch (error) {
+    console.error("❌ miniPC assign:", error);
+    res.status(500).json({ error: "Failed to assign", details: error.message });
+  }
+});
+
+// The updater, every minute:
+// { machine, factory, pc, user, ips, updaterVersion, scripts: { <key>: { file, sha256, fileSha256, running, waiting, lastResult } },
+//   listenerState, printServerVersion }  ->  { desired: { <key>: { scriptId, version, sha256, filename } } }
+app.post("/api/minipc/heartbeat", async (req, res) => {
+  try {
+    const b = req.body || {};
+    const machine = _minipcStr(b.machine, 40);
+    const factory = _minipcStr(b.factory, 40);
+    if (!machine || !factory) return res.status(400).json({ error: "machine and factory are required" });
+    const scripts = {};
+    const defs = MINIPC_FACTORY_SCRIPTS[factory] || [];
+    defs.forEach(d => {
+      const s = (b.scripts || {})[d.key];
+      if (!s || typeof s !== "object") return;
+      scripts[d.key] = {
+        file: _minipcStr(s.file, 120), sha256: _minipcStr(s.sha256, 64) || null, fileSha256: _minipcStr(s.fileSha256, 64) || null,
+        running: !!s.running, waiting: _minipcStr(s.waiting, 120) || null,
+        lastResult: s.lastResult && typeof s.lastResult === "object" ? {
+          result: _minipcStr(s.lastResult.result, 20), version: Number(s.lastResult.version) || null,
+          reason: _minipcStr(s.lastResult.reason, 300), at: _minipcStr(s.lastResult.at, 40),
+        } : null,
+      };
+    });
+    const now = new Date();
+    await client.connect();
+    const db = client.db(DB_NAME);
+    await db.collection("minipcStatusDB").updateOne({ machine }, { $set: {
+      machine, factory, pc: _minipcStr(b.pc, 60), user: _minipcStr(b.user, 60),
+      ips: (Array.isArray(b.ips) ? b.ips : []).map(x => _minipcStr(x, 40)).slice(0, 8),
+      updaterVersion: _minipcStr(b.updaterVersion, 20), scripts,
+      listenerState: _minipcStr(b.listenerState, 60) || null, printServerVersion: _minipcStr(b.printServerVersion, 20) || null,
+      lastSeen: now.toISOString(),
+    }, $setOnInsert: { firstSeen: now.toISOString() } }, { upsert: true });
+    const assigns = await db.collection("minipcAssignDB").find({ factory, machine }).toArray();
+    const desired = {};
+    assigns.forEach(a => { desired[a.key] = { scriptId: String(a.scriptId), version: a.version, sha256: a.sha256, filename: a.filename }; });
+    res.json({ desired, serverTime: now.toISOString() });
+  } catch (error) {
+    console.error("❌ miniPC heartbeat:", error);
+    res.status(500).json({ error: "heartbeat failed", details: error.message });
+  }
+});
+
+// The updater after each install: { machine, factory, key, result: updated|rolled_back|failed, version, sha256,
+//   fromSha256, reason, seconds }
+app.post("/api/minipc/report", async (req, res) => {
+  try {
+    const b = req.body || {};
+    const machine = _minipcStr(b.machine, 40);
+    const factory = _minipcStr(b.factory, 40);
+    const key = _minipcStr(b.key, 40);
+    const result = _minipcStr(b.result, 20);
+    if (!machine || !_minipcScriptDef(factory, key) || !["updated", "rolled_back", "failed"].includes(result)) {
+      return res.status(400).json({ error: "machine, factory, key, result (updated|rolled_back|failed) are required" });
+    }
+    await client.connect();
+    const db = client.db(DB_NAME);
+    const fromSha = _minipcStr(b.fromSha256, 64) || null;
+    const from = fromSha ? await db.collection("minipcScriptsDB").findOne({ factory, key, sha256: fromSha }, { projection: { version: 1 } }) : null;
+    await db.collection("minipcDeployLogDB").insertOne({
+      type: result, factory, key, machine, version: Number(b.version) || null, sha256: _minipcStr(b.sha256, 64) || null,
+      fromSha256: fromSha, fromVersion: from ? from.version : null, reason: _minipcStr(b.reason, 500),
+      seconds: Number(b.seconds) || null, at: new Date().toISOString(),
+    });
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ error: "report failed", details: error.message });
+  }
+});
+
+// ?factory= -> everything the tab shows: scripts (versions), 設備 with assignment + updater status
+app.get("/api/minipc/overview", async (req, res) => {
+  try {
+    const factory = _minipcStr(req.query.factory, 40);
+    const defs = MINIPC_FACTORY_SCRIPTS[factory];
+    if (!defs) return res.status(400).json({ error: `no miniPC scripts set up for ${factory}` });
+    await client.connect();
+    const db = client.db(DB_NAME);
+    const [setsubi, versions, assigns, statuses] = await Promise.all([
+      db.collection("setsubiDB").find({ 工場: factory }, { projection: { name: 1 } }).toArray(),
+      db.collection("minipcScriptsDB").find({ factory }).project({ data: 0 }).sort({ key: 1, version: -1 }).toArray(),
+      db.collection("minipcAssignDB").find({ factory }).toArray(),
+      db.collection("minipcStatusDB").find({ factory }).toArray(),
+    ]);
+    const names = new Set();
+    setsubi.forEach(r => { const n = splitDigitalTwinEquipment(r.name); if (n.length === 1) names.add(n[0]); });
+    statuses.forEach(s => names.add(s.machine));
+    const bySha = new Map(versions.map(v => [`${v.key}|${v.sha256}`, v.version]));
+    const machines = [...names].sort((a, b) => a.localeCompare(b, "ja", { numeric: true })).map(name => {
+      const st = statuses.find(s => s.machine === name) || null;
+      const scripts = {};
+      defs.forEach(d => {
+        const a = assigns.find(x => x.machine === name && x.key === d.key);
+        const run = st && st.scripts ? st.scripts[d.key] : null;
+        scripts[d.key] = {
+          desired: a ? { scriptId: String(a.scriptId), version: a.version, sha256: a.sha256, assignedAt: a.assignedAt, assignedBy: a.assignedBy } : null,
+          running: run ? { ...run, version: run.sha256 ? (bySha.get(`${d.key}|${run.sha256}`) || null) : null } : null,
+        };
+      });
+      return {
+        name, inSetsubi: setsubi.some(r => String(r.name).trim() === name),
+        updater: st ? { pc: st.pc, user: st.user, ips: st.ips, updaterVersion: st.updaterVersion, lastSeen: st.lastSeen,
+          online: Date.now() - Date.parse(st.lastSeen) < MINIPC_ONLINE_MS, listenerState: st.listenerState,
+          printServerVersion: st.printServerVersion } : null,
+        scripts,
+      };
+    });
+    res.json({ factory, scripts: defs.map(_minipcPublicDef), versions, machines, onlineMs: MINIPC_ONLINE_MS });
+  } catch (error) {
+    console.error("❌ miniPC overview:", error);
+    res.status(500).json({ error: "Failed to load miniPC overview", details: error.message });
+  }
+});
+
+// ?factory=[&machine=][&key=][&limit=] -> newest events first
+app.get("/api/minipc/log", async (req, res) => {
+  try {
+    const q = { factory: _minipcStr(req.query.factory, 40) };
+    if (req.query.machine) q.machine = _minipcStr(req.query.machine, 40);
+    if (req.query.key) q.key = _minipcStr(req.query.key, 40);
+    const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 100));
+    await client.connect();
+    const list = await client.db(DB_NAME).collection("minipcDeployLogDB").find(q).sort({ at: -1 }).limit(limit).toArray();
+    res.json(list);
+  } catch (error) {
+    res.status(500).json({ error: "Failed to load the log", details: error.message });
   }
 });
 
@@ -41703,6 +43393,20 @@ function normalizeCheckFormMachineName(value = '') {
   return normalizeCheckFormText(value).toUpperCase();
 }
 
+// Mongo filter: the record / ticket was saved for exactly this machine name (case-insensitive, spaces
+// around the name ignored) in any of the machine fields the check-form records use.
+function buildCheckFormExactMachineFilter(machine = '') {
+  const name = normalizeCheckFormText(machine);
+  const exact = new RegExp(`^\\s*${escapeCheckFormRegex(name)}\\s*$`, 'i');
+  return {
+    $or: [
+      { 加工設備: exact },
+      { machine: exact },
+      { selectedMachine: exact }
+    ]
+  };
+}
+
 function checkFormMachineNamesMatch(left = '', right = '') {
   const normalizedLeft = normalizeCheckFormMachineName(left);
   const normalizedRight = normalizeCheckFormMachineName(right);
@@ -42819,30 +44523,11 @@ app.get('/api/check-forms/today-status', async (req, res) => {
     const jstDateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
     const startOfDay = new Date(`${jstDateStr}T00:00:00+09:00`);
 
-    let relatedMachineIds = [];
-    try {
-      if (typeof getRelatedMachineIds === 'function') {
-        relatedMachineIds = await getRelatedMachineIds(machine);
-      }
-    } catch (_) {}
-
-    const machineTokens = Array.from(new Set([
-      ...machine.split(',').map(m => m.trim()).filter(Boolean),
-      ...relatedMachineIds
-    ]));
-    const machinePattern = machineTokens.map(m => escapeCheckFormRegex(m)).join('|');
-    const machineRegex = new RegExp(`(^|,)\\s*(${machinePattern})\\s*(,|$)`, 'i');
-
-    const machineMatchFilter = {
-      $or: [
-        { 加工設備: { $in: machineTokens } },
-        { machine: { $in: machineTokens } },
-        { selectedMachine: { $in: machineTokens } },
-        { 加工設備: machineRegex },
-        { machine: machineRegex },
-        { selectedMachine: machineRegex }
-      ]
-    };
+    // Checklists are per machine: a record / NG ticket counts only for the exact machine it was saved for.
+    // Grouped tablets (OZNC04,OZNC06) ask once per machine. Old records saved under the pair name
+    // ("OZNC04,OZNC06") are legacy group records and only match that exact pair name, so they don't
+    // count as done for either machine.
+    const machineMatchFilter = buildCheckFormExactMachineFilter(machine);
 
     const docs = await recordsCollection.find({
       factory,
@@ -43083,9 +44768,29 @@ app.get('/api/check-forms/today-overview', async (req, res) => {
         if (!ngReason) ngReason = record.ngReason || 'NG判定項目あり';
       }
 
-      // Find matching machine
+      // Find the machine: exact name only. Checklists are per machine, so a record saved under a pair
+      // name ("OZNC04,OZNC06", from before per-machine checklists) is a legacy group record: it is shown as
+      // its own group row and does not count as done for OZNC04 or OZNC06.
+      const recordMachineKey = normalizeCheckFormMachineName(machineName);
+      let matchedMachine = false;
       for (const [key, machineObj] of machinesMap.entries()) {
-        if (checkFormMachineNamesMatch(machineObj.name, machineName)) {
+        if (recordMachineKey && normalizeCheckFormMachineName(machineObj.name) === recordMachineKey) matchedMachine = true;
+      }
+      if (!matchedMachine && recordMachineKey.includes(',')) {
+        const recordFactory = normalizeCheckFormText(record.factory || '—');
+        if (!filterFactory || recordFactory === filterFactory) {
+          machinesMap.set(`${recordFactory}:${machineName}`, {
+            id: '',
+            name: machineName,
+            factory: recordFactory,
+            assignedTemplates: [],
+            todaySubmissions: [],
+            legacyGroup: true,
+          });
+        }
+      }
+      for (const [key, machineObj] of machinesMap.entries()) {
+        if (recordMachineKey && normalizeCheckFormMachineName(machineObj.name) === recordMachineKey) {
           machineObj.todaySubmissions.push({
             recordId: recId,
             formId: record.formId || record.templateId || '',
@@ -43097,6 +44802,11 @@ app.get('/api/check-forms/today-overview', async (req, res) => {
             answersCount: Array.isArray(record.answers) ? record.answers.length : 0,
             answers: record.answers || [],
             linkedNgTickets: linkedNg,
+            // Leader Super Bypass (checklist skipped on the tablet)
+            skipped: !!record.skipped,
+            skippedBy: record.skippedBy || '',
+            skipReason: record.skipReason || '',
+            skippedAt: record.skippedAt || '',
           });
         }
       }
@@ -43106,21 +44816,37 @@ app.get('/api/check-forms/today-overview', async (req, res) => {
     let completedCount = 0;
     let defectCount = 0;
     let pendingCount = 0;
+    let bypassedCount = 0;
+
+    // Grouped setsubi entries ("OZNC04,OZNC06") are not checked any more (each machine is); keep such a row
+    // only when it holds legacy group records for this day, otherwise it would show as pending forever.
+    for (const [key, m] of machinesMap.entries()) {
+      if (String(m.name || '').includes(',')) {
+        if (m.todaySubmissions.length === 0) machinesMap.delete(key);
+        else m.legacyGroup = true;
+      }
+    }
 
     const machineList = Array.from(machinesMap.values()).map((m) => {
       const hasSubmissions = m.todaySubmissions.length > 0;
       const hasNG = m.todaySubmissions.some((s) => s.hasNG);
 
+      const hasBypass = m.todaySubmissions.some((s) => s.skipped);
+
       let status = 'pending';
       if (hasNG) {
         status = 'defect';
-        defectCount += 1;
+      } else if (hasBypass) {
+        status = 'bypassed'; // a leader skipped (some of) today's checklist: not counted as a normal completion
       } else if (hasSubmissions) {
         status = 'completed';
-        completedCount += 1;
-      } else {
-        status = 'pending';
-        pendingCount += 1;
+      }
+      // Legacy group rows are shown but kept out of the machine KPIs (they are not a machine)
+      if (!m.legacyGroup) {
+        if (status === 'defect') defectCount += 1;
+        else if (status === 'bypassed') bypassedCount += 1;
+        else if (status === 'completed') completedCount += 1;
+        else pendingCount += 1;
       }
 
       // Sort submissions (NG first, then latest)
@@ -43138,15 +44864,17 @@ app.get('/api/check-forms/today-overview', async (req, res) => {
         factory: m.factory,
         status,
         hasNG,
+        hasBypass,
         submissionCount: m.todaySubmissions.length,
         primarySubmission: primary,
         submissions: sortedSubmissions,
         assignedTemplates: m.assignedTemplates,
+        legacyGroup: !!m.legacyGroup,
       };
     });
 
     // Sort machine list: Defect (NG) first, then Pending, then Completed
-    const statusPriority = { defect: 0, pending: 1, completed: 2 };
+    const statusPriority = { defect: 0, bypassed: 0.5, pending: 1, completed: 2 };
     machineList.sort((a, b) => {
       const pDiff = statusPriority[a.status] - statusPriority[b.status];
       if (pDiff !== 0) return pDiff;
@@ -43158,10 +44886,11 @@ app.get('/api/check-forms/today-overview', async (req, res) => {
       date: jstDateStr,
       formattedDate: startOfDay.toLocaleDateString('ja-JP', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' }),
       summary: {
-        totalMachines: machineList.length,
+        totalMachines: machineList.filter((m) => !m.legacyGroup).length,
         completedCount,
         defectCount,
         pendingCount,
+        bypassedCount,
       },
       machines: machineList,
     });
@@ -43855,29 +45584,11 @@ app.post('/api/check-forms/submit', async (req, res) => {
         const jstDateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
         const startOfDay = new Date(`${jstDateStr}T00:00:00+09:00`);
 
-        let relatedEquipments = [];
-        try {
-          if (typeof getRelatedMachineIds === 'function') {
-            relatedEquipments = await getRelatedMachineIds(processingEquipment);
-          }
-        } catch (_) {}
-        const equipTokens = Array.from(new Set([
-          ...processingEquipment.split(',').map(m => m.trim()).filter(Boolean),
-          ...relatedEquipments
-        ]));
-        const equipPattern = equipTokens.map(m => escapeCheckFormRegex(m)).join('|');
-        const equipRegex = new RegExp(`(^|,)\\s*(${equipPattern})\\s*(,|$)`, 'i');
-
+        // Exact machine only (per-machine checklists): today's record of the pair partner, or a legacy
+        // record saved under the pair name, must not be overwritten by this machine's submission.
         const existingDoc = await recordsCollection.findOne({
           factory,
-          $or: [
-            { machine: { $in: equipTokens } },
-            { 加工設備: { $in: equipTokens } },
-            { selectedMachine: { $in: equipTokens } },
-            { machine: equipRegex },
-            { 加工設備: equipRegex },
-            { selectedMachine: equipRegex }
-          ],
+          ...buildCheckFormExactMachineFilter(processingEquipment),
           templateId,
           createdAt: { $gte: startOfDay }
         });
@@ -45810,6 +47521,7 @@ app.post("/api/analytics/stop-calls", async (req, res) => {
 
 // Daily Reports (freyaAdmin2 › Factories › Reports): per-day findings vs 30-day normal
 require("./dailyReports").registerDailyReportRoutes(app, client);
+require("./chatwork").registerChatworkRoutes(app, client);
 
 // ---------------------------------------------------------------------------
 // First Factory Daily Schedule API (for firstKojoNippo Tablet & Nippo)
@@ -46082,7 +47794,7 @@ app.get('/api/production/status', async (req, res) => {
       query.machine = machine;
     }
 
-    const records = await productionCollection.find(query).toArray();
+    const records = await productionCollection.find(query, { projection: { 'trwReadings.perMinute': 0 } }).toArray();
     const excludedRolls = await submittedDb.collection('firstFactoryExcludedRolls').find({ date }).toArray();
     const setupRecords = await submittedDb.collection('firstFactorySetupLog').find(machine ? { date, machine } : { date }).toArray();
     res.json({ success: true, records, excludedRolls, setupRecords });
@@ -46240,7 +47952,7 @@ async function closeFirstFactoryDay(date, { force = false } = {}) {
   const queueCol = db.collection('firstFactoryQueue');
   const exclCol = db.collection('firstFactoryExcludedRolls');
 
-  const prodDocs = await prodCol.find({ date }).toArray();
+  const prodDocs = await prodCol.find({ date }, { projection: { 'trwReadings.perMinute': 0 } }).toArray();
   const prodByItem = new Map();
   prodDocs.forEach(doc => { if (doc.itemId) prodByItem.set(String(doc.itemId), doc); });
   const alreadyExcluded = new Set((await exclCol.find({ date }).project({ itemId: 1 }).toArray()).map(x => String(x.itemId)));
@@ -46960,15 +48672,17 @@ app.get('/api/production/queue', async (req, res) => {
     const productionCol = db.collection('firstFactoryProduction');
     const queueCol = db.collection('firstFactoryQueue');
 
+    // Per-minute TR-W1000 readings can be hundreds per roll: tablets reload this list often, so leave them out
+    const listProjection = { projection: { 'trwReadings.perMinute': 0 } };
     let queue = await productionCol
-      .find(query)
+      .find(query, listProjection)
       .sort({ queuePosition: 1, createdAt: 1 })
       .toArray();
 
     // Fallback to firstFactoryQueue if no records found in firstFactoryProduction
     if (!queue || queue.length === 0) {
       queue = await queueCol
-        .find(query)
+        .find(query, listProjection)
         .sort({ queuePosition: 1, createdAt: 1 })
         .toArray();
     }
@@ -47567,6 +49281,128 @@ app.post('/api/production/queue/temperature-snapshot', async (req, res) => {
   } catch (error) {
     console.error('❌ Error in POST /api/production/queue/temperature-snapshot:', error);
     res.status(500).json({ error: 'Failed to save temperature snapshot' });
+  }
+});
+
+// 第一工場 Tablet 1: TR-W1000 temp/humidity reading (PSA2 miniPC, ioT/trw_ocr :5056) taken at the
+// moment a roll starts or finishes. Stored on the roll as trwReadings.start / trwReadings.end.
+// An existing reading is kept unless force is true (worker confirmed the real start).
+const TRW_READING_NUMBER_FIELDS = ['ambientTemp', 'ambientHumidity', 'ovenTemp1', 'ovenTemp2', 'ovenTemp3'];
+
+function cleanTrwReading(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const out = {};
+  let hasValue = false;
+  for (const k of TRW_READING_NUMBER_FIELDS) {
+    const v = raw[k];
+    if (v === null || v === undefined || v === '') {
+      out[k] = null;
+    } else {
+      const n = Number(v);
+      out[k] = Number.isFinite(n) ? n : null;
+      if (out[k] !== null) hasValue = true;
+    }
+  }
+  if (!hasValue) return null;
+  const capturedAt = new Date(raw.capturedAt);
+  out.capturedAt = isNaN(capturedAt.getTime()) ? new Date() : capturedAt;
+  const eventAt = raw.eventAt ? new Date(raw.eventAt) : null;
+  out.eventAt = eventAt && !isNaN(eventAt.getTime()) ? eventAt : null;
+  out.lateSec = out.eventAt ? Math.round((out.capturedAt.getTime() - out.eventAt.getTime()) / 1000) : null;
+  out.ocrStatus = typeof raw.ocrStatus === 'string' ? raw.ocrStatus.slice(0, 20) : '';
+  out.sourceIp = typeof raw.sourceIp === 'string' ? raw.sourceIp.slice(0, 45) : '';
+  out.device = 'TR-W1000';
+  out.savedAt = new Date();
+  return out;
+}
+
+// Per-minute readings (from the miniPC's minute log) for one roll, cleaned. Max 24 h of minutes.
+function cleanTrwMinutes(list) {
+  if (!Array.isArray(list)) return null;
+  const out = [];
+  for (const raw of list.slice(0, 1440)) {
+    const at = new Date(raw && raw.at);
+    if (isNaN(at.getTime())) continue;
+    const entry = { at, ocrStatus: typeof raw.ocrStatus === 'string' ? raw.ocrStatus.slice(0, 20) : '' };
+    let has = false;
+    for (const k of TRW_READING_NUMBER_FIELDS) {
+      const n = raw[k] === null || raw[k] === undefined || raw[k] === '' ? null : Number(raw[k]);
+      entry[k] = Number.isFinite(n) ? n : null;
+      if (entry[k] !== null) has = true;
+    }
+    if (has) out.push(entry);
+  }
+  out.sort((x, y) => x.at - y.at);
+  return out;
+}
+
+// Body: { _id, phase: 'start'|'end', reading?, perMinute?, force? }
+// - reading   -> trwReadings.<phase>
+// - perMinute -> trwReadings.perMinute + perMinuteCount (sent once, when the roll has finished)
+// Everything goes in ONE update. A part that is already stored is kept unless force is true.
+app.post('/api/production/queue/trw-reading', async (req, res) => {
+  try {
+    const { _id, phase, reading, perMinute, force } = req.body || {};
+    if (!_id) return res.status(400).json({ error: '_id is required' });
+    if (phase !== 'start' && phase !== 'end') return res.status(400).json({ error: "phase must be 'start' or 'end'" });
+    const clean = reading ? cleanTrwReading(reading) : null;
+    const minutes = perMinute !== undefined ? cleanTrwMinutes(perMinute) : null;
+    if (!clean && !minutes) return res.status(400).json({ error: 'nothing to save (no reading values, no perMinute)' });
+
+    const db = client.db('submittedDB');
+    const productionCol = db.collection('firstFactoryProduction');
+    const queueCol = db.collection('firstFactoryQueue');
+
+    let id = _id;
+    try { if (ObjectId.isValid(_id)) id = new ObjectId(_id); } catch { id = _id; }
+
+    const current = await productionCol.findOne({ _id: id }, { projection: { 'trwReadings.start': 1, 'trwReadings.end': 1, 'trwReadings.perMinuteCount': 1 } })
+      || await queueCol.findOne({ _id: id }, { projection: { 'trwReadings.start': 1, 'trwReadings.end': 1, 'trwReadings.perMinuteCount': 1 } });
+    if (!current) return res.status(404).json({ error: 'Roll not found' });
+    const have = current.trwReadings || {};
+
+    const set = {};
+    if (clean && (force || !have[phase])) set[`trwReadings.${phase}`] = clean;
+    if (minutes && (force || have.perMinuteCount === undefined || have.perMinuteCount === null)) {
+      set['trwReadings.perMinute'] = minutes;
+      set['trwReadings.perMinuteCount'] = minutes.length;
+    }
+    if (!Object.keys(set).length) return res.json({ success: true, saved: false, reason: 'already stored' });
+    set.updatedAt = new Date();
+
+    await productionCol.updateOne({ _id: current._id }, { $set: set });
+    await queueCol.updateOne({ _id: current._id }, { $set: set });
+
+    console.log(`🌡️ TR-W1000 saved for roll ${_id}: ${Object.keys(set).filter(k => k !== 'updatedAt').join(', ')}` +
+      (minutes && set['trwReadings.perMinute'] ? ` (${minutes.length} min)` : '') + (force ? ' (forced)' : ''));
+    res.json({
+      success: true,
+      saved: true,
+      phase,
+      reading: set[`trwReadings.${phase}`] || null,
+      perMinuteCount: set['trwReadings.perMinuteCount'] ?? null
+    });
+  } catch (error) {
+    console.error('❌ Error in POST /api/production/queue/trw-reading:', error);
+    res.status(500).json({ error: 'Failed to save TR-W1000 reading' });
+  }
+});
+
+// One roll's per-minute readings (the queue list leaves them out)
+app.get('/api/production/queue/trw-minutes', async (req, res) => {
+  try {
+    const { _id } = req.query;
+    if (!_id) return res.status(400).json({ error: '_id is required' });
+    let id = _id;
+    try { if (ObjectId.isValid(_id)) id = new ObjectId(_id); } catch { id = _id; }
+    const db = client.db('submittedDB');
+    const doc = await db.collection('firstFactoryProduction').findOne({ _id: id }, { projection: { trwReadings: 1 } })
+      || await db.collection('firstFactoryQueue').findOne({ _id: id }, { projection: { trwReadings: 1 } });
+    if (!doc) return res.status(404).json({ error: 'Roll not found' });
+    res.json({ success: true, perMinute: doc.trwReadings?.perMinute || [], start: doc.trwReadings?.start || null, end: doc.trwReadings?.end || null });
+  } catch (error) {
+    console.error('❌ Error in GET /api/production/queue/trw-minutes:', error);
+    res.status(500).json({ error: 'Failed to load per-minute readings' });
   }
 });
 

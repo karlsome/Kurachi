@@ -1,10 +1,11 @@
 /**
  * One-time seed script: inserts 小瀬 equipment into setsubiDB.
  * Run with:  node scripts/seed-setsubi-kose.js
- * Requires the Kurachi server to be running on localhost:3000.
+ * Talks to the server set in config.js (must be running).
  */
+const { serverURL } = require('../config.js'); // server address: change it in config.js
 
-const BASE_URL = "http://localhost:3000";
+const BASE_URL = serverURL;
 const IMAGE_BASE = "https://karlsome.github.io/Kurachi/src/machines/";
 
 function img(filename) {

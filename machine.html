@@ -4,6 +4,8 @@
     <link rel="stylesheet" href="floating card.css">
     <link rel="icon" type="image/png" href="src/favicon2.png">
     <meta charset="UTF-8">
+    <!-- Server address: change it in config.js -->
+    <script src="config.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>設備</title>
     <style>
@@ -247,8 +249,8 @@
         const label1 = document.getElementById('label1');
         label1.textContent = filterValue + "の設備選んでください:";
 
-        const serverURL = "https://kurachi.onrender.com";
-        //const serverURL = "http://localhost:3000";
+        // Server address comes from config.js - change it there, not here.
+        const serverURL = window.serverURL || "https://kurachi.onrender.com";
 
         // Function to create correction card
         async function createCorrectionCard(factory) {

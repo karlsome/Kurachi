@@ -2,6 +2,8 @@
 <html lang="ja" style="color-scheme: light">
 <head>
 <meta charset="UTF-8">
+    <!-- Server address: change it in config.js -->
+    <script src="config.js"></script>
 <meta name="color-scheme" content="light">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Info Scanner</title>
@@ -11,7 +13,7 @@
 
   Accepts: press box ID (...-B###), SRS ID (...-S###), Kensa ID (...-K###), or an old "品番,収容数,lot" QR.
   Data comes from GET /api/scna-info?code=...   Link a code directly with  infoScanner.html?code=WO-005735-B002
-  Server: github.io -> Render, localhost -> localhost:3000, anything else (LAN IP) -> that host on :3000.
+  Server: config.js (window.serverURL) if loaded; otherwise github.io -> Render, localhost -> localhost:3000, anything else (LAN IP) -> that host on :3000.
           Override with  ?server=https://your-server
   Camera scanning needs https (or localhost); on plain http use the text box.
 -->
@@ -159,6 +161,7 @@
   var qs = new URLSearchParams(location.search);
   function pickServer() {
     var o = qs.get('server'); if (o) return o.replace(/\/+$/, '');
+    if (window.serverURL) return String(window.serverURL).replace(/\/+$/, ''); // config.js
     var h = location.hostname;
     if (/github\.io$/i.test(h) || /onrender\.com$/i.test(h)) return 'https://kurachi.onrender.com';
     if (!h || h === 'localhost' || h === '127.0.0.1') return 'http://localhost:3000';

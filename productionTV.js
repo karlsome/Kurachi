@@ -2,9 +2,8 @@
 // Displays goal vs actual and time ahead/behind for all equipment
 
 // Configuration
-const SERVER_URL = 'https://kurachi.onrender.com';
-// const SERVER_URL = 'http://localhost:3000';
-// const SERVER_URL = 'http://192.168.1.176:3000';
+// Server address comes from config.js - change it there, not here.
+const SERVER_URL = window.serverURL || 'https://kurachi.onrender.com';
 
 // State
 let factoryId = null;

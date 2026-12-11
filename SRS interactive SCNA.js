@@ -17,9 +17,8 @@
 //
 // Tablet link: SRS interactive.html?filter=SCNA&machine=Girasol-1
 
-//const serverURL = "https://kurachi.onrender.com";
-const serverURL = "http://localhost:3000";
-//const serverURL = "http://192.168.0.20:3000";
+// Server address comes from config.js - change it there, not here.
+const serverURL = window.serverURL || "https://kurachi.onrender.com";
 window.serverURL = serverURL;
 
 (function () {

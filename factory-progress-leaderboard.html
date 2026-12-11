@@ -3,6 +3,8 @@
 
 <head>
     <meta charset="UTF-8">
+    <!-- Server address: change it in config.js -->
+    <script src="config.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>進捗リーダーボード / Progress Leaderboard</title>
     <style>
@@ -239,7 +241,7 @@
 
     <script>
         const params = new URLSearchParams(location.search);
-        const SERVER = params.get('server') || 'https://kurachi.onrender.com';
+        const SERVER = params.get('server') || window.serverURL || 'https://kurachi.onrender.com'; // config.js
         const FACTORY = params.get('factory') || params.get('filter') || '小瀬';
         const TOP_N = 6;
         const POLL_MS = 8000;

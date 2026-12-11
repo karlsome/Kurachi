@@ -1,3 +1,5 @@
+// Server address comes from config.js - change it there, not here.
+const serverURL = window.serverURL || "https://kurachi.onrender.com";
 // this function fetches setsubi list (process.value)
 async function fetchSetsubiList() {
   const factory = document.getElementById("selected工場").value;
@@ -296,7 +298,7 @@ document.getElementById('ProcessQuantity').addEventListener('input', updateTotal
 //         console.log("Scanned QR Code for Tracking:", qrCodeMessage);
 
 //         // Check if the scanned QR code is already in "processing"
-//         const response = await fetch('http://localhost:3000/checkQRStatus', {
+//         const response = await fetch(`${serverURL}/checkQRStatus`, {
 //           method: 'POST',
 //           headers: {
 //             'Content-Type': 'application/json',
@@ -384,7 +386,7 @@ document.getElementById('ProcessQuantity').addEventListener('input', updateTotal
 //           console.log('Form Data to Submit:', formData);
 
 //           // Submit the form data to the server
-//           fetch('http://localhost:3000/submitPressData', {
+//           fetch(`${serverURL}/submitPressData`, {
 //             method: 'POST',
 //             headers: {
 //               'Content-Type': 'application/json',

@@ -3,9 +3,8 @@
  * Logic for First Factory Nippo (第一工場 日報) Tablet UI
  */
 
-const serverURL = "https://kurachi.onrender.com";
-//const serverURL = "http://localhost:3000";
-//const serverURL = "http://192.168.0.148:3000";
+// Server address comes from config.js - change it there, not here.
+const serverURL = window.serverURL || "https://kurachi.onrender.com";
 
 // The production day runs until 02:00 the next morning (JST): at 01:30 it is still yesterday's list.
 // The server closes the finished day at the same hour (unfinished rolls -> 除外 未処理).
@@ -558,6 +557,13 @@ function switchMainTab(index, skipAnimation = false) {
     if (index === 4) {
         renderHistoryList();
         fetchProductionQueue();
+    }
+    if (index === 5) {
+        renderProductionTab();
+        startTrwLivePolling();
+        fetchProductionQueue();
+    } else {
+        stopTrwLivePolling();
     }
 }
 
@@ -6891,10 +6897,324 @@ async function fetchProductionQueue() {
 
             // Check if monitor is still blank while items are queued/processing
             checkBlankMonitorWarning();
+
+            // TR-W1000: record temp/humidity on rolls that just started or finished
+            trwCheckQueue(data.queue);
+            if (state.currentMainTab === 5) renderProductionTab();
         }
     } catch (err) {
         console.warn('⚠️ Could not fetch production queue:', err);
     }
+}
+
+// -----------------------------------------------------
+// TR-W1000 temp/humidity (Production tab)
+// The PSA2 miniPC reads the KEYENCE TR-W1000 screen (ioT/trw_ocr, port 5056).
+// When a roll starts or finishes, this tablet reads it once and saves it on the roll:
+//   trwReadings.start / trwReadings.end  (firstFactoryProduction + firstFactoryQueue)
+// Each reading: ambientTemp, ambientHumidity, ovenTemp1-3, capturedAt, eventAt, lateSec, ocrStatus.
+// When the roll has finished, its per-minute readings from the miniPC's log are added once:
+//   trwReadings.perMinute: [{ at, ambientTemp, ..., ocrStatus }], trwReadings.perMinuteCount
+// -----------------------------------------------------
+const TRW_IP_LOOKUP_URL = 'https://script.google.com/macros/s/AKfycbyC6-KiT3xwGiahhzhB-L-OOL8ufG0WqnT5mjEelGBKGnbiqVAS6qjT78FlzBUHqTn3Gg/exec';
+const TRW_PORT = 5056;
+const TRW_FETCH_TIMEOUT_MS = 2500;
+// Production tab display only (no saving): one read every 15 s while the tab is open.
+// Start / end readings never use this: they read the recorder fresh at that exact moment.
+const TRW_LIVE_POLL_MS = 15000;
+// A finished roll gets an end reading only if the tablet sees it finish within this time.
+// Later than that the oven may have changed, so no reading is better than a wrong one.
+const TRW_END_WINDOW_MS = 5 * 60 * 1000;
+// Per-minute readings are uploaded ONCE per roll, when it has finished (trwReadings.perMinute).
+// If this tablet missed the end, it fills them in later while the miniPC still has its log.
+const TRW_MINUTES_BACKFILL_MS = 2 * 24 * 3600 * 1000;
+const TRW_FIELDS = [
+    { key: 'ambientTemp', label: '室温', en: 'Ambient', unit: '°C' },
+    { key: 'ambientHumidity', label: '湿度', en: 'Humidity', unit: '%' },
+    { key: 'ovenTemp1', label: '炉 1', en: 'Oven 1', unit: '°C' },
+    { key: 'ovenTemp2', label: '炉 2', en: 'Oven 2', unit: '°C' },
+    { key: 'ovenTemp3', label: '炉 3', en: 'Oven 3', unit: '°C' }
+];
+
+const trw = {
+    ip: null,
+    ipLookup: null,     // pending IP lookup promise
+    live: null,         // last /api/trw/live response
+    liveAt: 0,
+    online: false,
+    error: '',
+    pending: new Set(), // "<rollId>:<phase>" being saved
+    pollTimer: null
+};
+
+async function resolveTrwIp(force = false) {
+    if (trw.ip && !force) return trw.ip;
+    if (trw.ipLookup) return trw.ipLookup;
+    trw.ipLookup = (async () => {
+        try {
+            const machine = state.machineName || 'PSA2';
+            const controller = new AbortController();
+            const t = setTimeout(() => controller.abort(), 4500);
+            const res = await fetch(`${TRW_IP_LOOKUP_URL}?filter=${encodeURIComponent(machine)}&_t=${Date.now()}`, { signal: controller.signal });
+            clearTimeout(t);
+            const ip = (await res.text()).replace(/"/g, '').trim();
+            if (/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) trw.ip = ip;
+            else console.warn('⚠️ TR-W1000: IP lookup did not return an IP:', ip);
+        } catch (err) {
+            console.warn('⚠️ TR-W1000: IP lookup failed:', err.message);
+        } finally {
+            trw.ipLookup = null;
+        }
+        return trw.ip;
+    })();
+    return trw.ipLookup;
+}
+
+// One live read from the miniPC. Returns the response JSON, or null.
+async function fetchTrwLive() {
+    const ip = await resolveTrwIp();
+    if (!ip) {
+        trw.online = false;
+        trw.error = 'miniPC IP 不明 (IP lookup failed)';
+        return null;
+    }
+    try {
+        const controller = new AbortController();
+        const t = setTimeout(() => controller.abort(), TRW_FETCH_TIMEOUT_MS);
+        const res = await fetch(`http://${ip}:${TRW_PORT}/api/trw/live`, { signal: controller.signal, cache: 'no-store' });
+        clearTimeout(t);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        trw.live = data;
+        trw.liveAt = Date.now();
+        trw.online = data.status === 'ok' || data.ocrStatus === 'ok' || data.ocrStatus === 'degraded';
+        trw.error = trw.online ? '' : (data.status === 'offline' ? '記録計オフライン (recorder offline)' : `OCR: ${data.ocrStatus || '?'}`);
+        return data;
+    } catch (err) {
+        trw.online = false;
+        trw.error = `miniPC ${ip}:${TRW_PORT} 接続不可 (${err.name === 'AbortError' ? 'timeout' : err.message})`;
+        resolveTrwIp(true); // the miniPC may have a new IP: look it up again for next time
+        return null;
+    }
+}
+
+// Reading to save, or null when there is no usable value.
+function buildTrwReading(data, eventEpoch) {
+    if (!data || !data.values) return null;
+    const reading = { capturedAt: new Date().toISOString(), ocrStatus: data.ocrStatus || '', sourceIp: trw.ip || '' };
+    let has = false;
+    for (const f of TRW_FIELDS) {
+        const v = data.values[f.key];
+        reading[f.key] = (typeof v === 'number' && isFinite(v)) ? v : null;
+        if (reading[f.key] !== null) has = true;
+    }
+    if (!has) return null;
+    if (eventEpoch) reading.eventAt = new Date(eventEpoch).toISOString();
+    return reading;
+}
+
+// Per-minute readings the miniPC logged between two times (its log keeps 3 days).
+// Returns an array (possibly empty), or null when the miniPC could not be asked (retry later).
+async function fetchTrwMinutes(fromEpoch, toEpoch) {
+    const ip = await resolveTrwIp();
+    if (!ip) return null;
+    try {
+        const controller = new AbortController();
+        const t = setTimeout(() => controller.abort(), 8000);
+        const res = await fetch(`http://${ip}:${TRW_PORT}/api/trw/minutes?from=${Math.floor(fromEpoch)}&to=${Math.ceil(toEpoch)}`, { signal: controller.signal, cache: 'no-store' });
+        clearTimeout(t);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success || !Array.isArray(data.minutes)) throw new Error(data.error || `HTTP ${res.status}`);
+        return data.minutes;
+    } catch (err) {
+        console.warn(`⚠️ TR-W1000: could not get per-minute log from ${ip}:`, err.message);
+        return null;
+    }
+}
+
+// Save TR-W1000 data on a roll in ONE request:
+//   withReading -> read the recorder now, save as trwReadings.<phase>
+//   withMinutes -> (finished rolls) the roll's minutes from start to end, saved as trwReadings.perMinute
+async function saveTrwReading(item, phase, eventEpoch, force = false, opts = {}) {
+    if (!item || !item._id) return false;
+    const withReading = opts.withReading !== false;
+    const withMinutes = Boolean(opts.withMinutes);
+    const key = `${item._id}:${phase}`;
+    if (trw.pending.has(key)) return false;
+    trw.pending.add(key);
+    try {
+        const body = { _id: item._id, phase, force };
+        if (withReading) {
+            const reading = buildTrwReading(await fetchTrwLive(), eventEpoch);
+            if (reading) body.reading = reading;
+            else console.warn(`⚠️ TR-W1000: no reading for roll ${item._id} (${phase}) - ${trw.error || 'no values'}; will retry on the next queue update`);
+        }
+        if (withMinutes) {
+            const minutes = await fetchTrwMinutes(item.startEpoch, trwRollEndEpoch(item));
+            if (minutes) body.perMinute = minutes;
+        }
+        if (!body.reading && !body.perMinute) return false;
+
+        const res = await fetch(`${serverURL}/api/production/queue/trw-reading`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
+        // Keep the local copy in step (the server keeps what is already stored unless forced)
+        if (data.saved) {
+            const patch = {};
+            if (data.reading) patch[phase] = data.reading;
+            if (data.perMinuteCount !== null && data.perMinuteCount !== undefined) patch.perMinuteCount = data.perMinuteCount;
+            for (const target of [item, (state.stagingQueue || []).find(q => String(q._id) === String(item._id))]) {
+                if (target) target.trwReadings = { ...(target.trwReadings || {}), ...patch };
+            }
+            console.log(`🌡️ TR-W1000 saved for [${item.hinban || item.kizai}] Roll #${item.rollIndex}:`, patch);
+        }
+        if (state.currentMainTab === 5) renderProductionTab();
+        return true;
+    } catch (err) {
+        console.warn(`⚠️ TR-W1000: could not save ${phase} data for roll ${item._id}:`, err.message);
+        return false;
+    } finally {
+        trw.pending.delete(key);
+    }
+}
+
+function trwRollEndEpoch(it) {
+    if (it.endEpoch) return Number(it.endEpoch);
+    const t = Date.parse(it.completedAt || it.scrappedAt || '');
+    return isNaN(t) ? null : t;
+}
+
+// Called after every queue refresh (live SSE updates + the 30 s safety poll).
+function trwCheckQueue(queue) {
+    if (!Array.isArray(queue)) return;
+    const now = Date.now();
+    for (const it of queue) {
+        if (!it || !it._id) continue;
+        const readings = it.trwReadings || {};
+        const running = it.status === 'in-progress' || it.status === 'active';
+        if (running && !readings.start) {
+            saveTrwReading(it, 'start', it.startEpoch || null);
+        } else if (it.status === 'completed' || it.status === 'scrapped') {
+            const endEpoch = trwRollEndEpoch(it);
+            if (!endEpoch || now < endEpoch) continue;
+            // End reading: only right after the end (later the oven may have changed)
+            const needEnd = !readings.end && now - endEpoch <= TRW_END_WINDOW_MS;
+            // Per-minute: any time while the miniPC still has the log (it keeps 3 days)
+            const needMinutes = (readings.perMinuteCount === undefined || readings.perMinuteCount === null)
+                && it.startEpoch && now - endEpoch <= TRW_MINUTES_BACKFILL_MS;
+            if (needEnd || needMinutes) {
+                saveTrwReading(it, 'end', endEpoch, false, { withReading: needEnd, withMinutes: needMinutes });
+            }
+        }
+    }
+}
+
+// Live values while the Production tab is open
+function startTrwLivePolling(readNow = true) {
+    if (trw.pollTimer) return;
+    const tick = async () => {
+        if (document.visibilityState === 'visible') {
+            await fetchTrwLive();
+            if (state.currentMainTab === 5) renderProductionTab();
+        }
+    };
+    if (readNow) tick();
+    trw.pollTimer = setInterval(tick, TRW_LIVE_POLL_MS);
+}
+
+// Production tab 更新 button: read now and restart the 15 s timer from this moment
+let trwManualRefreshBusy = false;
+async function refreshTrwNow() {
+    if (trwManualRefreshBusy) return;
+    trwManualRefreshBusy = true;
+    renderProductionTab();
+    try {
+        await fetchTrwLive();
+    } finally {
+        trwManualRefreshBusy = false;
+        if (trw.pollTimer) {
+            stopTrwLivePolling();
+            startTrwLivePolling(false);
+        }
+        renderProductionTab();
+    }
+}
+
+function stopTrwLivePolling() {
+    if (trw.pollTimer) clearInterval(trw.pollTimer);
+    trw.pollTimer = null;
+}
+
+function fmtTrwValue(v) {
+    return (typeof v === 'number' && isFinite(v)) ? v.toFixed(1) : '—';
+}
+
+function trwReadingCells(r) {
+    if (!r) return `<span class="trw-none">未記録</span>`;
+    const time = fmtJstTime(r.capturedAt);
+    const vals = TRW_FIELDS.map(f => `${fmtTrwValue(r[f.key])}`).join(' / ');
+    return `<span class="trw-reading-time">${escapeHtml(time)}</span> <span class="trw-reading-vals">${escapeHtml(vals)}</span>`;
+}
+
+function renderProductionTab() {
+    const box = document.getElementById('productionTrwContent');
+    if (!box) return;
+
+    // Live tiles
+    const values = trw.live?.values || {};
+    const fresh = trw.liveAt && (Date.now() - trw.liveAt) < TRW_LIVE_POLL_MS * 2 + 5000; // 2 missed polls -> show as not live
+    const statusClass = trw.online && fresh ? 'ok' : (trw.liveAt ? 'bad' : 'wait');
+    const statusText = trw.online && fresh
+        ? `接続中 (Live) · ${new Date(trw.liveAt).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+        : (trw.error || '接続中... (Connecting)');
+    const tiles = TRW_FIELDS.map(f => `
+        <div class="trw-tile">
+            <div class="trw-tile-label">${f.label} <span>(${f.en})</span></div>
+            <div class="trw-tile-value">${trw.online && fresh ? fmtTrwValue(values[f.key]) : '—'}<small>${f.unit}</small></div>
+        </div>`).join('');
+
+    // Rolls of the selected day that are running or finished
+    const queue = Array.isArray(state.stagingQueue) ? state.stagingQueue : [];
+    const running = queue.find(q => q.status === 'in-progress' || q.status === 'active');
+    const done = queue
+        .filter(q => q.status === 'completed' || q.status === 'scrapped')
+        .sort((a, b) => (trwRollEndEpoch(b) || 0) - (trwRollEndEpoch(a) || 0));
+
+    const rollName = (q) => `${escapeHtml(q.hinban || q.kizai || '—')} <span class="trw-roll-no">#${q.rollIndex || 1}/${q.totalRolls || 1}</span>`;
+    const runningHtml = running ? `
+        <div class="trw-running">
+            <div class="trw-running-title">▶ 生産中 (Running): ${rollName(running)}</div>
+            <div class="trw-running-row"><span class="trw-phase">開始時 (Start)</span>${trwReadingCells(running.trwReadings?.start)}</div>
+        </div>` : `<div class="trw-running trw-idle">生産中のロールはありません (No roll running)</div>`;
+
+    const rows = done.map(q => `
+        <tr>
+            <td>${rollName(q)}${q.status === 'scrapped' ? ' <span class="trw-scrapped">廃棄</span>' : ''}</td>
+            <td>${trwReadingCells(q.trwReadings?.start)}</td>
+            <td>${trwReadingCells(q.trwReadings?.end)}</td>
+            <td class="trw-min-count">${(q.trwReadings?.perMinuteCount ?? null) === null ? '<span class="trw-none">—</span>' : `${q.trwReadings.perMinuteCount} 分`}</td>
+        </tr>`).join('');
+
+    box.innerHTML = `
+        <div class="trw-status-row">
+            <div class="trw-status trw-status-${statusClass}"><span class="trw-dot"></span>${escapeHtml(statusText)}</div>
+            <button type="button" class="trw-refresh-btn" onclick="refreshTrwNow()" ${trwManualRefreshBusy ? 'disabled' : ''}>
+                ${trwManualRefreshBusy ? '読込中... (Loading)' : '⟳ 更新 (Refresh)'}
+            </button>
+        </div>
+        <div class="trw-tiles">${tiles}</div>
+        ${runningHtml}
+        <h3 class="trw-sub">記録 (Recorded per roll) <span>室温 / 湿度 / 炉1 / 炉2 / 炉3</span></h3>
+        ${done.length ? `
+        <div class="trw-table-wrap"><table class="trw-table">
+            <thead><tr><th>品番 / ロール</th><th>開始時 (Start)</th><th>終了時 (End)</th><th>毎分 (Per min)</th></tr></thead>
+            <tbody>${rows}</tbody>
+        </table></div>` : `<p class="trw-none">この日の完了ロールはまだありません (No finished rolls yet)</p>`}
+    `;
 }
 
 function getScheduleDisplayName(queueItem) {
@@ -7106,6 +7426,8 @@ async function confirmFirstRollStart(queueId) {
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
         showToast(`生産開始を記録しました (${data.item?.actualStartTime || ''})`, 'success', 2500);
+        // The real start is now: replace the start reading taken when the roll was auto-started
+        if (data.item) saveTrwReading(data.item, 'start', data.item.startEpoch || okStart.start, true);
         await fetchProductionQueue();
     } catch (err) {
         console.error('Could not confirm start:', err);

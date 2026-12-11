@@ -6,6 +6,7 @@
  *
  *   node replace-audio-batch.js ~/Downloads/tebiki-audio-jobs.json [--apply] [--limit 5]
  */
+const { serverURL } = require('../config.js'); // server address: change it in config.js
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -16,7 +17,7 @@ const jobsFile = args.find((a, i) => !a.startsWith('--') && (limitIndex === -1 |
 const APPLY = args.includes('--apply');
 const limit = limitIndex === -1 ? Infinity : Number(args[limitIndex + 1]);
 const DL = path.join(os.homedir(), 'Downloads');
-const API = 'http://localhost:3000/api/video-manuals-studio';
+const API = serverURL.replace(/\/+$/, '') + '/api/video-manuals-studio';
 const auth = { Authorization: `Bearer ${Buffer.from(JSON.stringify({ username: 'tebiki-import', role: 'admin' })).toString('base64')}` };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tebiki-av-'));

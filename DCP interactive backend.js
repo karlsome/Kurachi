@@ -39,9 +39,8 @@ const googleSheetLiveStatusURL = 'https://script.google.com/macros/s/AKfycbwbL30
 // Link for Rikeshi (up/down color info) - This was missing in the original, adding it here.
 const dbURL = 'https://script.google.com/macros/s/AKfycbx0qBw0_wF5X-hA2t1yY-d5h5M7Z_a8z_V9R5D6k/exec'; // Placeholder, replace with your actual URL if different.
 
-const serverURL = "https://kurachi.onrender.com";
-//const serverURL = "http://localhost:3000";
-//const serverURL = "http://192.168.0.20:3000";
+// Server address comes from config.js - change it there, not here.
+const serverURL = window.serverURL || "https://kurachi.onrender.com";
 window.serverURL = serverURL;
 
 // Global variable to track if sendtoNC button has been pressed
@@ -1023,6 +1022,9 @@ async function fetchProductDetails() {
     // Stash the full master record so the per-lot tracker can resolve
     // 送りピッチ / pcPerCycle per machine (machineConfig or the encoded string).
     window.currentMasterRecord = data;
+    try { localStorage.setItem(`${uniquePrefix}labelTemplate`, String(data.labelTemplate || '')); } catch (e) { }
+    if (typeof window.prefetchSetupCheck === 'function') window.prefetchSetupCheck(data);
+    if (typeof window.showParamsPage === 'function') window.showParamsPage(1);
     try {
       localStorage.setItem(`${uniquePrefix}feedConfig`, JSON.stringify({
         送りピッチ: data.送りピッチ != null ? data.送りピッチ : '',
@@ -1034,6 +1036,8 @@ async function fetchProductDetails() {
     // Populate fields
     document.getElementById("product-number").value = data.品番 || "";
     document.getElementById("model").value = data.モデル || "";
+    // Dynamic press defect buttons (non-SCNA): load this model's 不良管理 list
+    if (window.DCPDefects && typeof window.DCPDefects.onProduct === 'function') window.DCPDefects.onProduct(data);
     document.getElementById("shape").value = data.形状 || "";
     document.getElementById("R-L").value = data["R/L"] || "";
     document.getElementById("material").value = data.材料 || "";
@@ -1059,7 +1063,7 @@ async function fetchProductDetails() {
         displayPitch = [...new Set(pitches)].filter(Boolean).join(", ");
       }
     }
-    document.getElementById("送りピッチ").textContent = "送りピッチ: " + displayPitch;
+    document.getElementById("送りピッチ").textContent = displayPitch;   // the label above already says 送りピッチ
 
     // Set 離型紙 value with Japanese/English labels
     const rikeshiValue = data.離型紙上下 || data["離型紙上/下"] || "";
@@ -2023,7 +2027,47 @@ function showMaintenancePhotoPreview(imageDataURL) {
 }
 
 // Show Quick Maintenance Reason Modal
+// Blade replacement fields kept on a maintenance record (see DCP interactive blade replacement.js)
+// Extra record fields that travel to the server: blade replacement (type + blades) and, on a paired
+// tablet, which machine(s) the record is for (blade replacement or Other repair)
+function bladeFieldsOf(record) {
+  if (!record) return {};
+  const out = {};
+  if (record.type === 'bladeReplacement') {
+    out.type = 'bladeReplacement';
+    if (Array.isArray(record.blades)) out.blades = record.blades;
+  }
+  if (Array.isArray(record.machines) && record.machines.length) out.machines = record.machines;
+  return out;
+}
+window.bladeFieldsOf = bladeFieldsOf;
+
 function showQuickMaintenanceReasonModal(startStr, endStr) {
+  // Started from the Blade replacement button: the heads/blades were chosen before the timer.
+  const pendingBlade = (typeof window.readPendingBladeReplacement === 'function') ? window.readPendingBladeReplacement() : null;
+  // Used once: from here the choice travels with this prompt (a cancelled form must not turn the next
+  // normal maintenance into a blade replacement)
+  if (pendingBlade && typeof window.clearPendingBladeReplacement === 'function') window.clearPendingBladeReplacement();
+  // Started from Other repair (CNC tablets): what was repaired was chosen before the timer
+  const pendingRepair = pendingBlade ? null : ((typeof window.readPendingRepair === 'function') ? window.readPendingRepair() : null);
+  if (pendingRepair && typeof window.clearPendingRepair === 'function') window.clearPendingRepair();
+  const repairExtra = pendingRepair && Array.isArray(pendingRepair.machines) && pendingRepair.machines.length ? { machines: pendingRepair.machines } : {};
+  // "その他": type what was done, in the normal form (time already filled in)
+  if (pendingRepair && pendingRepair.other) {
+    showMaintenanceModal(-1);
+    const maintModal = document.getElementById('maintenanceModal');
+    if (maintModal) maintModal.__bladeExtra = repairExtra;
+    setTimeout(() => {
+      const s = document.getElementById('maintenance-start');
+      const e = document.getElementById('maintenance-end');
+      if (s) s.value = startStr;
+      if (e) e.value = endStr;
+      const reasonInput = document.getElementById('maintenance-comment');
+      if (reasonInput) reasonInput.focus();
+      if (typeof showToast === 'function') showToast(_t('toast_enter_reason_photo'));
+    }, 120);
+    return;
+  }
   const modal = document.createElement('div');
   modal.id = 'quickMaintenanceReasonModal';
   modal.style.cssText = `
@@ -2084,14 +2128,37 @@ function showQuickMaintenanceReasonModal(startStr, endStr) {
     </div>
   `;
 
+  // CNC tablets: the timer is "Other repair" (blades have their own button), so offer the common
+  // non-blade reasons as quick taps, in the dropdown's language. The saved comment stays Japanese.
+  if (typeof window.isBladePickerTablet === 'function' && window.isBladePickerTablet()) {
+    const lang = (typeof getCurrentLanguage === 'function') ? getCurrentLanguage() : 'ja';
+    const L = (ja, en, pt, vi) => ({ ja, en, pt, vi })[lang] || ja;
+    const quick = [
+      ['ベルト', L('ベルト', 'Belt', 'Correia', 'Băng tải')],
+      ['バキューム', L('バキューム', 'Vacuum', 'Vácuo', 'Hút chân không')],
+      ['配管・エアー', L('配管・エアー', 'Pipe / air', 'Tubulação / ar', 'Ống / khí')],
+      ['機械に送信できない', L('機械に送信できない', 'Cannot send to machine', 'Não envia para a máquina', 'Không gửi được tới máy')],
+      ['清掃', L('清掃', 'Cleaning', 'Limpeza', 'Vệ sinh')]
+    ];
+    const btnCss = 'display:flex;align-items:center;justify-content:center;min-height:64px;padding:10px;border-radius:12px;font-family:inherit;font-size:1.1rem;font-weight:800;cursor:pointer;touch-action:manipulation;';
+    modalContent.style.maxWidth = '560px';
+    modalContent.innerHTML = `
+      <div style="text-align:center;margin-bottom:18px;">
+        <div style="font-size:1.3rem;font-weight:800;color:#1F2733;">${L('何をしましたか？', 'What did you do?', 'O que foi feito?', 'Bạn đã làm gì?')}</div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        ${quick.map(([value, label]) => `<button type="button" class="quick-reason-btn" data-reason="${value}" style="${btnCss}background:#F0FDF4;border:1.5px solid #4A9D6C;color:#1E6B42;">${label}</button>`).join('')}
+        <button type="button" id="manual-reason-btn" style="${btnCss}background:#F7F8FB;border:1.5px solid #9AA1AC;color:#374151;">${L('その他（入力）', 'Other (type it)', 'Outro (digitar)', 'Khác (nhập)')}</button>
+      </div>
+      <button type="button" class="quick-reason-btn" data-reason="刃物交換" style="${btnCss}width:100%;margin-top:14px;background:#E8F0FE;border:1.5px solid #2E6FF2;color:#1D4ED8;">${L('刃物交換だった', 'It was a blade replacement', 'Foi troca de lâmina', 'Là thay lưỡi dao')}</button>
+    `;
+  }
+
   modal.appendChild(modalContent);
   document.body.appendChild(modal);
 
-  // Quick reason buttons
-  modalContent.querySelectorAll('.quick-reason-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const reason = btn.dataset.reason;
-
+  function showPhotoPrompt(reason, extra) {
+      extra = extra || {};
       // Replace modal content with "Take Photo?" prompt
       modalContent.innerHTML = `
         <div style="text-align:center; margin-bottom:24px;">
@@ -2114,6 +2181,7 @@ function showQuickMaintenanceReasonModal(startStr, endStr) {
       modalContent.querySelector('#quick-photo-no').addEventListener('click', () => {
         const recordId = Date.now();
         const record = {
+          ...extra,
           id: recordId,
           startTime: startStr,
           endTime: endStr,
@@ -2123,6 +2191,7 @@ function showQuickMaintenanceReasonModal(startStr, endStr) {
         };
 
         maintenanceRecords.push(record);
+        if (typeof window.clearPendingBladeReplacement === 'function') window.clearPendingBladeReplacement();
         if (typeof logTabletAction === 'function') {
           logTabletAction('Maintenance record added', 'Completed', {
             startTime: record.startTime,
@@ -2143,6 +2212,9 @@ function showQuickMaintenanceReasonModal(startStr, endStr) {
       modalContent.querySelector('#quick-photo-yes').addEventListener('click', () => {
         document.body.removeChild(modal);
         showMaintenanceModal(-1);
+        // Blade fields ride on the modal element and are added when it is saved
+        const maintModal = document.getElementById('maintenanceModal');
+        if (maintModal) maintModal.__bladeExtra = extra;
         setTimeout(() => {
           const s = document.getElementById('maintenance-start');
           const e = document.getElementById('maintenance-end');
@@ -2161,6 +2233,29 @@ function showQuickMaintenanceReasonModal(startStr, endStr) {
           }, 300);
         }, 120);
       });
+  }
+
+  if (pendingRepair && pendingRepair.reason) {
+    showPhotoPrompt(pendingRepair.reason, repairExtra);
+    return;
+  }
+
+  if (pendingBlade) {
+    showPhotoPrompt('刃物交換', { type: 'bladeReplacement', blades: pendingBlade.blades || [], ...(pendingBlade.machines && pendingBlade.machines.length ? { machines: pendingBlade.machines } : {}) });
+    return;
+  }
+
+  // Quick reason buttons
+  modalContent.querySelectorAll('.quick-reason-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const reason = btn.dataset.reason;
+      // CNC tablets: 刃物交換 asks which heads/blades, using the time already measured
+      if (reason === '刃物交換' && typeof window.isBladePickerTablet === 'function' && window.isBladePickerTablet()) {
+        document.body.removeChild(modal);
+        window.openBladeReplacementPicker({ mode: 'save', startStr, endStr });
+        return;
+      }
+      showPhotoPrompt(reason, {});
     });
   });
 
@@ -2379,7 +2474,9 @@ function setupMaintenanceModalEvents(modal, existingRecord) {
       }
     }
 
+    const bladeFields = wasEditing ? bladeFieldsOf(maintenanceRecords[currentEditingIndex]) : (modal.__bladeExtra || {});
     const record = {
+      ...bladeFields,
       id: recordId,
       startTime,
       endTime,
@@ -2415,6 +2512,7 @@ function setupMaintenanceModalEvents(modal, existingRecord) {
     // Consume the unsaved-photo draft (add flow) and clear the working array
     if (!wasEditing) { try { await maintenanceDB.clearDraft(); } catch (e) { } }
     maintenancePhotos = [];
+    if (!wasEditing && modal.__bladeExtra && typeof window.clearPendingBladeReplacement === 'function') window.clearPendingBladeReplacement();
 
     document.body.removeChild(modal);
   });
@@ -2958,6 +3056,12 @@ function renderMaintenanceRecords() {
     const sub = document.createElement('div');
     sub.className = 'record-sub';
     sub.textContent = record.comment || '';
+    if (record.type === 'bladeReplacement' && typeof window.bladeSummaryText === 'function') {
+      const summary = window.bladeSummaryText(record);
+      if (summary) sub.textContent += ' · ' + summary;
+    } else if (Array.isArray(record.machines) && record.machines.length) {
+      sub.textContent += ' · ' + record.machines.join(', ');
+    }
     main.appendChild(title);
     main.appendChild(sub);
     main.addEventListener('click', () => showMaintenanceModal(index));
@@ -3647,12 +3751,25 @@ async function getChecklistPhotoFromIDB(id) {
   }
 }
 
-async function clearChecklistPhotosFromIDB() {
+// With factory + machine: only that machine's photos (keys fp_/tp_<factory>_<machine>_...), so clearing one
+// machine of a grouped tablet keeps the other machine's photos. Without: everything.
+async function clearChecklistPhotosFromIDB(factory, machine) {
   try {
     const db = await openChecklistPhotosDB();
     const tx = db.transaction(STORE_NAME_CHECKLIST, 'readwrite');
     const store = tx.objectStore(STORE_NAME_CHECKLIST);
-    store.clear();
+    if (factory && machine) {
+      const mid = `_${factory}_${machine}_`;
+      store.openCursor().onsuccess = (ev) => {
+        const cur = ev.target.result;
+        if (!cur) return;
+        const k = String(cur.key);
+        if ((k.startsWith('fp_') || k.startsWith('tp_')) && k.slice(2).startsWith(mid)) cur.delete();
+        cur.continue();
+      };
+    } else {
+      store.clear();
+    }
     return new Promise((res, rej) => {
       tx.oncomplete = () => res();
       tx.onerror = () => rej(tx.error);
@@ -3698,18 +3815,19 @@ function getJSTDateString(date = new Date()) {
 }
 window.getJSTDateString = getJSTDateString;
 
-window.saveChecklistDraftToStorage = async function () {
-  if (!window.checklistState || !window.checklistState.factory || !window.checklistState.machine) return;
+window.saveChecklistDraftToStorage = async function (stateArg) {
+  const st = stateArg || window.checklistState;
+  if (!st || !st.factory || !st.machine) return;
   const prefix = typeof uniquePrefix !== 'undefined' ? uniquePrefix : '';
-  const factory = window.checklistState.factory;
-  const machine = window.checklistState.machine;
+  const factory = st.factory;
+  const machine = st.machine;
   const key = `${prefix}checklistDraft_${factory}_${machine}`;
 
   // Process field photos: save base64 to IndexedDB, save reference keys in draft
   const fieldPhotoRefs = {};
-  if (window.checklistState.fieldPhotos) {
-    for (const fId of Object.keys(window.checklistState.fieldPhotos)) {
-      const base64 = window.checklistState.fieldPhotos[fId];
+  if (st.fieldPhotos) {
+    for (const fId of Object.keys(st.fieldPhotos)) {
+      const base64 = st.fieldPhotos[fId];
       if (base64) {
         const idbKey = `fp_${factory}_${machine}_${fId}`;
         if (base64.startsWith('data:image')) {
@@ -3722,9 +3840,9 @@ window.saveChecklistDraftToStorage = async function () {
 
   // Process ticket photos: save base64 to IndexedDB, save reference keys in draft
   const ticketsClean = {};
-  if (window.checklistState.tickets) {
-    for (const fId of Object.keys(window.checklistState.tickets)) {
-      const ticket = window.checklistState.tickets[fId];
+  if (st.tickets) {
+    for (const fId of Object.keys(st.tickets)) {
+      const ticket = st.tickets[fId];
       if (ticket) {
         const imgRefs = [];
         if (Array.isArray(ticket.images)) {
@@ -3750,15 +3868,15 @@ window.saveChecklistDraftToStorage = async function () {
   }
 
   const draftData = {
-    answers: window.checklistState.answers || {},
-    answeredAt: window.checklistState.answeredAt || {},
+    answers: st.answers || {},
+    answeredAt: st.answeredAt || {},
     tickets: ticketsClean,
     fieldPhotos: fieldPhotoRefs,
-    recordIds: window.checklistState.recordIds || {},
-    queueIndex: window.checklistState.queueIndex || 0,
-    isPreComplete: window.checklistState.isPreComplete || false,
-    isPostComplete: window.checklistState.isPostComplete || false,
-    isBypassed: window.checklistState.isBypassed || false,
+    recordIds: st.recordIds || {},
+    queueIndex: st.queueIndex || 0,
+    isPreComplete: st.isPreComplete || false,
+    isPostComplete: st.isPostComplete || false,
+    isBypassed: st.isBypassed || false,
     dateStr: getJSTDateString(),
     timestamp: Date.now()
   };
@@ -3769,11 +3887,12 @@ window.saveChecklistDraftToStorage = async function () {
   }
 };
 
-window.loadChecklistDraftFromStorage = async function () {
-  if (!window.checklistState || !window.checklistState.factory || !window.checklistState.machine) return;
+window.loadChecklistDraftFromStorage = async function (stateArg) {
+  const st = stateArg || window.checklistState;
+  if (!st || !st.factory || !st.machine) return;
   const prefix = typeof uniquePrefix !== 'undefined' ? uniquePrefix : '';
-  const factory = window.checklistState.factory;
-  const machine = window.checklistState.machine;
+  const factory = st.factory;
+  const machine = st.machine;
   const key = `${prefix}checklistDraft_${factory}_${machine}`;
   const raw = localStorage.getItem(key);
   if (!raw) return;
@@ -3784,37 +3903,37 @@ window.loadChecklistDraftFromStorage = async function () {
     if ((draft.dateStr && draft.dateStr !== todayIso) || (draft.timestamp && (Date.now() - draft.timestamp > 86400000))) {
       console.log(`🧹 Clearing previous day's draft data (draft date: ${draft.dateStr}, today: ${todayIso})`);
       localStorage.removeItem(key);
-      await clearChecklistPhotosFromIDB();
+      await clearChecklistPhotosFromIDB(factory, machine);
       return;
     }
 
-    if (draft.answers) window.checklistState.answers = { ...window.checklistState.answers, ...draft.answers };
-    if (draft.answeredAt) window.checklistState.answeredAt = { ...(window.checklistState.answeredAt || {}), ...draft.answeredAt };
-    if (draft.recordIds) window.checklistState.recordIds = { ...(window.checklistState.recordIds || {}), ...draft.recordIds };
-    if (typeof draft.queueIndex === 'number' && draft.queueIndex < (window.checklistState.queue?.length || 1)) {
-      window.checklistState.queueIndex = draft.queueIndex;
+    if (draft.answers) st.answers = { ...st.answers, ...draft.answers };
+    if (draft.answeredAt) st.answeredAt = { ...(st.answeredAt || {}), ...draft.answeredAt };
+    if (draft.recordIds) st.recordIds = { ...(st.recordIds || {}), ...draft.recordIds };
+    if (typeof draft.queueIndex === 'number' && draft.queueIndex < (st.queue?.length || 1)) {
+      st.queueIndex = draft.queueIndex;
     }
-    if (draft.isPreComplete) window.checklistState.isPreComplete = true;
-    if (typeof draft.isPostComplete === 'boolean') window.checklistState.isPostComplete = draft.isPostComplete;
-    if (draft.isBypassed) window.checklistState.isBypassed = true;
+    if (draft.isPreComplete) st.isPreComplete = true;
+    if (typeof draft.isPostComplete === 'boolean') st.isPostComplete = draft.isPostComplete;
+    if (draft.isBypassed) st.isBypassed = true;
 
     // Hydrate field photos from IndexedDB
     if (draft.fieldPhotos) {
-      window.checklistState.fieldPhotos = window.checklistState.fieldPhotos || {};
+      st.fieldPhotos = st.fieldPhotos || {};
       for (const fId of Object.keys(draft.fieldPhotos)) {
         const val = draft.fieldPhotos[fId];
         if (val && val.startsWith('data:image')) {
-          window.checklistState.fieldPhotos[fId] = val;
+          st.fieldPhotos[fId] = val;
         } else if (val) {
           const base64 = await getChecklistPhotoFromIDB(val);
-          if (base64) window.checklistState.fieldPhotos[fId] = base64;
+          if (base64) st.fieldPhotos[fId] = base64;
         }
       }
     }
 
     // Hydrate ticket photos from IndexedDB
     if (draft.tickets) {
-      window.checklistState.tickets = window.checklistState.tickets || {};
+      st.tickets = st.tickets || {};
       for (const fId of Object.keys(draft.tickets)) {
         const t = draft.tickets[fId];
         if (t) {
@@ -3829,7 +3948,7 @@ window.loadChecklistDraftFromStorage = async function () {
               }
             }
           }
-          window.checklistState.tickets[fId] = {
+          st.tickets[fId] = {
             reason: t.reason || '',
             saved: t.saved || false,
             chatworkMessageId: t.chatworkMessageId || '',
@@ -3839,7 +3958,7 @@ window.loadChecklistDraftFromStorage = async function () {
       }
     }
 
-    if (typeof window.renderCurrentChecklistTemplate === 'function') {
+    if (st === window.checklistState && typeof window.renderCurrentChecklistTemplate === 'function') {
       window.renderCurrentChecklistTemplate();
     }
   } catch (e) {
@@ -3847,12 +3966,13 @@ window.loadChecklistDraftFromStorage = async function () {
   }
 };
 
-window.clearChecklistDraftFromStorage = async function () {
-  if (!window.checklistState || !window.checklistState.factory || !window.checklistState.machine) return;
+window.clearChecklistDraftFromStorage = async function (stateArg) {
+  const st = stateArg || window.checklistState;
+  if (!st || !st.factory || !st.machine) return;
   const prefix = typeof uniquePrefix !== 'undefined' ? uniquePrefix : '';
-  const key = `${prefix}checklistDraft_${window.checklistState.factory}_${window.checklistState.machine}`;
+  const key = `${prefix}checklistDraft_${st.factory}_${st.machine}`;
   localStorage.removeItem(key);
-  await clearChecklistPhotosFromIDB();
+  await clearChecklistPhotosFromIDB(st.factory, st.machine);
 };
 
 window.renderWorkerListUI = function () {
@@ -4606,16 +4726,15 @@ if (scanLotButton) {
           // ✅ IMMEDIATELY stop the scanner to prevent multiple scans
           await html5QrCode.stop();
 
-          // Parse QR code: "97B,251020-1,12000"
-          const parts = qrCodeMessage.split(',');
+          // Parse QR code: "97B,251020-1,12000" or with the roll ID "97B,251020-1,12000,aB3xYz"
+          const lotQR = parseMaterialLotQR(qrCodeMessage);
 
-          if (parts.length < 2) {
+          if (!lotQR) {
             throw new Error('Invalid QR code format');
           }
 
-          const scannedMaterialCode = parts[0].trim();
-          const lotNumber = parts[1].trim();
-          // parts[2] is ignored for now
+          const scannedMaterialCode = lotQR.materialCode;
+          const lotNumber = lotQR.lotNumber;
 
           // Get Material Code from the form (may contain comma-separated values)
           const materialCodeString = materialCodeInput ? materialCodeInput.value.trim() : '';
@@ -4651,6 +4770,7 @@ if (scanLotButton) {
           console.log(`Lot scanner: Material code validated successfully. Matched: ${validation.matchedCode}`);
 
           // Material code matches - add lot number using the new system
+          rememberScannedLotQR(lotQR);
           const success = addScannedLot(lotNumber);
 
           if (!success) {
@@ -4963,6 +5083,32 @@ function renderMaterialLotTags() {
 }
 
 // Add scanned lot
+// Material roll label QR (first factory, firstKojoNippo / firstKojoNippo2):
+//   "<材料背番号>,<lot>,<meters>"            e.g. "A3B,261118-1,100"
+//   "<材料背番号>,<lot>,<meters>,<rollID>"   rollID = the roll's 6-character uniqueID (firstFactoryProduction)
+// Anything after the lot is optional; old 2-part labels ("code,lot") still work.
+function parseMaterialLotQR(text) {
+  const parts = String(text || '').split(',').map(x => x.trim());
+  if (parts.length < 2 || !parts[0] || !parts[1]) return null;
+  const quantity = parts[2] !== undefined && parts[2] !== '' && !isNaN(Number(parts[2])) ? Number(parts[2]) : null;
+  const uniqueID = /^[A-Za-z0-9]{4,16}$/.test(parts[3] || '') ? parts[3] : '';
+  return { materialCode: parts[0], lotNumber: parts[1], quantity, uniqueID, raw: String(text || '') };
+}
+window.parseMaterialLotQR = parseMaterialLotQR;
+
+// Remember what the label said for a scanned lot (read again by the lot timeline and the submit payload)
+function rememberScannedLotQR(q) {
+  if (!q) return;
+  window.__scannedLotQRMap = window.__scannedLotQRMap || {};
+  const prev = window.__scannedLotQRMap[q.lotNumber] || {};
+  window.__scannedLotQRMap[q.lotNumber] = Object.assign({}, prev, {
+    materialSeiban: q.materialCode,
+    scannedQR: q.raw,
+    ...(q.quantity != null ? { labelQuantity: q.quantity } : {}),
+    ...(q.uniqueID ? { materialUniqueID: q.uniqueID } : {})
+  });
+}
+
 function addScannedLot(lotNumber) {
   // Check for maximum limit (25 lots)
   if (materialLots.length >= 25) {
@@ -5279,6 +5425,9 @@ function resetForm() {
         input.value = ''; // Reset input value
       }
     });
+
+    // Clear dynamic press defect counts (non-SCNA)
+    if (window.DCPDefects && typeof window.DCPDefects.reset === 'function') window.DCPDefects.reset();
 
     // Clear counters with unique prefix
     for (let i = 1; i <= 20; i++) { // Adjusted loop to clear all counter values
@@ -5628,6 +5777,15 @@ async function request047JAutoPrint(machineName, sebanggo, copies) {
 }
 
 // Print label using "Smooth Print" app for mobile devices
+// Label template assigned to the item in freyaAdmin2 (masterDB labelTemplate). OZE pages only; none = the old choice.
+function ozeAssignedTemplate() {
+  if (!isOzeBoxPage()) return '';
+  let t = window.currentMasterRecord && window.currentMasterRecord.labelTemplate;
+  if (t == null) { try { t = localStorage.getItem(`${uniquePrefix}labelTemplate`); } catch (e) { } }
+  t = String(t || '').trim();
+  return /\.lbx$/i.test(t) ? t : '';
+}
+
 async function printLabel() {
   const alertSound = document.getElementById('alert-sound');
   const scanAlertModal = document.getElementById('scanAlertModal');
@@ -5805,6 +5963,7 @@ async function printLabel() {
       } else {
         filename = "sample6.lbx";
       }
+      filename = ozeAssignedTemplate() || filename;
       const size = "RollW62";
       const copies = 1;
       const query =
@@ -5821,7 +5980,7 @@ async function printLabel() {
         `&barcode_barcode=${encodeURIComponent(品番収容数)}`;
 
       console.log(WorkDate);
-      sendBrotherPrint(query); // iOS: brotherwebprint:// · Android: localhost:8088
+      sendLabelWithOzeBoxId(query, 品番収容数, value); // iOS: brotherwebprint:// · Android: localhost:8088
     }
 
     return; // Stop the submission process until user chooses 収容数
@@ -5858,6 +6017,7 @@ async function printLabel() {
   } else {
     filename = "sample6.lbx";
   }
+  filename = ozeAssignedTemplate() || filename;
 
   const size = "RollW62";
   const copies = 1;
@@ -5875,7 +6035,7 @@ async function printLabel() {
     `&barcode_barcode=${encodeURIComponent(品番収容数)}`;
 
   console.log(WorkDate);
-  sendBrotherPrint(query);
+  sendLabelWithOzeBoxId(query, 品番収容数, 収容数);
 }
 
 // Take photo hatsumono and atomono and label
@@ -5906,7 +6066,8 @@ function setPrintBtnState(state, errorMsg) {
   const label = btn.querySelector('.print-btn-label');
   if (!label) return;
 
-  // Clear previous state classes
+  // Clear previous state classes (and the reset timer of an earlier print, so it cannot wipe this state)
+  clearTimeout(window.__printBtnIdleTimer);
   btn.classList.remove('printing', 'print-success', 'print-error');
 
   const ja = _isJapanese();
@@ -5922,7 +6083,7 @@ function setPrintBtnState(state, errorMsg) {
         ? '✓ 印刷成功!<small>Print Success!</small>'
         : '✓ Print Success!<small>印刷成功!</small>';
       // Reset back to default after 3s
-      setTimeout(() => setPrintBtnState('idle'), 3000);
+      window.__printBtnIdleTimer = setTimeout(() => setPrintBtnState('idle'), 3000);
       break;
     case 'error':
       btn.classList.add('print-error');
@@ -5930,7 +6091,7 @@ function setPrintBtnState(state, errorMsg) {
         ? '✕ 印刷エラー<small>' + (errorMsg || 'Print Error') + '</small>'
         : '✕ Print Error<small>' + (errorMsg || '印刷エラー') + '</small>';
       // Reset back to default after 4s
-      setTimeout(() => setPrintBtnState('idle'), 4000);
+      window.__printBtnIdleTimer = setTimeout(() => setPrintBtnState('idle'), 4000);
       break;
     case 'idle':
     default:
@@ -5944,7 +6105,779 @@ window.setPrintBtnState = setPrintBtnState;
 function showPrintingIndicator() { setPrintBtnState('printing'); }
 function hidePrintingIndicator() { /* handled by setPrintBtnState */ }
 
+// ── OZE box IDs (小瀬 / non-SCNA; OZE has no work orders) ────────────────────────────────────
+// Every Brother label print is one box: the server issues <背番号>-<YYYYMMDD>-B<seq> (POST /api/oze-boxes)
+// and it is appended to the QR: 品番,収容数  ->  品番,収容数,<boxId>  (first two fields unchanged),
+// and printed as text after the machine name (setsubi field): "OZMANAS 3TD-20261124-B001".
+// Server unreachable (or older server): the label prints with the old QR and a warning; the line never stops.
+// The run (Run_ID + Box_IDs) lives on this tablet until submit / reset and goes into the press record.
+function isOzeBoxPage() {
+  try { return getQueryParam('filter') !== 'SCNA' && !window.SCNA; } catch (e) { return false; }
+}
+function ozeRunKey() { return `${uniquePrefix}ozeRun`; }
+function readOzeRun() {
+  try { return JSON.parse(localStorage.getItem(ozeRunKey()) || 'null'); } catch (e) { return null; }
+}
+function writeOzeRun(run) {
+  try { localStorage.setItem(ozeRunKey(), JSON.stringify(run)); } catch (e) { }
+}
+function ozeUid(prefix) {
+  return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+}
+window.clearOzeRun = function () { try { localStorage.removeItem(ozeRunKey()); } catch (e) { } };
+// Submit payload (press record): Run_ID, Box_IDs, Printed_Boxes (also prints without an ID), Boxed_Pieces,
+// Spare_Lots (pieces from spare, not in Process Quantity), Leftover_Spare (kept as 在庫 at submit), Box_Mismatch
+window.getOzeRunPayload = function () {
+  const run = readOzeRun();
+  if (!run || !run.runId) return {};
+  const out = {};
+  const boxIds = Array.isArray(run.boxIds) ? run.boxIds : [];
+  const prints = Array.isArray(run.prints) ? run.prints : [];
+  const spare = Array.isArray(run.spare) ? run.spare : [];
+  if (boxIds.length || prints.length) { out.Run_ID = run.runId; out.Box_IDs = boxIds.slice(); }
+  if (prints.length) {
+    out.Printed_Boxes = prints.map(p => ({ boxId: p.boxId || null, qty: p.qty, partial: !!p.partial, sparePieces: p.sparePieces || 0, at: p.at, reprints: p.reprints || 0 }));
+    out.Boxed_Pieces = prints.reduce((n, p) => n + Math.max(0, (p.qty || 0) - (p.sparePieces || 0)), 0);
+  }
+  if (spare.length) out.Spare_Lots = spare.map(s => ({ lotNumber: s.lotNumber, pieces: s.pieces, at: s.at, worker: s.worker || '', boxId: s.boxId || null, used: !!s.used, toKensa: s.toKensa ? true : undefined, sourceBoxId: s.sourceBoxId || null, lots: Array.isArray(s.lots) ? s.lots : undefined }));
+  if (run.leftover) out.Leftover_Spare = run.leftover;
+  if (run.mismatch) out.Box_Mismatch = run.mismatch;
+  return out;
+};
+
+// Material lots that went into this box = every lot in use since the previous print of this run, per machine:
+// the lot that was running at the previous print (it kept running into this box) + every lot started after it.
+// First box of the run: every lot so far. No counter needed, so this works on OZMANAS (manual shots) too.
+// All lot records, the running (open, no shots yet) lot included: buildLotProductionPayload() leaves open lots out.
+function ozeAllLotRecords() {
+  try {
+    const recs = typeof window.getAllLotRecords === 'function' ? window.getAllLotRecords() : [];
+    return (recs || []).filter(r => r && r.lotNumber).map(r => ({
+      lotNumber: r.lotNumber, machine: r.machine || '', materialSeiban: r.materialSeiban || null,
+      timestamp: typeof r.ts === 'number' ? new Date(r.ts).toISOString() : (r.ts ? String(r.ts) : null),
+    }));
+  } catch (e) { return []; }
+}
+function ozeLotsSinceLastPrint(lastPrintAt) {
+  try {
+    const list = ozeAllLotRecords();
+    const since = lastPrintAt ? Date.parse(lastPrintAt) : NaN;
+    const byMachine = {};
+    list.forEach(l => { (byMachine[l.machine || ''] = byMachine[l.machine || ''] || []).push(l); });
+    const picked = [];
+    Object.keys(byMachine).forEach(m => {
+      const lots = byMachine[m].slice().sort((a, b) => (Date.parse(a.timestamp) || 0) - (Date.parse(b.timestamp) || 0));
+      if (!Number.isFinite(since)) { picked.push(...lots); return; }
+      const before = lots.filter(l => (Date.parse(l.timestamp) || 0) <= since);
+      if (before.length) picked.push(before[before.length - 1]);               // running at the previous print
+      picked.push(...lots.filter(l => (Date.parse(l.timestamp) || 0) > since)); // started since
+    });
+    return picked.map(l => ({ lotNumber: l.lotNumber, machine: l.machine || null, materialSeiban: l.materialSeiban || null }));
+  } catch (e) { return []; }
+}
+
+// ── OZE box rules: help the worker avoid mistakes (OZE only; SCNA pages never get here) ─────────
+// OZMANAS and legacy listeners have no live count, so the tablet cannot know if a box is full. So every print asks:
+//   Full                 -> label 収容数
+//   Not full             -> the worker enters the real count; label 収容数 text + QR carry that count; the box is flagged partial
+//   Reprint last label   -> same label, same box ID, no new box (torn / jammed label)
+// With a live count (OZNC + new listener) the dialog also shows the pieces made since the last label and warns if
+// "Full" is pressed while the counter shows fewer.
+// Partial from spare (like SCNA): pieces taken from spare (qty + lot) go into the NEXT printed box (listed as source
+// "spare" in that box), and are NOT part of Process Quantity / Total. Submit: Spare_Lots.
+// At submit (ozeCheckBoxesBeforeSubmit): good pieces that are in no printed box -> print a partial box or keep them as
+// spare (在庫); labels for more pieces than were made -> warning; spare that never went into a box -> warning.
+function ozeEsc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function ozeToast(msg, ms) {
+  if (typeof window.showAppToast === 'function') window.showAppToast(msg, ms || 4000);
+  else if (typeof window.showToast === 'function') window.showToast(msg, ms || 4000);
+}
+function ozeSebanggo() { return document.getElementById('sub-dropdown')?.value || ''; }
+function ozeGoodNow() { try { if (typeof updateTotal === 'function') updateTotal(); } catch (e) { } return parseInt(document.getElementById('total')?.value, 10) || 0; }
+function ozeSum(list, f) { return (list || []).reduce((n, x) => n + (parseInt(x[f], 10) || 0), 0); }
+
+// The run of this item on this tablet (box IDs, prints, spare). A different 背番号 = a new run.
+function getOzeRun(sebanggo) {
+  let run = readOzeRun();
+  if (!run || !run.runId || (sebanggo && run.背番号 && run.背番号 !== sebanggo)) {
+    run = { runId: ozeUid('run-'), 背番号: sebanggo || '', startedAt: new Date().toISOString() };
+  }
+  if (!run.背番号 && sebanggo) run.背番号 = sebanggo;
+  run.boxIds = Array.isArray(run.boxIds) ? run.boxIds : [];
+  run.prints = Array.isArray(run.prints) ? run.prints : [];
+  run.spare = Array.isArray(run.spare) ? run.spare : [];
+  return run;
+}
+// Submit > Data Summary rows for spare (小瀬 only): spare pieces were made on an earlier day and are already in that
+// day's report, so they are NOT added to Qty / Good Total. Shown apart, with their lots, plus good + spare.
+window.ozeSpareSummaryRows = function (row, goodTotal) {
+  try {
+    if (typeof isOzeBoxPage === 'function' && !isOzeBoxPage()) return '';
+    const run = getOzeRun(ozeSebanggo());
+    const spare = (run.spare || []).filter(sp => (parseInt(sp.pieces, 10) || 0) > 0);
+    if (!spare.length) return '';
+    const total = ozeSum(spare, 'pieces');
+    const lines = spare.map(sp => {
+      const lots = (Array.isArray(sp.lots) && sp.lots.length ? sp.lots : [sp.lotNumber]).filter(Boolean).map(ozeEsc).join(', ');
+      return `<div>${sp.pieces} ${ozeL('個', 'pcs')} · ${ozeL('ロット', 'Lot')} ${lots || '---'}` +
+        (sp.sourceBoxId ? ` <span style="color:var(--text-muted,#6B7280);font-size:.85em;">(${ozeL('箱', 'box')} ${ozeEsc(sp.sourceBoxId)})</span>` : '') + `</div>`;
+    }).join('');
+    const good = parseInt(goodTotal, 10);
+    return row(ozeL('予備品から (前回製作分):', 'Partial from spare (made earlier):'),
+        `<b>${total}</b> ${ozeL('個', 'pcs')}<div style="font-size:.9rem;margin-top:2px;">${lines}</div>`) +
+      (Number.isFinite(good)
+        ? row(ozeL('箱入れ合計 (良品 + 予備品):', 'Total boxed (good + spare):'), `<b>${good + total}</b> ${ozeL('個', 'pcs')} <span style="color:var(--text-muted,#6B7280);font-size:.85em;">(${good} + ${total})</span>`)
+        : '');
+  } catch (e) { return ''; }
+};
+function ozePendingSpare(run) { return (run.spare || []).filter(s => !s.used); }
+// Machine pieces in printed boxes (spare pieces in a box were made earlier, so they are not this run's pieces)
+function ozeBoxedPieces(run) { return (run.prints || []).reduce((n, p) => n + Math.max(0, (p.qty || 0) - (p.sparePieces || 0)), 0); }
+
+// Pieces made since the last label, only when every machine of the page has a fresh live count; else null
+function ozeLiveSinceLastPrint(run) {
+  const nc = window.DCPNC;
+  if (!nc || !nc.cycleStatus || !Array.isArray(nc.machines) || !nc.machines.length) return null;
+  const pageMachines = String(document.getElementById('process')?.value || '').split(',').map(m => m.trim()).filter(Boolean);
+  if (pageMachines.some(m => !nc.machines.includes(m))) return null; // a machine without a counter in the group
+  const fresh = nc.machines.every(m => { const s = nc.cycleStatus[m]; return s && s.auto && Date.now() - (s.at || 0) < 60000; });
+  if (!fresh) return null;
+  return Math.max(0, ozeGoodNow() - (run.goodAtLastPrint || 0));
+}
+
+// One language: Japanese on a Japanese tablet, English otherwise
+function ozeL(ja, en) {
+  let lang = 'ja';
+  try { lang = (typeof getCurrentLanguage === 'function' ? getCurrentLanguage() : localStorage.getItem('appLanguage')) || 'ja'; } catch (e) { }
+  return lang === 'ja' ? ja : en;
+}
+const OZE_BTN_CLASS = { primary: 'btn btn-primary', warn: 'btn btn-secondary', danger: 'btn btn-secondary', plain: 'btn btn-secondary' };
+const OZE_CARD = 'background:var(--bg-surface,#fff);color:var(--text-main,#101828);border:1px solid var(--border,#e4e7ec);' +
+  'border-radius:var(--card-radius,14px);box-shadow:var(--shadow-pop,0 20px 50px rgba(0,0,0,.25));width:100%;max-height:92vh;overflow:auto;padding:22px;';
+// Own overlay (the page's keypads and modals are not touched). buttons: [{ label, value, kind }] -> Promise(value)
+function ozeDialog(title, html, buttons) {
+  return new Promise(resolve => {
+    const ov = document.createElement('div');
+    ov.className = 'oze-dialog';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:2147483000;background:rgba(16,24,40,.45);display:flex;align-items:center;justify-content:center;padding:20px;';
+    const box = document.createElement('div');
+    box.style.cssText = OZE_CARD + 'max-width:460px;font-size:15px;line-height:1.5;';
+    box.innerHTML = `<div style="font-weight:800;font-size:19px;margin-bottom:8px;">${title}</div>` +
+      `<div class="oze-dialog-body" style="color:var(--text-muted,#475467);">${html || ''}</div>` +
+      '<div class="oze-dialog-btns" style="display:flex;flex-direction:column;gap:10px;margin-top:18px;"></div>';
+    const wrap = box.querySelector('.oze-dialog-btns');
+    buttons.forEach(b => {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = (OZE_BTN_CLASS[b.kind] || OZE_BTN_CLASS.plain) + ' btn-full';
+      el.innerHTML = b.label;
+      el.dataset.ozeValue = b.value;
+      el.style.cssText = 'min-height:52px;font-size:16px;' + (b.kind === 'danger' ? 'color:var(--red,#dc2626);' : '');
+      el.onclick = () => { ov.remove(); resolve(b.value); };
+      wrap.appendChild(el);
+    });
+    ov.appendChild(box);
+    document.body.appendChild(ov);
+    if (typeof window.__ozeOnDialog === 'function') { try { window.__ozeOnDialog(title, ov); } catch (e) { } }
+  });
+}
+// Number keypad (own overlay) -> Promise(string | null). allowHyphen for lot numbers.
+function ozeNumberPad(title, sub, initial, allowHyphen) {
+  return new Promise(resolve => {
+    let val = initial != null ? String(initial) : '';
+    let suggested = val !== ''; // a suggested value is replaced by the first key, not appended to (70 + "70" must not become 7070)
+    const ov = document.createElement('div');
+    ov.className = 'oze-dialog oze-pad';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:2147483001;background:rgba(16,24,40,.45);display:flex;align-items:center;justify-content:center;padding:20px;';
+    const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', allowHyphen ? '-' : 'C', '0', '⌫'];
+    ov.innerHTML = `<div style="${OZE_CARD}max-width:360px;">` +
+      `<div style="font-weight:800;font-size:18px;">${title}</div><div style="color:var(--text-muted,#475467);font-size:14px;margin:4px 0 12px;">${sub || ''}</div>` +
+      '<div class="oze-pad-val" style="font-size:32px;font-weight:800;text-align:right;border:1px solid var(--border-strong,#d0d5dd);border-radius:10px;padding:6px 12px;min-height:54px;margin-bottom:12px;"></div>' +
+      '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;">' +
+      keys.map(k => `<button type="button" class="btn btn-secondary" data-k="${k}" style="min-height:56px;font-size:22px;">${k}</button>`).join('') +
+      '</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;">' +
+      `<button type="button" class="btn btn-secondary" data-k="cancel" style="min-height:52px;">${ozeL('キャンセル', 'Cancel')}</button>` +
+      '<button type="button" class="btn btn-primary" data-k="ok" style="min-height:52px;">OK</button>' +
+      '</div></div>';
+    const show = () => { const el = ov.querySelector('.oze-pad-val'); el.textContent = val; el.style.color = suggested ? 'var(--text-soft,#98a2b3)' : 'inherit'; };
+    ov.addEventListener('click', e => {
+      const t = e.target && e.target.closest ? e.target.closest('[data-k]') : null;
+      const k = t ? t.dataset.k : null;
+      if (!k) return;
+      if (k === 'cancel') { ov.remove(); resolve(null); return; }
+      if (k === 'ok') { ov.remove(); resolve(val); return; }
+      if (k === '⌫') val = suggested ? '' : val.slice(0, -1);
+      else if (k === 'C') val = '';
+      else if (suggested) val = k;
+      else if (val.length < 24) val += k;
+      suggested = false;
+      show();
+    });
+    show();
+    document.body.appendChild(ov);
+  });
+}
+
+// Labels of this run that can be printed again (each print keeps its exact print data; older runs only had the last one)
+function ozeReprintable(run) {
+  const out = [];
+  (run.prints || []).forEach((p, i) => {
+    const q = p.query || (i === run.prints.length - 1 ? run.lastQuery : null);
+    if (q) out.push(i);
+  });
+  return out;
+}
+// List of the printed labels of this run (newest first) -> index in run.prints, or null
+async function ozePickReprint(run) {
+  const idxs = ozeReprintable(run).reverse();
+  const time = iso => { const d = new Date(iso); return isNaN(d) ? '' : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  const buttons = idxs.map(i => {
+    const p = run.prints[i];
+    const tags = [p.partial ? ozeL('部分', 'partial') : '', p.reprints ? ozeL(`再印刷 ${p.reprints}回`, `reprinted ${p.reprints}×`) : ''].filter(Boolean).join(', ');
+    return {
+      label: `<span style="display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;text-align:left;">` +
+        `<span><b>${ozeL('箱', 'Box')} ${i + 1}</b> · ${p.qty || '—'} ${ozeL('個', 'pcs')}${tags ? ` <span style="color:#b45309;font-weight:600;">(${tags})</span>` : ''}` +
+        `<span style="display:block;font-size:13px;font-weight:500;color:var(--text-muted,#475467);">${ozeEsc(p.boxId || ozeL('IDなし', 'no ID'))}</span></span>` +
+        `<span style="font-size:14px;font-weight:600;color:var(--text-muted,#475467);">${time(p.at)}</span></span>`,
+      value: 'p:' + i, kind: 'plain',
+    };
+  });
+  buttons.push({ label: ozeL('キャンセル', 'Cancel'), value: 'cancel', kind: 'plain' });
+  const v = await ozeDialog(ozeL('どのラベルを再印刷しますか？', 'Which label to reprint?'),
+    ozeL('同じボックスIDで印刷されます (新しい箱にはなりません)。', 'It prints with the same box ID (not a new box).'), buttons);
+  return v && v.startsWith('p:') ? parseInt(v.slice(2), 10) : null;
+}
+
+// Ask what this print is. -> { kind: 'full'|'partial'|'reprint'|'cancel', qty }
+async function ozeAskBox(qtyLabel, run) {
+  const full = parseInt(qtyLabel, 10) || 0;
+  const pending = ozePendingSpare(run);
+  const spareSum = ozeSum(pending, 'pieces');
+  const live = ozeLiveSinceLastPrint(run);
+  let html = `${ozeEsc(ozeSebanggo())} · ${ozeL('箱', 'Box')} ${run.prints.length + 1} · ${ozeL('収容数', 'Box quantity')} <b>${full || '—'}</b>`;
+  if (spareSum) {
+    html += `<div style="margin-top:6px;">${ozeL(`スペア ${spareSum} 個を含む`, `Includes ${spareSum} pcs from spare`)} (${pending.map(s => ozeEsc(s.lotNumber)).join(', ')})</div>`;
+  }
+  if (live != null) {
+    html += `<div style="margin-top:6px;">${ozeL('前回ラベル以降の良品 (カウンター)', 'Good pieces since the last label (counter)')}: <b>${live}</b></div>`;
+  }
+  const buttons = [];
+  if (full) buttons.push({ label: ozeL(`満杯 (${full} 個) — 印刷`, `Full (${full} pcs) — Print`), value: 'full', kind: 'primary' });
+  buttons.push({ label: ozeL('満杯ではない — 数量を入力', 'Not full — enter the count'), value: 'partial', kind: 'warn' });
+  if (ozeReprintable(run).length) {
+    buttons.push({ label: ozeL('ラベルを再印刷', 'Reprint label'), value: 'reprint', kind: 'plain' });
+  }
+  buttons.push({ label: ozeL('キャンセル', 'Cancel'), value: 'cancel', kind: 'plain' });
+  let choice = await ozeDialog(ozeL('この箱は満杯ですか？', 'Is this box full?'), html, buttons);
+
+  if (choice === 'full' && live != null && live + spareSum < full) {
+    choice = await ozeDialog(ozeL('カウンターと合いません', 'Counter does not match'),
+      ozeL(`カウンターでは前回ラベル以降 <b>${live + spareSum}</b> 個です (収容数 ${full})。`, `The counter shows only <b>${live + spareSum}</b> pcs since the last label (box quantity ${full}).`),
+      [{ label: ozeL('数量を入力', 'Enter the real count'), value: 'partial', kind: 'primary' },
+       { label: ozeL('満杯として印刷', 'Print as full anyway'), value: 'full', kind: 'danger' },
+       { label: ozeL('キャンセル', 'Cancel'), value: 'cancel', kind: 'plain' }]);
+  }
+  if (choice === 'full') return { kind: 'full', qty: full };
+  if (choice === 'reprint') {
+    const idx = await ozePickReprint(run);
+    return idx == null ? { kind: 'cancel' } : { kind: 'reprint', index: idx };
+  }
+  if (choice !== 'partial') return { kind: 'cancel' };
+
+  const hint = live != null ? Math.min(live + spareSum, full ? full - 1 : live + spareSum) : '';
+  const raw = await ozeNumberPad(ozeL('この箱の実数', 'Pieces in this box'), full ? ozeL(`収容数 ${full} 個未満`, `Less than ${full}`) : '', hint || '');
+  if (raw == null) return { kind: 'cancel' };
+  const n = parseInt(raw, 10);
+  if (!(n > 0)) { ozeToast(ozeL('数量を入力してください', 'Enter a count above 0')); return { kind: 'cancel' }; }
+  if (full && n > full) { ozeToast(ozeL(`収容数 ${full} を超えています`, `More than the box quantity ${full}`), 5000); return { kind: 'cancel' }; }
+  if (full && n === full) return { kind: 'full', qty: full };
+  return { kind: 'partial', qty: n };
+}
+
+async function postOzeBox(body) {
+  const res = await fetch(`${serverURL}/api/oze-boxes`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const doc = await res.json();
+  if (!doc || !doc.boxId) throw new Error('no boxId');
+  return doc.boxId;
+}
+
+// Print with the box ID appended to the QR value (qrBase = "品番,収容数" exactly as it is in the query)
+async function sendLabelWithOzeBoxId(query, qrBase, qtyLabel) {
+  if (!isOzeBoxPage()) { sendBrotherPrint(query); return; }
+  if (window.__ozePrintBusy) { ozeToast(ozeL('印刷中です', 'Already printing')); return; }
+  window.__ozePrintBusy = true;
+  try {
+    const sebanggo = ozeSebanggo();
+    let run = getOzeRun(sebanggo);
+    const full = parseInt(qtyLabel, 10) || 0;
+    const forced = parseInt(window.__ozeForceBoxQty, 10);
+    window.__ozeForceBoxQty = null;
+    const decision = forced > 0 ? { kind: full && forced >= full ? 'full' : 'partial', qty: forced } : await ozeAskBox(qtyLabel, run);
+    if (decision.kind === 'cancel') return;
+    run = getOzeRun(sebanggo); // re-read: nothing else may have changed it while the dialog was open, but be safe
+    if (decision.kind === 'reprint') {
+      const i = decision.index;
+      const p = run.prints[i];
+      const q = p && (p.query || (i === run.prints.length - 1 ? run.lastQuery : null));
+      if (!q) return;
+      p.reprints = (p.reprints || 0) + 1;
+      writeOzeRun(run);
+      logTabletAction('Label reprinted', 'Completed', { boxId: p.boxId || null, box: i + 1 }).catch(() => { });
+      sendBrotherPrint(q);
+      return;
+    }
+    const qty = decision.qty;
+    const partial = decision.kind === 'partial';
+    if (partial) {
+      // The label and the QR carry the real count: 品番,<count>
+      const newBase = `${qrBase.slice(0, qrBase.lastIndexOf(','))},${qty}`;
+      query = query.replace(`&barcode_barcode=${encodeURIComponent(qrBase)}`, `&barcode_barcode=${encodeURIComponent(newBase)}`);
+      query = query.replace(/&text_収容数=[^&]*/, `&text_収容数=${encodeURIComponent(qty)}`);
+      qrBase = newBase;
+    }
+    const pending = ozePendingSpare(run);
+    const sparePieces = ozeSum(pending, 'pieces');
+    setPrintBtnState('printing');
+    const body = {
+      boxUid: ozeUid('box-'),
+      runId: run.runId,
+      背番号: sebanggo,
+      品番: document.getElementById('product-number')?.value || '',
+      モデル: document.getElementById('model')?.value || '',
+      machines: String(document.getElementById('process')?.value || selectedMachine || '').split(',').map(m => m.trim()).filter(Boolean),
+      factory: getQueryParam('filter') || '',
+      worker: document.getElementById('Machine Operator')?.value || '',
+      printedAt: new Date().toISOString(),
+      qtyLabel: qty || null,
+      qtyFull: full || null,
+      partial,
+      sparePieces,
+      productionLot: document.getElementById('Lot No.')?.value || '',
+      lots: ozeLotsSinceLastPrint(run.lastPrintAt).map(l => Object.assign({ source: 'material' }, l))
+        .concat(pending.map(s => Object.assign({ source: 'spare', lotNumber: s.lotNumber, pieces: s.pieces, machine: null },
+          s.sourceBoxId ? { sourceBoxId: s.sourceBoxId, lots: s.lots || [] } : {}))),
+    };
+    let boxId = null;
+    if (sebanggo) {
+      try { boxId = await postOzeBox(body); } catch (err) { console.warn('OZE box ID not issued, printing without it:', err); }
+    }
+    if (boxId) {
+      const oldParam = `&barcode_barcode=${encodeURIComponent(qrBase)}`;
+      const newParam = `&barcode_barcode=${encodeURIComponent(`${qrBase},${boxId}`)}`;
+      query = query.includes(oldParam) ? query.replace(oldParam, newParam) : query;
+      // Readable on the label too: in the machine name text (setsubi), e.g. "OZMANAS 3TD-20261124-B001"
+      query = query.replace(/&text_setsubi=([^&]*)/, (m, v) => {
+        let name = '';
+        try { name = decodeURIComponent(v); } catch (e) { name = v; }
+        return `&text_setsubi=${encodeURIComponent(name ? `${name} ${boxId}` : boxId)}`;
+      });
+      console.log('🏷️ OZE box ID:', boxId);
+      logTabletAction('Label printed with box ID', 'Completed', { boxId, qr: `${qrBase},${boxId}`, partial, qty }).catch(() => { });
+    } else {
+      ozeToast(ozeL('ボックスIDなしで印刷しました (サーバー未接続)', 'Printed without a box ID (server unreachable)'), 5000);
+      logTabletAction('Label printed without box ID', 'in-progress', { qr: qrBase, partial, qty }).catch(() => { });
+    }
+    // The physical box exists even without an ID: record the print either way
+    if (boxId && !run.boxIds.includes(boxId)) run.boxIds.push(boxId);
+    run.prints.push({ boxId, qty, full: full || null, partial, sparePieces, at: body.printedAt, query });
+    pending.forEach(s => { s.used = true; s.boxId = boxId; s.usedAt = body.printedAt; });
+    run.lastPrintAt = body.printedAt; // the next box starts here
+    run.goodAtLastPrint = ozeGoodNow();
+    run.lastQuery = query;
+    writeOzeRun(run);
+    ozeRefreshSpareField();
+    if (partial) ozeToast(ozeL(`部分箱 ${qty} 個を印刷`, `Partial box of ${qty} pcs printed`), 4000);
+    sendBrotherPrint(query);
+  } finally {
+    window.__ozePrintBusy = false;
+  }
+}
+
+// ── Partial from spare (OZE): field next to Process Quantity, manager overlay ───────────────────
+function ozeRefreshSpareField() {
+  const inp = document.getElementById('ozePartialSpare');
+  if (!inp) return;
+  const run = readOzeRun();
+  const pending = run ? ozePendingSpare(getOzeRun(ozeSebanggo())) : [];
+  const n = ozeSum(pending, 'pieces');
+  inp.value = n ? String(n) : '';
+  const used = run && Array.isArray(run.spare) ? run.spare.filter(s => s.used).length : 0;
+  inp.placeholder = used ? `0 (${used} ${ozeL('済', 'used')})` : '0';
+}
+function ozeKnownLots(run) {
+  const out = [];
+  ozeAllLotRecords().forEach(l => { if (!out.includes(l.lotNumber)) out.push(l.lotNumber); });
+  (run.spare || []).forEach(s => { if (s.lotNumber && !out.includes(s.lotNumber)) out.push(s.lotNumber); });
+  return out;
+}
+// Camera QR scanner (own overlay) with a yellow manual button under it -> Promise({ text } | 'manual' | null)
+function ozeScanBoxLabel() {
+  return new Promise(resolve => {
+    const ov = document.createElement('div');
+    ov.className = 'oze-dialog oze-scan';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:2147483000;background:rgba(16,24,40,.45);display:flex;align-items:center;justify-content:center;padding:20px;';
+    ov.innerHTML = `<div style="${OZE_CARD}max-width:460px;">` +
+      `<div style="font-weight:800;font-size:19px;">${ozeL('スペア箱のラベルをスキャン', 'Scan the spare box label')}</div>` +
+      `<div style="color:var(--text-muted,#475467);font-size:14px;margin:4px 0 12px;">${ozeL('箱ラベルのQRコードをカメラに向けてください', 'Point the camera at the QR code on the box label')}</div>` +
+      '<div id="ozeSpareQrReader" style="width:100%;min-height:260px;border-radius:10px;overflow:hidden;background:#000;"></div>' +
+      '<div class="oze-scan-msg" style="font-size:14px;color:#dc2626;min-height:18px;margin-top:8px;"></div>' +
+      `<button type="button" class="btn btn-full" data-oze-scan="manual" style="min-height:52px;font-size:16px;margin-top:8px;background:#FACC15;color:#111;border-color:#EAB308;">${ozeL('手動で入力', 'Enter manually')}</button>` +
+      `<button type="button" class="btn btn-secondary btn-full" data-oze-scan="cancel" style="min-height:52px;font-size:16px;margin-top:10px;">${ozeL('キャンセル', 'Cancel')}</button>` +
+      '</div>';
+    document.body.appendChild(ov);
+    let scanner = null, done = false;
+    const finish = async v => {
+      if (done) return;
+      done = true;
+      try { if (scanner) { await scanner.stop(); scanner.clear(); } } catch (e) { }
+      ov.remove();
+      resolve(v);
+    };
+    ov.querySelector('[data-oze-scan="manual"]').onclick = () => finish('manual');
+    ov.querySelector('[data-oze-scan="cancel"]').onclick = () => finish(null);
+    if (typeof window.__ozeOnScan === 'function') { try { window.__ozeOnScan(finish, ov); } catch (e) { } }
+    if (typeof Html5Qrcode !== 'function') {
+      ov.querySelector('.oze-scan-msg').textContent = ozeL('スキャナーを使えません。手動で入力してください。', 'Scanner not available. Enter it manually.');
+      return;
+    }
+    try {
+      scanner = new Html5Qrcode('ozeSpareQrReader');
+      scanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: { width: 230, height: 230 } },
+        text => finish({ text: String(text || '').trim() }), () => { })
+        .catch(() => { if (!done) ov.querySelector('.oze-scan-msg').textContent = ozeL('カメラを使えません。手動で入力してください。', 'Cannot use the camera. Enter it manually.'); });
+    } catch (e) {
+      ov.querySelector('.oze-scan-msg').textContent = ozeL('カメラを使えません。手動で入力してください。', 'Cannot use the camera. Enter it manually.');
+    }
+  });
+}
+
+async function ozeFetchBox(boxId) {
+  const res = await fetch(`${serverURL}/api/oze-boxes/${encodeURIComponent(boxId)}`, { signal: AbortSignal.timeout(6000) });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return res.json();
+}
+
+// + Add: scan the label of the box the spare comes from -> count (editable) + that box's ID + its material lots.
+// No usable QR (old label without ID, other item, server down) -> the manual entry (count + lot).
+async function ozeAddSpare() {
+  const sebanggo = ozeSebanggo();
+  if (!sebanggo) { ozeToast(ozeL('先に背番号を選んでください', 'Choose the 背番号 first')); return; }
+  const scan = await ozeScanBoxLabel();
+  if (scan == null) return;
+  if (scan === 'manual') return ozeAddSpareManual('');
+  const parts = scan.text.split(',').map(x => x.trim());
+  const hinban = document.getElementById('product-number')?.value || '';
+  if (parts.length < 2 || !(parseInt(parts[1], 10) > 0)) {
+    ozeToast(ozeL('箱ラベルのQRではありません', 'This is not a box label QR'), 5000);
+    return;
+  }
+  if (hinban && parts[0] !== hinban) {
+    await ozeDialog(ozeL('品番が違います', 'Different product'),
+      ozeL(`このラベルは ${ozeEsc(parts[0])} です (今の品番: ${ozeEsc(hinban)})。`, `This label is for ${ozeEsc(parts[0])} (this job: ${ozeEsc(hinban)}).`),
+      [{ label: 'OK', value: 'ok', kind: 'primary' }]);
+    return;
+  }
+  const labelQty = parseInt(parts[1], 10);
+  const boxId = parts[2] || '';
+  if (!boxId) {
+    ozeToast(ozeL('このラベルにはボックスIDがありません。ロットを入力してください。', 'This label has no box ID. Enter the lot manually.'), 5000);
+    return ozeAddSpareManual(labelQty);
+  }
+  let box = null;
+  try { box = await ozeFetchBox(boxId); } catch (e) { box = undefined; }
+  if (box === undefined) {
+    ozeToast(ozeL('サーバーに接続できません。ロットを入力してください。', 'Server not reachable. Enter the lot manually.'), 5000);
+    return ozeAddSpareManual(labelQty);
+  }
+  if (box === null) {
+    ozeToast(ozeL(`ボックス ${boxId} が見つかりません。ロットを入力してください。`, `Box ${boxId} not found. Enter the lot manually.`), 5000);
+    return ozeAddSpareManual(labelQty);
+  }
+  // Warn only: this box label was already used as spare (in this run or in an earlier box)
+  const run0 = getOzeRun(sebanggo);
+  const used = [].concat(
+    (run0.spare || []).filter(s => s.sourceBoxId === boxId).map(s => s.boxId || ozeL('次の箱', 'next box')),
+    (box.usedAsSpare || []).map(u => u.intoBoxId));
+  if (used.length) {
+    const v = await ozeDialog(ozeL('このラベルは使用済みです', 'Label already used'),
+      ozeL(`ボックス ${ozeEsc(boxId)} は既にスペアとして使われています (→ ${used.map(ozeEsc).join(', ')})。`,
+        `Box ${ozeEsc(boxId)} was already used as spare (→ ${used.map(ozeEsc).join(', ')}).`),
+      [{ label: ozeL('キャンセル', 'Cancel'), value: 'no', kind: 'primary' }, { label: ozeL('このまま追加', 'Add anyway'), value: 'yes', kind: 'danger' }]);
+    if (v !== 'yes') return;
+  }
+  const raw = await ozeNumberPad(ozeL('スペアの数量', 'Spare quantity'),
+    ozeL(`ボックス ${ozeEsc(boxId)} (${labelQty} 個) から次の箱に入れる数`, `Pieces taken from box ${ozeEsc(boxId)} (${labelQty} pcs) into the next box`), labelQty);
+  if (raw == null) return;
+  const pieces = parseInt(raw, 10);
+  if (!(pieces > 0)) { ozeToast(ozeL('数量を入力してください', 'Enter a count above 0')); return; }
+  if (pieces > labelQty) { ozeToast(ozeL(`ラベルの数量 ${labelQty} を超えています`, `More than the label count ${labelQty}`), 5000); return; }
+  const lots = [];
+  (box.lots || []).forEach(l => {
+    if (!l) return;
+    const ns = l.source === 'spare' && Array.isArray(l.lots) && l.lots.length ? l.lots : [l.lotNumber];
+    ns.forEach(n => { if (n && !lots.includes(String(n))) lots.push(String(n)); });
+  });
+  const run = getOzeRun(sebanggo);
+  run.spare.push({
+    id: ozeUid('sp-'), pieces, lotNumber: lots.join(', ') || boxId, lots, sourceBoxId: boxId,
+    at: new Date().toISOString(), worker: document.getElementById('Machine Operator')?.value || '', used: false, boxId: null,
+  });
+  writeOzeRun(run);
+  logTabletAction('Spare added from box label (OZE)', 'in-progress', { pieces, sourceBoxId: boxId, lots }).catch(() => { });
+  ozeToast(ozeL(`スペア ${pieces} 個を追加 (${boxId})`, `Added ${pieces} spare pcs (${boxId})`), 3000);
+  ozeRefreshSpareField();
+}
+
+// Manual spare entry (QR unreadable / no ID): count + lot number
+async function ozeAddSpareManual(prefill) {
+  const sebanggo = ozeSebanggo();
+  const raw = await ozeNumberPad(ozeL('スペアの数量', 'Spare quantity'), ozeL('スペアから次の箱に入れる数', 'Pieces taken from spare into the next box'), prefill || '');
+  if (raw == null) return;
+  const pieces = parseInt(raw, 10);
+  if (!(pieces > 0)) { ozeToast(ozeL('数量を入力してください', 'Enter a count above 0')); return; }
+  const full = parseInt(document.getElementById('収容数')?.value, 10) || 0;
+  if (full && pieces >= full) {
+    const ok = await ozeDialog(ozeL('確認', 'Check'), ozeL(`スペア ${pieces} 個は収容数 ${full} 以上です。`, `Spare ${pieces} pcs is a full box (${full}) or more.`),
+      [{ label: ozeL('このまま追加', 'Add anyway'), value: 'yes', kind: 'primary' }, { label: ozeL('キャンセル', 'Cancel'), value: 'no', kind: 'plain' }]);
+    if (ok !== 'yes') return;
+  }
+  let run = getOzeRun(sebanggo);
+  const lots = ozeKnownLots(run);
+  const pick = await ozeDialog(ozeL('スペアのロット番号', 'Spare lot number'), ozeL(`${pieces} 個`, `${pieces} pcs`),
+    lots.map((l, i) => ({ label: ozeEsc(l), value: 'lot:' + i, kind: 'plain' }))
+      .concat([{ label: ozeL('他のロット (入力)', 'Other lot (type it)'), value: 'other', kind: 'plain' }, { label: ozeL('キャンセル', 'Cancel'), value: 'cancel', kind: 'plain' }]));
+  let lotNumber = null;
+  if (pick && pick.startsWith('lot:')) lotNumber = lots[parseInt(pick.slice(4), 10)];
+  else if (pick === 'other') lotNumber = await ozeNumberPad(ozeL('スペアのロット番号', 'Spare lot number'), ozeL(`${pieces} 個`, `${pieces} pcs`), '', true);
+  if (!lotNumber || !String(lotNumber).trim()) return;
+  run = getOzeRun(sebanggo);
+  run.spare.push({ id: ozeUid('sp-'), pieces, lotNumber: String(lotNumber).trim(), at: new Date().toISOString(), worker: document.getElementById('Machine Operator')?.value || '', used: false, boxId: null });
+  writeOzeRun(run);
+  logTabletAction('Spare added (OZE)', 'in-progress', { pieces, lotNumber }).catch(() => { });
+  ozeRefreshSpareField();
+}
+async function ozeOpenSpareManager() {
+  for (;;) {
+    const run = getOzeRun(ozeSebanggo());
+    const rows = run.spare.map((s, i) => `<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--border,#eee);">` +
+      `<span style="color:var(--text-main,#101828);"><b>${s.pieces}</b> ${ozeL('個', 'pcs')} · ${ozeEsc(s.lotNumber)}${s.sourceBoxId ? `<span style="display:block;font-size:13px;color:var(--text-muted,#475467);">${ozeL('元の箱', 'From box')} ${ozeEsc(s.sourceBoxId)}</span>` : ''}</span><span style="font-size:14px;">${s.toKensa && !s.kensaPrinted ? '→ ' + ozeL('検査 (次のラベル)', 'Kensa (next label)') : s.used ? '→ ' + (s.toKensa ? ozeL('検査 ', 'Kensa ') : '') + ozeEsc(s.boxId || ozeL('IDなし', 'no ID')) : ozeL('次の箱', 'next box')}</span></div>`).join('');
+    const pending = ozePendingSpare(run);
+    const html = (rows || `<div>${ozeL('なし', 'None')}</div>`) +
+      `<div style="text-align:right;font-weight:800;margin-top:8px;color:var(--text-main,#101828);">${ozeL('次の箱に入る', 'Goes into the next box')}: ${ozeSum(pending, 'pieces')} ${ozeL('個', 'pcs')}</div>` +
+      `<div style="font-size:13px;margin-top:6px;">${ozeL('スペアは加工数に含まれません', 'Spare is not part of Process Quantity')}</div>`;
+    const buttons = [{ label: ozeL('＋ 追加', '+ Add'), value: 'add', kind: 'primary' }]
+      .concat(run.spare.map((s, i) => s.used ? null : { label: ozeL(`✕ 削除 ${s.pieces} 個 · ${ozeEsc(s.lotNumber)}`, `✕ Remove ${s.pieces} pcs · ${ozeEsc(s.lotNumber)}`), value: 'del:' + s.id, kind: 'danger' }).filter(Boolean))
+      .concat([{ label: ozeL('閉じる', 'Close'), value: 'close', kind: 'plain' }]);
+    const v = await ozeDialog(ozeL('スペアからの部分数', 'Partial from spare'), html, buttons);
+    if (v === 'add') { await ozeAddSpare(); continue; }
+    if (v && v.startsWith('del:')) {
+      const r = getOzeRun(ozeSebanggo());
+      r.spare = r.spare.filter(s => s.used || s.id !== v.slice(4));
+      writeOzeRun(r);
+      ozeRefreshSpareField();
+      continue;
+    }
+    return;
+  }
+}
+function ozeMountSpareField() {
+  if (!isOzeBoxPage() || document.getElementById('ozePartialSpare')) return;
+  const pq = document.getElementById('ProcessQuantity');
+  const group = pq && pq.closest('.form-group');
+  if (!group) return;
+  const box = document.createElement('div');
+  box.className = 'form-group';
+  box.id = 'ozePartialSpareGroup';
+  box.innerHTML = `<label for="ozePartialSpare">${ozeL('スペアからの部分数', 'Partial from spare')}</label>` +
+    '<input type="text" id="ozePartialSpare" class="tap-field" readonly placeholder="0">';
+  group.parentNode.insertBefore(box, group.nextSibling);
+  document.getElementById('ozePartialSpare').addEventListener('click', ozeOpenSpareManager);
+  ozeRefreshSpareField();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ozeMountSpareField);
+else setTimeout(ozeMountSpareField, 0);
+
+// Submit check: every good piece should be in a printed box or kept as spare. true = go on with the submit.
+window.ozeCheckBoxesBeforeSubmit = async function () {
+  if (!isOzeBoxPage()) return true;
+  const run = readOzeRun();
+  if (!run || !Array.isArray(run.prints) || !run.prints.length) return true; // no labels printed for this item: nothing to check
+  const r = getOzeRun(ozeSebanggo());
+  const good = ozeGoodNow();
+  const boxed = ozeBoxedPieces(r);
+  const full = parseInt(document.getElementById('収容数')?.value, 10) || 0;
+  const spareEl = document.getElementById('在庫');
+  const kept = parseInt(spareEl?.value, 10) || 0;
+  const left = good - boxed;
+
+  const pending = ozePendingSpare(r);
+  if (pending.length) {
+    const v = await ozeDialog(ozeL('箱に入っていないスペア', 'Spare not in a box'),
+      ozeL(`スペア ${ozeSum(pending, 'pieces')} 個 (${pending.map(s => ozeEsc(s.lotNumber)).join(', ')}) は、まだどの箱にも入っていません。`,
+        `Spare ${ozeSum(pending, 'pieces')} pcs (${pending.map(s => ozeEsc(s.lotNumber)).join(', ')}) was added but no label was printed after it.`),
+      [{ label: ozeL('戻る (ラベルを印刷)', 'Back (print a label)'), value: 'back', kind: 'primary' },
+       { label: ozeL('スペアを削除して送信', 'Remove the spare and submit'), value: 'drop', kind: 'plain' }]);
+    if (v !== 'drop') return false;
+    r.spare = r.spare.filter(s => s.used);
+    writeOzeRun(r);
+    ozeRefreshSpareField();
+  }
+
+  if (left > 0 && kept !== left) {
+    const lines = `${ozeL('良品', 'Good')}: <b>${good}</b> ${ozeL('個', 'pcs')}<br>` +
+      `${ozeL('印刷した箱', 'In printed boxes')}: <b>${boxed}</b> ${ozeL('個', 'pcs')} (${r.prints.length} ${ozeL('箱', 'boxes')})<br>` +
+      `<span style="color:#b45309;font-weight:800;">${ozeL('箱に入っていない', 'Not in a box')}: ${left} ${ozeL('個', 'pcs')}</span>`;
+    const buttons = [];
+    if (!full || left < full) buttons.push({ label: ozeL(`部分箱 ${left} 個を印刷`, `Print a partial box of ${left}`), value: 'print', kind: 'primary' });
+    else buttons.push({ label: ozeL('ラベルを印刷 (満杯の箱)', 'Print a label (full box)'), value: 'printfull', kind: 'primary' });
+    buttons.push({ label: ozeL(`スペア (在庫) として保管: ${left} 個`, `Keep ${left} pcs as spare (在庫)`), value: 'spare', kind: 'plain' });
+    buttons.push({ label: ozeL('戻る', 'Back'), value: 'back', kind: 'plain' });
+    const v = await ozeDialog(ozeL('残りがあります', 'Pieces left over'), lines, buttons);
+    if (v === 'print' || v === 'printfull') {
+      if (v === 'print') window.__ozeForceBoxQty = left;
+      if (typeof printLabel === 'function') printLabel();
+      ozeToast(ozeL('印刷後にもう一度送信してください', 'Submit again after the label is printed'), 5000);
+      return false;
+    }
+    if (v !== 'spare') return false;
+    if (spareEl) { spareEl.value = String(left); try { spareEl.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) { } }
+    r.leftover = { pieces: left, lots: ozeLotsSinceLastPrint(r.lastPrintAt), at: new Date().toISOString() };
+    writeOzeRun(r);
+  } else if (left <= 0 && r.leftover) {
+    delete r.leftover; writeOzeRun(r);
+  }
+
+  if (left < 0) {
+    const v = await ozeDialog(ozeL('ラベルが多すぎます', 'More labels than pieces'),
+      `${ozeL('印刷した箱', 'In printed boxes')}: <b>${boxed}</b> ${ozeL('個', 'pcs')}<br>${ozeL('良品', 'Good')}: <b>${good}</b> ${ozeL('個', 'pcs')}<br>` +
+      `<span style="color:#dc2626;font-weight:800;">${ozeL(`${-left} 個多い`, `${-left} pcs too many`)}</span><br>` +
+      ozeL('ショット数・不良数・部分箱を確認してください。', 'Check the shot count, the defects and partial boxes.'),
+      [{ label: ozeL('戻って確認', 'Back to check'), value: 'back', kind: 'primary' },
+       { label: ozeL('このまま送信', 'Submit anyway'), value: 'go', kind: 'danger' }]);
+    if (v !== 'go') return false;
+    r.mismatch = { labelled: boxed, good, at: new Date().toISOString() };
+    writeOzeRun(r);
+    logTabletAction('Submit with more labels than pieces', 'in-progress', r.mismatch).catch(() => { });
+  } else if (r.mismatch) {
+    delete r.mismatch; writeOzeRun(r);
+  }
+  return true;
+};
+
+// ── OZE label print route (小瀬 / non-SCNA) ──────────────────────────────────────────────────────
+// 1. the machine's miniPC (ioT/brotherPrinterSend.py, port 5002) draws the .lbx and sends it raw to the Brother;
+// 2. Smooth Print (below) when that PC / script / printer is not reachable or the template is not supported there.
+// A printer that answers with an error (cover open, no labels) is NOT retried through Smooth Print (same printer,
+// risk of a double label): the worker sees the error on the Print button.
+// Brother printer IP: tablet Settings (⚙ in the i sidebar) > setsubiDB labelPrinterIP of the machine.
+// Print PC IP: the machine's IP loaded with the page (same lookup as the 047J laptop print); never shown to the user.
+const OZE_PRINT_PORT = 5002;
+function ozePrintSettingsKey() { return `ozeLabelPrint_${selectedMachine}`; }    // plain key: survives Reset
+function ozePrintSettings() {
+  let v = {};
+  try { v = JSON.parse(localStorage.getItem(ozePrintSettingsKey()) || '{}') || {}; } catch (e) { }
+  return { method: v.method === 'smooth' ? 'smooth' : 'auto', printerIP: v.printerIP || '', printerModel: v.printerModel || '' };
+}
+function saveOzePrintSettings(v) {
+  try { localStorage.setItem(ozePrintSettingsKey(), JSON.stringify(v)); } catch (e) { }
+}
+function ozeSetsubiPrinterIP() { try { return localStorage.getItem(`DCP_labelPrinterIP_${selectedMachine}`) || ''; } catch (e) { return ''; } }
+function ozePrinterIP() { return ozePrintSettings().printerIP || ozeSetsubiPrinterIP(); }
+// Print PC = a miniPC of this tablet's machines. Grouped tablet (OZNC04,OZNC06): the first machine's miniPC whose
+// print server answers /health (in ?machine= order), else the next one; the one that answered is tried first for 30 s.
+// Nobody answers: the first machine (the print then falls back to Smooth Print as before).
+let ozePrintHostOk = '', ozePrintHostOkAt = 0;
+async function ozePrintServerIPs() {
+  const names = String(document.getElementById('process')?.value || selectedMachine || '').split(',').map(s => s.trim()).filter(Boolean);
+  const ipInfo = String(document.getElementById('ipInfo')?.value || '').split(',').map(s => s.replace(/"/g, '').trim());
+  const ips = [];
+  for (let i = 0; i < names.length; i++) {
+    let ip = '';
+    try {
+      if (i === 0) ip = await resolveEquipmentPrinterIP(names[0]);
+      else if (typeof groupedMachineIPs !== 'undefined' && groupedMachineIPs[names[i]]) ip = groupedMachineIPs[names[i]];
+      else if (ipInfo[i]) ip = ipInfo[i];
+      else ip = ((await (await fetch(`${ipURL}?filter=${encodeURIComponent(names[i])}`)).text()) || '').replace(/"/g, '').trim();
+    } catch (e) { ip = ''; }
+    if (OZE_IP_RE.test(ip) && ips.indexOf(ip) < 0) ips.push(ip);
+  }
+  return ips;
+}
+async function ozePrintServerIP(fresh, skip) {
+  const ips = (await ozePrintServerIPs()).filter(ip => ip !== skip);   // skip = the miniPC that just failed
+  if (ips.length <= 1) return ips[0] || '';
+  if (!fresh && ozePrintHostOk && ips.indexOf(ozePrintHostOk) >= 0 && Date.now() - ozePrintHostOkAt < 30000) return ozePrintHostOk;
+  const order = ozePrintHostOk && ips.indexOf(ozePrintHostOk) >= 0 ? [ozePrintHostOk].concat(ips.filter(x => x !== ozePrintHostOk)) : ips;
+  for (const ip of order) {
+    try {
+      const r = await fetch(`http://${ip}:${OZE_PRINT_PORT}/health`, { cache: 'no-store', signal: AbortSignal.timeout(2500) });
+      if (r.ok) { ozePrintHostOk = ip; ozePrintHostOkAt = Date.now(); return ip; }
+    } catch (e) { /* this miniPC's print server is down: try the next machine's */ }
+  }
+  ozePrintHostOk = ''; ozePrintHostOkAt = 0;
+  return ips[0];
+}
+// IPv4 with every part 0-255 (an object with .test() so the callers stay the same)
+const OZE_IP_RE = { test: v => /^\d{1,3}(\.\d{1,3}){3}$/.test(String(v || '')) && String(v).split('.').every(n => +n <= 255) };
+
 function sendBrotherPrint(query) {
+  if (isOzeBoxPage()) { ozeRoutePrint(query); return; }
+  sendSmoothPrint(query);
+}
+
+async function ozeRoutePrint(query) {
+  const set = ozePrintSettings();
+  const printer = ozePrinterIP();
+  if (set.method !== 'smooth' && OZE_IP_RE.test(printer)) {
+    setPrintBtnState('printing');
+    let reason = '';
+    try {
+      let host = await ozePrintServerIP();
+      if (!OZE_IP_RE.test(host)) throw new Error('no print PC IP');
+      const send = h => fetch(`http://${h}:${OZE_PRINT_PORT}/print?${query}&printer=${encodeURIComponent(printer)}`,
+        { cache: 'no-store', signal: AbortSignal.timeout(20000) });
+      let res;
+      try { res = await send(host); }
+      catch (e) {
+        // Connection failed (not a timeout: that one may have printed): check again, use the other machine's miniPC
+        if (e && e.name === 'TimeoutError') throw e;
+        ozePrintHostOkAt = 0;
+        const other = await ozePrintServerIP(true, host);
+        if (!OZE_IP_RE.test(other) || other === host) throw e;
+        host = other;
+        res = await send(host);
+        ozePrintHostOk = host; ozePrintHostOkAt = Date.now();   // this one worked: use it first next time
+      }
+      const j = await res.json().catch(() => ({}));
+      if (res.ok && j.ok) {
+        setPrintBtnState('success');
+        logTabletAction('Label printed (print PC)', 'Completed', { host, printer, template: j.template, ms: j.ms }).catch(() => { });
+        return;
+      }
+      if (j.printerError) {     // the printer itself reports a problem: fix it and press Print again
+        setPrintBtnState('error', j.error || 'Printer error');
+        logTabletAction('Label print: printer error', 'in-progress', { host, printer, error: j.error }).catch(() => { });
+        if (typeof window.showAppToast === 'function') window.showAppToast(`🖨 ${j.error}`, 6000);
+        return;
+      }
+      reason = j.error || ('HTTP ' + res.status);
+    } catch (e) {
+      reason = e && e.name === 'TimeoutError' ? 'print PC timeout' : (e && e.message) || String(e);
+    }
+    console.warn('Print PC not used, falling back to Smooth Print:', reason);
+    logTabletAction('Label print fell back to Smooth Print', 'in-progress', { printer, reason }).catch(() => { });
+  }
+  sendSmoothPrint(query);
+}
+
+function sendSmoothPrint(query) {
   const isIOS = /iphone|ipad|ipod/.test(navigator.userAgent.toLowerCase());
   setPrintBtnState('printing');
   if (isIOS) {
@@ -5972,6 +6905,304 @@ function sendBrotherPrint(query) {
       setPrintBtnState('error', 'ラベル印刷に失敗しました / Print failed');
     });
 }
+
+// ── OZE tablet Settings (⚙ at the bottom of the i sidebar, like SCNA): label printer ────────────────────
+// Opens on a scan: the print PC (brotherPrinterSend.py /discover) lists the Brother printers on its network, the
+// worker taps one and it is saved. Manual IP entry and the print method are behind "Enter IP manually".
+// The print PC's own IP is never shown: it comes from the machine IP loaded with the page.
+const OZE_SET_TEXT = {
+  settings: { ja: '設定', en: 'Settings', pt: 'Configurações', vi: 'Cài đặt' },
+  title: { ja: 'ラベルプリンター', en: 'Label printer', pt: 'Impressora de etiquetas', vi: 'Máy in nhãn' },
+  current: { ja: '使用中のプリンター', en: 'Printer in use', pt: 'Impressora em uso', vi: 'Máy in đang dùng' },
+  none: { ja: '未設定 (Smooth Printで印刷)', en: 'Not set (prints with Smooth Print)', pt: 'Não definida (imprime com Smooth Print)', vi: 'Chưa đặt (in bằng Smooth Print)' },
+  fromMaster: { ja: '設備マスターの設定', en: 'from the equipment master', pt: 'do cadastro do equipamento', vi: 'từ danh mục thiết bị' },
+  found: { ja: '見つかったプリンター (タップして選択)', en: 'Printers found (tap to choose)', pt: 'Impressoras encontradas (toque para escolher)', vi: 'Máy in tìm thấy (chạm để chọn)' },
+  scanning: { ja: 'ネットワークのプリンターを探しています...', en: 'Looking for printers on the network...', pt: 'Procurando impressoras na rede...', vi: 'Đang tìm máy in trong mạng...' },
+  noneFound: { ja: 'ブラザープリンターが見つかりません。電源とネットワークを確認してください。', en: 'No Brother printer found. Check its power and network.', pt: 'Nenhuma impressora Brother encontrada. Verifique energia e rede.', vi: 'Không tìm thấy máy in Brother. Kiểm tra nguồn và mạng.' },
+  pcNo: { ja: '印刷PCに接続できないため、探せません。手動で入力するか、印刷PCを確認してください。', en: 'Cannot search: the print PC is not reachable. Enter the IP manually or check the print PC.', pt: 'Não é possível procurar: PC de impressão inacessível. Digite o IP ou verifique o PC.', vi: 'Không thể tìm: không kết nối được máy tính in. Nhập IP thủ công hoặc kiểm tra máy tính in.' },
+  searching: { ja: '検索中', en: 'Searching', pt: 'Procurando', vi: 'Đang tìm' },
+  testPrint: { ja: 'テスト印刷', en: 'Test print', pt: 'Impressão de teste', vi: 'In thử' },
+  testPrinting: { ja: '印刷中', en: 'Printing', pt: 'Imprimindo', vi: 'Đang in' },
+  testOk: { ja: 'テストラベルを印刷しました', en: 'Test label printed', pt: 'Etiqueta de teste impressa', vi: 'Đã in nhãn thử' },
+  testPrinterErr: { ja: 'プリンターのエラー', en: 'Printer error', pt: 'Erro da impressora', vi: 'Lỗi máy in' },
+  testNoPrinter: { ja: '印刷PCからプリンターに届きません', en: 'The print PC cannot reach the printer', pt: 'O PC de impressão não alcança a impressora', vi: 'Máy tính in không kết nối được máy in' },
+  testPcNo: { ja: '印刷PCに接続できません', en: 'Cannot reach the print PC', pt: 'Não é possível alcançar o PC de impressão', vi: 'Không kết nối được máy tính in' },
+  testOld: { ja: '印刷PCのスクリプトが古いです (更新してください)', en: 'The print PC script is old (update it)', pt: 'O script do PC de impressão é antigo (atualize)', vi: 'Script máy tính in đã cũ (hãy cập nhật)' },
+  rescan: { ja: 'もう一度探す', en: 'Search again', pt: 'Procurar novamente', vi: 'Tìm lại' },
+  manual: { ja: 'IPを手動で入力', en: 'Enter IP manually', pt: 'Digitar IP manualmente', vi: 'Nhập IP thủ công' },
+  printerIP: { ja: 'プリンターのIPアドレス', en: 'Printer IP address', pt: 'Endereço IP da impressora', vi: 'Địa chỉ IP máy in' },
+  method: { ja: '印刷方法', en: 'Print method', pt: 'Método de impressão', vi: 'Phương thức in' },
+  auto: { ja: '自動: 印刷PC → だめならSmooth Print', en: 'Auto: print PC, then Smooth Print if it fails', pt: 'Automático: PC de impressão, depois Smooth Print', vi: 'Tự động: máy tính in, lỗi thì Smooth Print' },
+  smooth: { ja: 'Smooth Printのみ', en: 'Smooth Print only', pt: 'Somente Smooth Print', vi: 'Chỉ Smooth Print' },
+  save: { ja: '保存', en: 'Save', pt: 'Salvar', vi: 'Lưu' },
+  clear: { ja: '設定を消す', en: 'Clear', pt: 'Limpar', vi: 'Xóa' },
+  close: { ja: '閉じる', en: 'Close', pt: 'Fechar', vi: 'Đóng' },
+  saved: { ja: 'プリンターを設定しました', en: 'Printer saved', pt: 'Impressora salva', vi: 'Đã lưu máy in' },
+  badIP: { ja: 'IPアドレスの形式が正しくありません', en: 'The IP address is not valid', pt: 'Endereço IP inválido', vi: 'Địa chỉ IP không hợp lệ' },
+  selected: { ja: '選択中', en: 'Selected', pt: 'Selecionada', vi: 'Đang chọn' },
+  ready: { ja: '準備OK', en: 'Ready', pt: 'Pronta', vi: 'Sẵn sàng' },
+};
+function ozeSt(key) {
+  let lang = 'ja';
+  try { lang = (typeof getCurrentLanguage === 'function' ? getCurrentLanguage() : localStorage.getItem('appLanguage')) || 'ja'; } catch (e) { }
+  const e = OZE_SET_TEXT[key];
+  return e[lang] || e.en;
+}
+
+async function ozePrintPCFetch(path, ms) {
+  const host = await ozePrintServerIP();
+  if (!OZE_IP_RE.test(host)) throw new Error('no print PC');
+  const res = await fetch(`http://${host}:${OZE_PRINT_PORT}${path}`, { cache: 'no-store', signal: AbortSignal.timeout(ms) });
+  return res.json();
+}
+
+// Searching animation for the printer scan (radar pulse, moving bar, dots, placeholder cards)
+function ozeScanStyles() {
+  if (document.getElementById('ozeScanStyles')) return;
+  const st = document.createElement('style');
+  st.id = 'ozeScanStyles';
+  st.textContent =
+    '.oze-radar{position:relative;width:30px;height:30px;flex-shrink:0;}' +
+    '.oze-radar span{position:absolute;inset:0;border-radius:50%;border:2px solid var(--brand,#16A34A);opacity:0;animation:ozeRadar 1.8s ease-out infinite;}' +
+    '.oze-radar span:nth-child(2){animation-delay:.6s;}.oze-radar span:nth-child(3){animation-delay:1.2s;}' +
+    '.oze-radar::after{content:"";position:absolute;left:50%;top:50%;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;background:var(--brand,#16A34A);}' +
+    '@keyframes ozeRadar{0%{transform:scale(.3);opacity:.9;}100%{transform:scale(1.25);opacity:0;}}' +
+    '.oze-dots i{font-style:normal;animation:ozeDot 1.2s infinite;opacity:.2;}.oze-dots i:nth-child(2){animation-delay:.2s;}.oze-dots i:nth-child(3){animation-delay:.4s;}' +
+    '@keyframes ozeDot{0%,60%,100%{opacity:.2;}30%{opacity:1;}}' +
+    '.oze-scan-bar{height:4px;border-radius:2px;background:var(--bg-subtle,#F2F4F7);overflow:hidden;margin-top:12px;}' +
+    '.oze-scan-bar div{width:35%;height:100%;border-radius:2px;background:var(--brand,#16A34A);animation:ozeBar 1.4s ease-in-out infinite;}' +
+    '@keyframes ozeBar{0%{transform:translateX(-100%);}100%{transform:translateX(290%);}}' +
+    '.oze-scan-bar-fixed div{animation:none;transform:none;transition:width .6s ease;}' +
+    '.oze-skel div{height:14px;border-radius:6px;background:linear-gradient(90deg,var(--bg-subtle,#F2F4F7) 25%,var(--border,#E4E7EC) 50%,var(--bg-subtle,#F2F4F7) 75%);background-size:200% 100%;animation:ozeShimmer 1.3s linear infinite;}' +
+    '.oze-skel div:first-child{width:45%;height:18px;margin-bottom:8px;}.oze-skel div:last-child{width:70%;}' +
+    '@keyframes ozeShimmer{0%{background-position:200% 0;}100%{background-position:-200% 0;}}' +
+    '.oze-spin{display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;vertical-align:-2px;margin-right:6px;animation:ozeSpin .8s linear infinite;}' +
+    '@keyframes ozeSpin{to{transform:rotate(360deg);}}';
+  document.head.appendChild(st);
+}
+
+function openOzePrinterSettings() {
+  if (document.getElementById('ozeSettingsModal')) return;
+  const ov = document.createElement('div');
+  ov.id = 'ozeSettingsModal';
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(16,24,40,.45);display:flex;align-items:center;justify-content:center;z-index:10020;padding:20px;';
+  const card = 'border:1px solid var(--border);border-radius:12px;padding:14px 16px;';
+  ov.innerHTML =
+    '<div style="background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--card-radius, 14px);box-shadow:var(--shadow-pop);color:var(--text-main);width:min(560px,100%);max-height:92vh;overflow:auto;padding:22px;display:flex;flex-direction:column;gap:14px;">' +
+    `<div><div style="font-size:20px;font-weight:800;">🖨 ${ozeSt('title')}</div>` +
+    `<div style="font-size:13px;color:var(--text-muted, #667085);margin-top:2px;">${ozeEsc(selectedMachine)}</div></div>` +
+    `<div id="ozeSetCurrent" style="${card}"></div>` +
+    `<div><div style="font-weight:700;margin-bottom:8px;">${ozeSt('found')} <span id="ozeSetCount" style="font-weight:500;color:var(--text-muted, #667085);"></span></div>` +
+    '<div id="ozeSetList" style="display:flex;flex-direction:column;gap:10px;max-height:45vh;overflow-y:auto;padding-right:4px;"></div></div>' +
+    `<button type="button" id="ozeSetRescan" class="btn btn-secondary btn-full">${ozeSt('rescan')}</button>` +
+    `<button type="button" id="ozeSetManualBtn" style="background:none;border:none;color:var(--brand, #2563EB);font-weight:700;font-size:15px;cursor:pointer;padding:4px;">${ozeSt('manual')} ›</button>` +
+    `<div id="ozeSetManual" style="display:none;${card}">` +
+    `<label style="display:block;font-weight:700;">${ozeSt('printerIP')}</label>` +
+    '<input id="ozeSetPrinterIP" type="text" inputmode="decimal" autocomplete="off" placeholder="192.168.0.153" ' +
+    'style="width:100%;box-sizing:border-box;font-size:20px;padding:10px 12px;margin-top:6px;border:1px solid var(--border);border-radius:10px;background:var(--bg-surface);color:var(--text-main);">' +
+    `<label style="display:block;font-weight:700;margin-top:14px;">${ozeSt('method')}</label>` +
+    '<div style="display:flex;flex-direction:column;gap:8px;margin-top:6px;">' +
+    ['auto', 'smooth'].map(m => `<label style="display:flex;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--border);border-radius:10px;cursor:pointer;">` +
+      `<input type="radio" name="ozeSetMethod" value="${m}" style="width:20px;height:20px;"> ${ozeSt(m)}</label>`).join('') +
+    '</div>' +
+    '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px;">' +
+    `<button type="button" id="ozeSetClear" class="btn btn-secondary btn-full">${ozeSt('clear')}</button>` +
+    `<button type="button" id="ozeSetSave" class="btn btn-primary btn-full">${ozeSt('save')}</button></div>` +
+    '<div id="ozeSetMsg" style="margin-top:8px;font-size:14px;min-height:18px;"></div></div>' +
+    `<button type="button" id="ozeSetClose" class="btn btn-secondary btn-full">${ozeSt('close')}</button>` +
+    '</div>';
+  document.body.appendChild(ov);
+  const el = id => document.getElementById(id);
+  const close = () => ov.remove();
+  el('ozeSetClose').onclick = close;
+  ov.addEventListener('click', e => { if (e.target === ov) close(); });
+  let found = [];
+
+  function renderCurrent() {
+    const set = ozePrintSettings();
+    const ip = ozePrinterIP();
+    const fromMaster = !set.printerIP && ip;
+    const info = found.find(p => p.ip === ip);
+    const cur = el('ozeSetCurrent');
+    // Assigned printer: green card (not set: plain card with the amber "not set" text)
+    cur.style.background = ip ? 'rgba(22,163,74,.08)' : '';
+    cur.style.borderColor = ip ? '#16A34A' : '';
+    cur.style.borderWidth = ip ? '2px' : '';
+    cur.innerHTML = `<div style="font-size:13px;color:${ip ? '#15803D' : 'var(--text-muted, #667085)'};">${ip ? '✓ ' : ''}${ozeSt('current')}</div>` +
+      (ip ? `<div style="font-size:20px;font-weight:800;margin-top:2px;color:#15803D;">${ozeEsc(info ? info.model : (set.printerModel || 'Brother'))} · ${ozeEsc(ip)}</div>` +
+        (fromMaster ? `<div style="font-size:13px;color:var(--text-muted, #667085);">${ozeSt('fromMaster')}</div>` : '') +
+        `<button type="button" id="ozeSetTestPrint" class="btn btn-secondary btn-full" style="margin-top:12px;min-height:46px;">🖨 ${ozeSt('testPrint')}</button>` +
+        `<div id="ozeSetTestMsg" style="font-size:14px;margin-top:6px;min-height:0;">${testMsg}</div>`
+        : `<div style="font-size:17px;font-weight:700;color:#B45309;margin-top:2px;">${ozeSt('none')}</div>`) +
+      (set.method === 'smooth' ? `<div style="font-size:13px;color:#B45309;margin-top:4px;">${ozeSt('smooth')}</div>` : '');
+    const tb = el('ozeSetTestPrint');
+    if (tb) tb.onclick = () => testPrint(ip, tb);
+    el('ozeSetPrinterIP').value = set.printerIP || '';
+    ov.querySelectorAll('input[name="ozeSetMethod"]').forEach(r => { r.checked = r.value === set.method; });
+  }
+  // Test print: one built-in label (no template) from the print PC to this printer
+  let testMsg = '';
+  async function testPrint(ip, btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<span class="oze-spin"></span> ${ozeSt('testPrinting')}`;
+    ozeScanStyles();
+    let ok = false, text = '';
+    try {
+      const host = await ozePrintServerIP();
+      if (!OZE_IP_RE.test(host)) throw new Error('no print PC');
+      const res = await fetch(`http://${host}:${OZE_PRINT_PORT}/testprint?printer=${encodeURIComponent(ip)}&machine=${encodeURIComponent(selectedMachine || '')}`,
+        { cache: 'no-store', signal: AbortSignal.timeout(20000) });
+      if (res.status === 404) text = ozeSt('testOld');
+      else {
+        const j = await res.json().catch(() => ({}));
+        ok = !!j.ok;
+        text = ok ? ozeSt('testOk') : (j.printerError ? `${ozeSt('testPrinterErr')}: ${j.error || ''}` : ozeSt('testNoPrinter'));
+      }
+    } catch (e) {
+      text = ozeSt('testPcNo');
+    }
+    logTabletAction('Label printer test print', ok ? 'Completed' : 'in-progress', { printer: ip, ok, result: text }).catch(() => { });
+    testMsg = `<span style="color:${ok ? '#15803D' : '#DC2626'};font-weight:700;">${ok ? '✓' : '✕'} ${ozeEsc(text)}</span>`;
+    btn.disabled = false;
+    btn.innerHTML = `🖨 ${ozeSt('testPrint')}`;
+    const m = el('ozeSetTestMsg');
+    if (m) m.innerHTML = testMsg;
+  }
+  function choose(p) {
+    testMsg = '';
+    const set = ozePrintSettings();
+    saveOzePrintSettings(Object.assign(set, { printerIP: p.ip, printerModel: p.model || '', method: 'auto' }));
+    logTabletAction('Label printer chosen', 'Completed', { printer: p.ip, model: p.model }).catch(() => { });
+    ozeToast(ozeSt('saved'), 2000);
+    renderCurrent(); renderList();
+  }
+  function renderList() {
+    const ip = ozePrinterIP();
+    const list = el('ozeSetList');
+    list.innerHTML = '';
+    found.forEach(p => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'oze-printer-card';
+      b.dataset.ip = p.ip;
+      const sel = p.ip === ip;
+      b.style.cssText = `${card}text-align:left;background:${sel ? 'rgba(22,163,74,.08)' : 'var(--bg-surface)'};color:var(--text-main);cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:10px;` +
+        (sel ? 'border:2px solid var(--brand, #2563EB);' : '');
+      const sub = [p.ip, p.serial ? `S/N ${p.serial}` : '', p.location || p.node].filter(Boolean).map(ozeEsc).join(' · ');
+      b.innerHTML = `<span><span style="display:block;font-size:18px;font-weight:800;">${ozeEsc(p.model || 'Brother')}</span>` +
+        `<span style="display:block;font-size:13px;color:var(--text-muted, #667085);">${sub}</span></span>` +
+        `<span style="font-size:13px;font-weight:700;white-space:nowrap;color:${sel ? 'var(--brand, #2563EB)' : (/ready|待機|印刷可/i.test(p.status || '') ? '#16A34A' : 'var(--text-muted, #667085)')};">` +
+        `${sel ? '✓ ' + ozeSt('selected') : ozeEsc(/ready/i.test(p.status || '') ? ozeSt('ready') : (p.status || ''))}</span>`;
+      b.onclick = () => choose(p);
+      list.appendChild(b);
+    });
+  }
+  async function scan() {
+    const list = el('ozeSetList');
+    el('ozeSetRescan').disabled = true;
+    ozeScanStyles();
+    list.innerHTML = `<div class="oze-scan-box" style="${card}">` +
+      '<div style="display:flex;align-items:center;gap:12px;">' +
+      '<span class="oze-radar"><span></span><span></span><span></span></span>' +
+      `<span style="font-weight:700;color:var(--text-main);">${ozeSt('scanning').replace(/\.+$/, '')}<span class="oze-dots"><i>.</i><i>.</i><i>.</i></span></span></div>` +
+      '<div class="oze-scan-bar"><div></div></div></div>' +
+      [0, 1].map(() => `<div class="oze-skel" style="${card}"><div></div><div></div></div>`).join('');
+    el('ozeSetCount').textContent = '';
+    el('ozeSetRescan').innerHTML = `<span class="oze-spin"></span> ${ozeSt('searching')}`;
+    // Printers appear one by one while the print PC is still scanning (/discover/progress, v1.4.0+);
+    // an older print PC only has /discover, which answers once at the end.
+    const scanBox = list.querySelector('.oze-scan-box');
+    const bar = list.querySelector('.oze-scan-bar');
+    const showFound = (printers, running) => {
+      found = Array.isArray(printers) ? printers : [];
+      el('ozeSetCount').textContent = found.length || !running ? `(${found.length})` : '';
+      if (!found.length) {
+        if (!running) list.innerHTML = `<div style="${card}color:#B45309;">${ozeSt('noneFound')}</div>`;
+        return;
+      }
+      renderList();
+      if (running && scanBox) list.appendChild(scanBox);     // keep "Looking for printers..." under the cards
+    };
+    const setBar = (p) => {
+      if (!bar || typeof p !== 'number') return;
+      bar.classList.add('oze-scan-bar-fixed');
+      bar.firstElementChild.style.width = `${Math.round(Math.max(0.04, Math.min(1, p)) * 100)}%`;
+    };
+    try {
+      let r = null;
+      try {
+        r = await ozePrintPCFetch('/discover/progress?start=1', 8000);
+      } catch (e) { r = null; }
+      if (r && r.ok && r.id != null) {
+        const id = r.id;
+        const t0 = Date.now();
+        while (r.running && Date.now() - t0 < 90000 && document.body.contains(list)) {
+          showFound(r.printers, true);
+          setBar(r.progress);
+          await new Promise(res => setTimeout(res, 800));
+          try {
+            r = await ozePrintPCFetch(`/discover/progress?id=${encodeURIComponent(id)}`, 8000);
+          } catch (e) { continue; }     // one lost poll on lossy Wi-Fi: try again
+          if (!r || !r.ok) break;      // replaced by a newer scan (another tablet pressed Search)
+        }
+        if (!document.body.contains(list)) return;
+        showFound(r && r.ok ? r.printers : found, false);
+      } else {
+        r = await ozePrintPCFetch('/discover', 45000);
+        showFound(r.printers, false);
+      }
+    } catch (e) {
+      found = [];
+      list.innerHTML = `<div style="${card}color:#DC2626;">${ozeSt('pcNo')}</div>`;
+    }
+    el('ozeSetRescan').disabled = false;
+    el('ozeSetRescan').textContent = ozeSt('rescan');
+    renderCurrent();
+  }
+  el('ozeSetRescan').onclick = scan;
+  el('ozeSetManualBtn').onclick = () => {
+    const m = el('ozeSetManual');
+    m.style.display = m.style.display === 'none' ? 'block' : 'none';
+  };
+  el('ozeSetSave').onclick = () => {
+    const ip = String(el('ozeSetPrinterIP').value || '').trim();
+    if (ip && !OZE_IP_RE.test(ip)) { el('ozeSetMsg').innerHTML = `<span style="color:#DC2626;">✕ ${ozeSt('badIP')}</span>`; return; }
+    const method = (ov.querySelector('input[name="ozeSetMethod"]:checked') || {}).value === 'smooth' ? 'smooth' : 'auto';
+    const info = found.find(p => p.ip === ip);
+    saveOzePrintSettings({ method, printerIP: ip, printerModel: info ? info.model : '' });
+    logTabletAction('Label printer settings saved', 'Completed', { printer: ip, method }).catch(() => { });
+    el('ozeSetMsg').innerHTML = `<span style="color:#16A34A;">✓ ${ozeSt('saved')}</span>`;
+    renderCurrent(); renderList();
+  };
+  el('ozeSetClear').onclick = () => {
+    saveOzePrintSettings({ method: 'auto', printerIP: '', printerModel: '' });
+    el('ozeSetMsg').textContent = '';
+    renderCurrent(); renderList();
+  };
+  renderCurrent();
+  scan();
+}
+window.openOzePrinterSettings = openOzePrinterSettings;
+
+function injectOzeSettingsButton() {
+  if (!isOzeBoxPage()) return;
+  const side = document.querySelector('.info-sidebar');
+  if (!side || document.getElementById('ozeSettingsBtn')) return;
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.id = 'ozeSettingsBtn';
+  b.className = 'btn btn-secondary btn-full';
+  b.style.cssText = 'margin-top:auto;flex-shrink:0;';
+  b.textContent = '⚙ ' + ozeSt('settings');
+  document.addEventListener('languageChanged', () => { b.textContent = '⚙ ' + ozeSt('settings'); });
+  b.onclick = openOzePrinterSettings;
+  // ⚙ Settings and More info stay together at the bottom (only the first one gets margin-top:auto)
+  const more = document.getElementById('dcpMoreInfoBtn');
+  if (more) { side.insertBefore(b, more); more.style.marginTop = '0'; }
+  else side.appendChild(b);
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', injectOzeSettingsButton);
+else setTimeout(injectOzeSettingsButton, 0);
 
 // Helper function to convert File to base64 string
 function fileToBase64(file) {
@@ -6164,7 +7395,7 @@ buttonMappings.forEach(mapping => {
 
 // Create webcam modal for desktop use
 const webcamModalHTML = `
-<div id="webcamModal" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.9); z-index: 10000; justify-content: center; align-items: center;">
+<div id="webcamModal" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.9); z-index: 100210; justify-content: center; align-items: center;">
   <div style="background: white; padding: 20px; border-radius: 10px; max-width: 800px; width: 90%; text-align: center;">
     <h2 id="webcamModalTitle" data-i18n="take_photo_webcam" style="margin-top: 0;">写真撮影</h2>
     <video id="webcamVideo" autoplay playsinline style="width: 100%; max-width: 640px; border: 2px solid #333; border-radius: 8px; background: #000;"></video>
@@ -6363,7 +7594,7 @@ function showPhotoOptionModal(mapping, buttonId, fileInput) {
 
   // On desktop, show option modal
   const optionModal = document.createElement('div');
-  optionModal.style.cssText = 'display: flex; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 9999; justify-content: center; align-items: center;';
+  optionModal.style.cssText = 'display: flex; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 100200; justify-content: center; align-items: center;';
   optionModal.innerHTML = `
     <div style="background: white; padding: 30px; border-radius: 10px; max-width: 500px; width: 90%; text-align: center;">
       <h2 style="margin-top: 0;">${mapping.labelText}</h2>
@@ -6609,15 +7840,16 @@ if (makerLabelButton) {
 function showPhotoOptionModalForMaterial(mapping, fileInput) {
   currentButtonId = 'makerLabelButton';
 
-  // On mobile, directly use file input (native camera)
-  if (isMobileDevice()) {
+  // On mobile, directly use file input (native camera). Also from the mandatory photo gate on a PC/Mac:
+  // "Take Photo" there opens the file browser straight away (no Webcam / Choose File step).
+  if (isMobileDevice() || document.getElementById('materialPhotoGateModal')?.classList.contains('open')) {
     fileInput.click();
     return;
   }
 
   // On desktop, show option modal
   const optionModal = document.createElement('div');
-  optionModal.style.cssText = 'display: flex; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 9999; justify-content: center; align-items: center;';
+  optionModal.style.cssText = 'display: flex; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 100200; justify-content: center; align-items: center;';
   optionModal.innerHTML = `
     <div style="background: white; padding: 30px; border-radius: 10px; max-width: 500px; width: 90%; text-align: center;">
       <h2 style="margin-top: 0;">${mapping.labelText}</h2>
@@ -7455,6 +8687,14 @@ document.getElementById('submit').addEventListener('click', async (event) => {
     if (!proceed) return;
   }
 
+  // OZE: every good piece in a printed box (or kept as spare); catches forgotten, early and extra labels
+  if (typeof window.ozeCheckBoxesBeforeSubmit === 'function' && !window.SCNA) {
+    if (document.querySelector('.oze-dialog')) return;
+    let proceed = true;
+    try { proceed = await window.ozeCheckBoxesBeforeSubmit(); } catch (e) { console.warn('OZE box check failed:', e); }
+    if (!proceed) return;
+  }
+
   uploadingModal.style.display = 'flex';
   updateUploadProgress(0, '');
 
@@ -7489,7 +8729,9 @@ document.getElementById('submit').addEventListener('click', async (event) => {
     const 疵引不良 = parseInt(document.getElementById('counter-18').value, 10) || 0;
     const 加工不良 = parseInt(document.getElementById('counter-19').value, 10) || 0;
     const その他 = parseInt(document.getElementById('counter-20').value, 10) || 0;
-    const Total_NG = 疵引不良 + 加工不良 + その他;
+    // Dynamic press defects (non-SCNA): NG comes from the 不良管理 list instead of counter-18/19/20
+    const dynDefects = (window.DCPDefects && window.DCPDefects.active) ? window.DCPDefects : null;
+    const Total_NG = dynDefects ? dynDefects.total() : 疵引不良 + 加工不良 + その他;
     const Total_PressDB = Process_Quantity - Total_NG;
     const rawWorker = document.getElementById('Machine Operator')?.value || '';
     const Worker_Name = (function (val) {
@@ -7791,7 +9033,8 @@ document.getElementById('submit').addEventListener('click', async (event) => {
         startTime: record.startTime,
         endTime: record.endTime,
         comment: record.comment,
-        timestamp: record.timestamp
+        timestamp: record.timestamp,
+        ...bladeFieldsOf(record)
         // photos will be populated by the server after upload
       })),
       totalMinutes: totalTroubleMinutes,
@@ -7938,6 +9181,14 @@ document.getElementById('submit').addEventListener('click', async (event) => {
       isToggleChecked: isToggleChecked
     };
 
+    // Dynamic press defects: per-defect counts by id (+ label snapshot); legacy fixed fields are not sent
+    if (dynDefects) {
+      dcpSubmissionData.Defects = dynDefects.payload();
+      delete dcpSubmissionData.疵引不良;
+      delete dcpSubmissionData.加工不良;
+      delete dcpSubmissionData.その他;
+    }
+
     // Per-lot production tracking (pressDB only, additive): shots / meters /
     // pieces per material lot. ショット数 is overwritten with the auto-summed
     // total of all lots. The server spreads formData into pressDB only.
@@ -7950,6 +9201,30 @@ document.getElementById('submit').addEventListener('click', async (event) => {
         if (_lp.totalShots > 0) dcpSubmissionData.ショット数 = _lp.totalShots;
       }
     } catch (e) { console.warn('Lot production payload build failed:', e); }
+
+    // OZE box traceability (non-SCNA; SCNA sends its own Run_ID / Box_IDs): the labels printed in this run
+    try {
+      if (!window.SCNA && getQueryParam('filter') !== 'SCNA' && typeof window.getOzeRunPayload === 'function') {
+        Object.assign(dcpSubmissionData, window.getOzeRunPayload());
+      }
+    } catch (e) { console.warn('OZE run payload failed:', e); }
+
+    // Grouped tablet (non-SCNA; SCNA rewrites its own payload): NG per machine per lot, and 設備 = only the
+    // machines that ran (a machine blocked by its checklist all shift has no lot).
+    try {
+      const _perMachine = (dynDefects && typeof dynDefects.perMachinePayload === 'function') ? dynDefects.perMachinePayload() : null;
+      if (_perMachine && Array.isArray(dcpSubmissionData.Lot_Details)) {
+        dcpSubmissionData.Lot_Details.forEach(l => {
+          const d = _perMachine[l.machine] && _perMachine[l.machine].lots[l.lotNumber];
+          l.Defects = d ? d.Defects : [];
+          l.Total_NG = d ? d.Total_NG : 0;
+        });
+      }
+      if (!window.SCNA && typeof groupedMachines !== 'undefined' && groupedMachines.length > 1 && Array.isArray(dcpSubmissionData.Lot_Details)) {
+        const ran = groupedMachines.filter(m => dcpSubmissionData.Lot_Details.some(l => l.machine === m));
+        if (ran.length > 0 && ran.length < groupedMachines.length) dcpSubmissionData.設備 = ran.join(',');
+      }
+    } catch (e) { console.warn('Per-machine defect / 設備 payload failed:', e); }
 
     // Add counter + inspection data if toggle is checked (for kensaDB)
     if (isToggleChecked) {
@@ -8016,9 +9291,19 @@ document.getElementById('submit').addEventListener('click', async (event) => {
 
     // Clear session ONLY after successful submission
     clearSessionID();
+    // OZE: the boxes now belong to this record; a reload before the reset must not carry them into the next record
+    if (typeof window.clearOzeRun === 'function' && !window.SCNA) window.clearOzeRun();
 
     // Clear stop-call events so they are not re-submitted after the reload
     if (typeof window.clearStopCallData === 'function') window.clearStopCallData();
+
+    // The record is saved: empty the photo stores now, not only at the reset 8 s later. A tablet closed or
+    // reloaded in between would otherwise keep these photos in IndexedDB (ghosts) and load them into the next item.
+    // (What is on screen keeps working: it uses object URLs made at load.) __dcpSubmittedAt stops the cycle-check add-on
+    // from reading the emptied store as "初物 not taken".
+    window.__dcpSubmittedAt = Date.now();
+    Promise.all([materialLabelDB.clear(), maintenanceDB.clearAll(), cycleCheckDB.clear()])
+      .catch(e => console.warn('IndexedDB clear after submit failed:', e));
 
     setTimeout(() => {
       uploadingModal.style.display = 'none'; scanAlertText.innerText = 'Form submitted successfully / 保存しました';
@@ -8384,7 +9669,7 @@ function updateSendToMachineCooldownUI() {
 
   setButtonCooldownState(mainButton, isActive, secondsRemaining);
   setButtonCooldownState(completedButton, isActive, secondsRemaining);
-  if (!isOZMANASMachine()) {
+  if (!isPressMachine()) {
     setButtonCooldownState(step3Button, isActive, secondsRemaining);
   }
 
@@ -8595,6 +9880,27 @@ async function sendtoNC(selectedValue) {
       }
     }
 
+    // Never send to a machine whose checklist is not done / NG (grouped tablets check each machine)
+    if (typeof window.isMachineChecklistOk === 'function') {
+      const blockedNow = Object.keys(machineIPMap).filter(m => !window.isMachineChecklistOk(m));
+      if (blockedNow.length) {
+        blockedNow.forEach(m => delete machineIPMap[m]);
+        console.warn('⛔ Not sending to machine(s) blocked by their checklist:', blockedNow.join(', '));
+        if (typeof window.showAppToast === 'function' && typeof window.getChecklistBlockedMessage === 'function') {
+          window.showAppToast('⛔ ' + blockedNow.map(m => window.getChecklistBlockedMessage(m)).join(' / '));
+        }
+      }
+      if (Object.keys(machineIPMap).length === 0) {
+        sendtoNCButtonisPressed = false;
+        try { localStorage.removeItem(key); } catch (e) { }
+        closeSendingToMachineIndicator();
+        hideSendToMachineProgress();
+        sendToMachineCooldownEndTime = 0;
+        updateSendToMachineCooldownUI();
+        return { sent: false, reason: 'checklist', machines: [] };
+      }
+    }
+
     console.log("🔵 Sending to multiple machines:", machineIPMap);
 
     // Store machine group globally for individual send modal
@@ -8787,6 +10093,9 @@ function updateTotal() {
     const counterValue = parseInt(document.getElementById(`counter-${i}`).value, 10) || 0;
     totalNG += counterValue;
   }
+
+  // Dynamic press defects (non-SCNA; counter-18/19/20 stay 0 while active)
+  if (window.DCPDefects && window.DCPDefects.active) totalNG += window.DCPDefects.total();
 
   // Update the Total_NG field
   const totalNGElement = document.getElementById('Total_NG');
@@ -11668,6 +12977,30 @@ function getMachineName() {
   return document.getElementById('process')?.value || 'MACHINE';
 }
 
+// Machine line under a step's button. Grouped tablet: a machine blocked by its checklist (not done / NG)
+// is crossed out, e.g. "~~OZNC24~~,OZNC26"; hovering shows why.
+function renderStepMachineLine(el) {
+  if (!el) return;
+  const machines = typeof window.getChecklistMachines === 'function' ? window.getChecklistMachines() : [];
+  const blocked = machines.length > 1 && typeof window.getChecklistBlockedMachines === 'function'
+    ? window.getChecklistBlockedMachines() : [];
+  const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const html = blocked.length
+    ? machines.map(m => blocked.indexOf(m) >= 0
+      ? '<span style="color:#98A2B3;text-decoration:line-through;">' + esc(m) + '</span>' : esc(m)).join(',')
+    : esc(getMachineName());
+  const title = blocked.length && typeof window.getChecklistBlockedMessage === 'function'
+    ? blocked.map(m => window.getChecklistBlockedMessage(m)).join('\n') : '';
+  if (el.dataset.lineHtml !== html) { el.innerHTML = html; el.dataset.lineHtml = html; }
+  if ((el.getAttribute('title') || '') !== title) {
+    if (title) el.setAttribute('title', title); else el.removeAttribute('title');
+  }
+}
+function refreshStepMachineLines() {
+  ['step1MachineName', 'step2MachineName', 'step3MachineName'].forEach(id => renderStepMachineLine(document.getElementById(id)));
+}
+window.refreshStepMachineLines = refreshStepMachineLines;
+
 // OZMANAS-specific flag helper
 function isOZMANASMachine() {
   const machineFromQuery = String(selectedMachine || '').trim().toUpperCase();
@@ -11675,13 +13008,71 @@ function isOZMANASMachine() {
   return machineFromQuery === 'OZMANAS' || machineFromProcess === 'OZMANAS';
 }
 
+// ── Press or CNC? (Sasaki_Coating_MasterDB.setsubiDB machineType) ─────────────────────────
+// A machine is CNC when its 設備 record has machineType: "CNC" (OZNC.., NCC01). Every other machine is
+// a press: Step 3 is the トムソンボード scan, nothing is sent to the machine, and Params page 2 checks
+// the release paper only (no blade). A tablet with several machines is CNC only if all of them are.
+// When the lookup fails (offline, server down) the last answer saved on this tablet is used, and before
+// any answer the old name rule (OZMANAS / KUNTAI = press, else CNC), so a slow server never blocks an NC line.
+// SCNA tablets keep their own rules (the AOL lines are not tagged) and skip the lookup.
+const MACHINE_TYPE_CACHE_KEY = `DCP_machineType_${selectedMachine}`;
+function tabletMachineNames() {
+  return String(selectedMachine || '').split(',').map(m => m.trim()).filter(Boolean);
+}
+function readCachedMachineType() {
+  try { return localStorage.getItem(MACHINE_TYPE_CACHE_KEY) || ''; } catch (e) { return ''; }
+}
+// true = press (トムソンボード flow), false = CNC (send to machine)
+function isPressMachine() {
+  if (isOZMANASMachine()) return true; // OZMANAS (and KUNTAI via the SCNA override) are always press
+  if (getQueryParam('filter') === 'SCNA') return false;
+  const cached = readCachedMachineType();
+  if (cached === 'press') return true;
+  if (cached === 'CNC') return false;
+  return false; // no answer yet: old behaviour (send to machine)
+}
+window.isPressMachine = isPressMachine;
+
+async function refreshMachineTypeFromMaster() {
+  if (getQueryParam('filter') === 'SCNA') return;
+  const names = tabletMachineNames();
+  if (names.length === 0) return;
+  try {
+    const res = await fetch(`${serverURL}/queries`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dbName: 'Sasaki_Coating_MasterDB', collectionName: 'setsubiDB', query: { name: { $in: names } } }),
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const list = await res.json();
+    if (!Array.isArray(list)) throw new Error('bad response');
+    const isCnc = name => list.some(r => r && r.name === name && !r._archived && String(r.machineType || '').toUpperCase() === 'CNC');
+    const type = names.every(isCnc) ? 'CNC' : 'press';
+    const withPrinter = names.map(n => list.find(r => r && r.name === n && !r._archived && r.labelPrinterIP)).find(Boolean);
+    try { localStorage.setItem(`DCP_labelPrinterIP_${selectedMachine}`, withPrinter ? String(withPrinter.labelPrinterIP).trim() : ''); } catch (e) { }
+    const before = isPressMachine();
+    try { localStorage.setItem(MACHINE_TYPE_CACHE_KEY, type); } catch (e) { }
+    if (isPressMachine() !== before) {
+      console.log(`🏭 Machine type for ${names.join(',')}: ${type}`);
+      updateSendToMachineVisibility();
+      if (typeof window.buildCompletedSendPanel === 'function') window.buildCompletedSendPanel();
+      if (typeof window.refreshSetupCheckForMachineType === 'function') window.refreshSetupCheckForMachineType();
+    }
+    if (typeof window.refreshBladeReplacementButton === 'function') window.refreshBladeReplacementButton();
+  } catch (err) {
+    console.warn('setsubiDB machineType lookup failed, keeping', readCachedMachineType() || 'name rule', err);
+  }
+}
+window.refreshMachineTypeFromMaster = refreshMachineTypeFromMaster;
+document.addEventListener('DOMContentLoaded', () => { refreshMachineTypeFromMaster(); });
+
 function updateSendToMachineVisibility() {
   const sendToMachineButton = document.getElementById('sendtoNC');
   if (!sendToMachineButton) {
     return;
   }
 
-  const shouldHide = isOZMANASMachine();
+  const shouldHide = isPressMachine();
   sendToMachineButton.hidden = shouldHide;
   sendToMachineButton.style.display = shouldHide ? 'none' : '';
 }
@@ -11836,7 +13227,7 @@ function showStep1Modal() {
   const content = document.getElementById('step1Content');
   const scanner = document.getElementById('step1Scanner');
 
-  machineName.textContent = getMachineName();
+  renderStepMachineLine(machineName);
   content.style.display = 'flex';
   scanner.style.display = 'none';
   modal.style.display = 'block';
@@ -11856,7 +13247,7 @@ function showStep2Modal() {
   // Format material codes for display: "MA44,MA90" -> "MA44 or MA90"
   document.getElementById('step2Material').textContent = formatMaterialCodesForDisplay(currentProductDetails.materialCode);
 
-  machineName.textContent = getMachineName();
+  renderStepMachineLine(machineName);
   content.style.display = 'flex';
   scanner.style.display = 'none';
   modal.style.display = 'block';
@@ -11911,7 +13302,7 @@ function showStep3Modal() {
   const skipBtn = document.getElementById('btnSkipStep3Send');
   if (skipBtn) skipBtn.style.display = 'none';
 
-  if (isOZMANASMachine()) {
+  if (isPressMachine()) {
     if (title) {
       title.innerHTML = 'Step <span style="color: #f39c12;">3</span>: scan <strong>トムソンボード</strong> / トムソンボードスキャン';
     }
@@ -11941,10 +13332,73 @@ function showStep3Modal() {
   // Format material codes for display: "MA44,MA90" -> "MA44 or MA90"
   document.getElementById('step3Material').textContent = formatMaterialCodesForDisplay(currentProductDetails.materialCode);
 
-  machineName.textContent = getMachineName();
+  renderStepMachineLine(machineName);
   modal.style.display = 'block';
   saveCurrentStep(3);
+  refreshStep3ChecklistBlock();
 }
+
+// Grouped tablet: when a machine's checklist is not done / NG, Step 3 says so plainly —
+// the button reads "OZNC26 のみに送信" and a grey row per blocked machine says it will not be sent to.
+const STEP3_SEND_LABEL = 'マシンに送信 / Send to machine';
+let step3BlockSignature = '';
+function refreshStep3ChecklistBlock() {
+  const modal = document.getElementById('step3Modal');
+  const button = document.getElementById('startStep3Send');
+  if (!modal || !button || isPressMachine()) return;
+  const machines = typeof window.getChecklistMachines === 'function' ? window.getChecklistMachines() : [];
+  const blocked = machines.length > 1 && typeof window.getChecklistBlockedMachines === 'function'
+    ? window.getChecklistBlockedMachines() : [];
+  const operable = machines.filter(m => blocked.indexOf(m) < 0);
+  const statusOf = m => (window.getChecklistMachineStatus && window.getChecklistMachineStatus(m) === 'ng') ? 'ng' : 'todo';
+
+  // Notice box above the button
+  let notice = document.getElementById('step3ChecklistNotice');
+  if (!notice) {
+    notice = document.createElement('div');
+    notice.id = 'step3ChecklistNotice';
+    notice.style.cssText = 'width:100%;display:none;flex-direction:column;gap:8px;';
+    button.parentNode.insertBefore(notice, button);
+  }
+  const desiredLabel = blocked.length && operable.length
+    ? `${operable.join(', ')} のみに送信 / Send to ${operable.join(', ')} only`
+    : STEP3_SEND_LABEL;
+  const sig = blocked.map(m => m + ':' + statusOf(m)).join('|') + '#' + desiredLabel;
+
+  if (sig !== step3BlockSignature) {
+    step3BlockSignature = sig;
+    if (blocked.length) {
+      notice.innerHTML = blocked.map(m => {
+        const why = statusOf(m) === 'ng'
+          ? '点検NGのため送信しません / Checklist NG — not sent'
+          : '点検未完了のため送信しません / Checklist not done — not sent';
+        return '<div style="display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:10px;background:#E4E7EC;color:#475467;font-weight:700;font-size:0.9rem;">' +
+          '<span style="font-size:1.05rem;font-weight:800;color:#98A2B3;text-decoration:line-through;">' + m + '</span>' +
+          '<span>⚠ ' + why + '</span></div>';
+      }).join('');
+      notice.style.display = 'flex';
+    } else {
+      notice.innerHTML = '';
+      notice.style.display = 'none';
+    }
+    // Machine line under the button: blocked machines crossed out
+    renderStepMachineLine(document.getElementById('step3MachineName'));
+  }
+  // Button label (kept even while a send cooldown is showing its countdown)
+  const resting = button.dataset.sendToMachineOriginalHtml !== undefined ? button.dataset.sendToMachineOriginalHtml : button.textContent;
+  if (resting.trim() !== desiredLabel) setSendButtonRestingMarkup(button, desiredLabel);
+}
+window.refreshStep3ChecklistBlock = refreshStep3ChecklistBlock;
+// Checklist status / language can change while a step is open (bypass, maintenance, language switch)
+setInterval(() => {
+  refreshStepMachineLines();
+  const modal = document.getElementById('step3Modal');
+  if (modal && modal.style.display === 'block') {
+    const button = document.getElementById('startStep3Send');
+    if (button && button.dataset.sendToMachineOriginalHtml === undefined && button.textContent.indexOf(' / ') < 0) step3BlockSignature = '';
+    refreshStep3ChecklistBlock();
+  }
+}, 1000);
 
 // Function to close all step modals
 function closeAllStepModals() {
@@ -11970,6 +13424,7 @@ function closeAllStepModals() {
 // Function to reset all steps
 function resetAllSteps() {
   closeAllStepModals();
+  if (typeof window.clearOzeRun === 'function') window.clearOzeRun(); // new item = new run of box IDs
 
   // Clear sub-dropdown
   const subDropdown = document.getElementById('sub-dropdown');
@@ -12025,6 +13480,10 @@ function resetAllSteps() {
 
   // Also clear the saved tab index so it doesn't remember the locked tab after a reset
   localStorage.removeItem(`${prefix}activeTabIndex`);
+
+  // New scan: Params tab starts on page 1 (rolldist) again, both steps red
+  if (typeof window.clearParamsStepProgress === 'function') window.clearParamsStepProgress();
+  if (typeof window.showParamsPage === 'function') window.showParamsPage(1);
 
   // Explicitly reset Values Changed button to prevent it from staying green
   const btn = document.getElementById('valuesChangedBtn');
@@ -12344,10 +13803,10 @@ document.getElementById('startStep2Scan').addEventListener('click', async functi
       console.log('🟡 [step2Scan] __lotScanMachine:', window.__lotScanMachine);
 
       try {
-        // Parse QR code: "Z1Z9,250805-5,500"
-        const parts = qrCodeMessage.split(',');
+        // Parse QR code: "Z1Z9,250805-5,500" or with the roll ID "Z1Z9,250805-5,500,aB3xYz"
+        const lotQR = parseMaterialLotQR(qrCodeMessage);
 
-        if (parts.length < 2) {
+        if (!lotQR) {
           // Stop scanner
           await step2Scanner.stop();
           step2Scanner = null;
@@ -12368,8 +13827,8 @@ document.getElementById('startStep2Scan').addEventListener('click', async functi
           return;
         }
 
-        const scannedMaterialCode = parts[0].trim();
-        const lotNumber = parts[1].trim();
+        const scannedMaterialCode = lotQR.materialCode;
+        const lotNumber = lotQR.lotNumber;
 
         // Validate Material Code using cached product details with new multi-value support
         const expectedMaterialCodeString = currentProductDetails.materialCode || '';
@@ -12414,11 +13873,7 @@ document.getElementById('startStep2Scan').addEventListener('click', async functi
         // This could be used later if needed for tracking which specific code was used
         const actualScannedCode = validation.matchedCode;
 
-        window.__scannedLotQRMap = window.__scannedLotQRMap || {};
-        window.__scannedLotQRMap[lotNumber] = {
-          materialSeiban: scannedMaterialCode,
-          scannedQR: qrCodeMessage
-        };
+        rememberScannedLotQR(lotQR);
 
         // Which machine is this lot for (chosen in the grouped chooser, else the
         // single machine).
@@ -12435,7 +13890,8 @@ document.getElementById('startStep2Scan').addEventListener('click', async functi
           if (typeof window.recordLotScan === 'function') {
             window.__pendingPrevLot = window.recordLotScan(lotNumber, _scanMachine, 'scanned', {
               materialSeiban: scannedMaterialCode,
-              scannedQR: qrCodeMessage
+              scannedQR: qrCodeMessage,
+              materialUniqueID: lotQR.uniqueID || ''
             });
             console.log('🟢 [_recordAndAdvance] recordLotScan done, __pendingPrevLot:', !!window.__pendingPrevLot);
             if (typeof window.assertMachineState === 'function') window.assertMachineState();
@@ -12784,7 +14240,7 @@ document.getElementById('startStep3Send').addEventListener('click', async functi
       return;
     }
 
-    if (isOZMANASMachine()) {
+    if (isPressMachine()) {
       const content = document.getElementById('step3Content');
       const instruction = content?.querySelector('p');
       const arrow = content?.querySelector('div');
@@ -12904,6 +14360,10 @@ document.getElementById('startStep3Send').addEventListener('click', async functi
 
           // Close Step 3 modal (OZMANAS does not send command to machine at this step)
           document.getElementById('step3Modal').style.display = 'none';
+
+          // Scan done: on to Params (feed pitch, then the release paper check), same as after a send
+          if (typeof window.updateTabLock === 'function') window.updateTabLock();
+          if (typeof window.goToTab === 'function') window.goToTab(2);
         },
         () => {
           // Ignore scan frame errors
@@ -12947,6 +14407,9 @@ document.getElementById('startStep3Send').addEventListener('click', async functi
     // awaiting them would hang this handler on an unreachable mini-PC and leave the
     // button disabled and the tabs locked. The only outcome worth branching on is the
     // cooldown skip, and that is already handled above, before anything is sent.
+    // Marked as a Step 3 send: an add-on that learns the real result (OZE JSON send) calls
+    // reopenStep3AfterFailedSend() when it failed, so the tabs lock again until a resend or a legacy send.
+    window.__step3Send = { at: Date.now(), sebanggo: currentSebanggo };
     sendtoNC(currentSebanggo);
 
     // Keep Step 3 button visible and show Resend button. sendtoNC starts the cooldown
@@ -12992,6 +14455,42 @@ document.getElementById('startStep3Send').addEventListener('click', async functi
     showAlert('エラー / Error');
   }
 });
+
+// A Step 3 send that the machine did not take (reported by the OZE add-on): back to Step 3, tabs locked.
+// Unlocks again with a resend that works, a legacy send (completeStep3AfterLegacySend) or the leader skip.
+window.isRecentStep3Send = function (ms) {
+  const s = window.__step3Send;
+  return !!(s && Date.now() - s.at < (ms || 120000) && s.sebanggo === (document.getElementById('sub-dropdown')?.value || ''));
+};
+window.reopenStep3AfterFailedSend = function () {
+  if (!window.isRecentStep3Send()) return false;
+  sendtoNCButtonisPressed = false;
+  try { localStorage.removeItem(`${uniquePrefix}sendtoNCButtonisPressed`); } catch (_) { }
+  clearScanWorkflowComplete();
+  saveCurrentStep(3);
+  if (typeof window.goToTab === 'function') window.goToTab(1);   // Scan tab (0 = Checklist)
+  showStep3Modal();
+  if (typeof updateTabLock === 'function') updateTabLock();
+  if (typeof window.updateTabLock === 'function') window.updateTabLock();
+  if (typeof window.syncScanTabState === 'function') window.syncScanTabState();
+  logTabletAction('Send to machine failed: back to Step 3 (tabs locked)', 'in-progress', { 背番号: window.__step3Send.sebanggo }).catch(() => { });
+  return true;
+};
+window.completeStep3AfterLegacySend = function () {
+  if (!window.isRecentStep3Send(30 * 60000) || window.isScanWorkflowComplete()) return false;
+  sendtoNCButtonisPressed = true;
+  try { localStorage.setItem(`${uniquePrefix}sendtoNCButtonisPressed`, 'true'); } catch (_) { }
+  markScanWorkflowComplete();
+  saveCurrentStep(0);
+  if (typeof assertMachineState === 'function') assertMachineState();
+  const s3Modal = document.getElementById('step3Modal');
+  if (s3Modal) s3Modal.style.display = 'none';
+  if (typeof updateTabLock === 'function') updateTabLock();
+  if (typeof window.updateTabLock === 'function') window.updateTabLock();
+  if (typeof window.syncScanTabState === 'function') window.syncScanTabState();
+  logTabletAction('Legacy send after failed send (Step 3 done)', 'Completed', { 背番号: window.__step3Send.sebanggo }).catch(() => { });
+  return true;
+};
 
 // Step 3: Skip Send with Leader Authorization
 const btnSkipStep3Send = document.getElementById('btnSkipStep3Send');
@@ -13135,6 +14634,11 @@ async function sendToIndividualMachine(machine, ncFilename, index) {
   const statusIndicator = document.getElementById(`sendStatus-${index}`);
 
   if (!sendButton) return;
+  // A machine blocked by its checklist (not done / NG) gets nothing
+  if (typeof window.isMachineChecklistOk === 'function' && !window.isMachineChecklistOk(machine)) {
+    if (typeof window.showAppToast === 'function') window.showAppToast('⛔ ' + window.getChecklistBlockedMessage(machine));
+    return;
+  }
 
   // Disable button
   sendButton.disabled = true;
@@ -13588,6 +15092,11 @@ if (manualSendModal) {
     if (fullQR) {
       rec.scannedQR = fullQR;
     }
+    const rollID = (extra && extra.materialUniqueID)
+      || (window.__scannedLotQRMap && window.__scannedLotQRMap[lotNumber]?.materialUniqueID)
+      || (fullQR && window.parseMaterialLotQR ? (window.parseMaterialLotQR(fullQR) || {}).uniqueID : '')
+      || '';
+    if (rollID) rec.materialUniqueID = rollID;
     list.push(rec);
     save();
 
@@ -13730,6 +15239,13 @@ if (manualSendModal) {
       if (fullQR != null) {
         o.scannedQR = fullQR;
       }
+      // Roll ID from the material label QR (4th part), when the label has one: links this lot to the
+      // first factory roll (firstFactoryProduction.uniqueID)
+      const rollID = r.materialUniqueID
+        || (window.__scannedLotQRMap && window.__scannedLotQRMap[r.lotNumber]?.materialUniqueID)
+        || (fullQR && window.parseMaterialLotQR ? (window.parseMaterialLotQR(fullQR) || {}).uniqueID : '')
+        || '';
+      if (rollID) o.materialUniqueID = rollID;
       if (r.image != null) o.image = r.image;
       return o;
     });
@@ -13793,12 +15309,22 @@ if (manualSendModal) {
   function chooseMachine(machines, onPick, opts) {
     opts = opts || {};
     const done = opts.done || [];
+    // Machines that may not run (checklist not done / NG): shown greyed with the reason, not pickable
+    const blocked = opts.blocked || [];
     closeLP();
     const card = shell();
 
     const btns = (machines || []).map(m => {
-      const isDone = done.indexOf(m) >= 0;
-      const label = opts.formatLabel ? opts.formatLabel(m) : (m + (isDone ? ' ✓ 済' : ''));
+      const isBlocked = blocked.indexOf(m) >= 0;
+      const isDone = done.indexOf(m) >= 0 || isBlocked;
+      const blockedLabel = isBlocked
+        ? ' ⚠ ' + (window.getChecklistMachineStatus && window.getChecklistMachineStatus(m) === 'ng'
+          ? ((typeof _t === 'function' && _t('machine_chooser_blocked') !== 'machine_chooser_blocked') ? _t('machine_chooser_blocked') : '点検NG')
+          : ((typeof _t === 'function' && _t('machine_chooser_todo') !== 'machine_chooser_todo') ? _t('machine_chooser_todo') : '点検未完了'))
+        : '';
+      const label = isBlocked
+        ? (m + blockedLabel)
+        : (opts.formatLabel ? opts.formatLabel(m) : (m + (isDone ? ' ✓ 済' : '')));
       const style = isDone
         ? 'width:100%;background:#E4E7EC;color:#98A2B3;border:none;border-radius:10px;padding:16px;font-size:1.1rem;font-weight:800;margin-bottom:10px;cursor:not-allowed;'
         : 'width:100%;background:#16223A;color:#fff;border:none;border-radius:10px;padding:16px;font-size:1.1rem;font-weight:800;margin-bottom:10px;cursor:pointer;';
@@ -13856,11 +15382,14 @@ if (manualSendModal) {
       const mName = (typeof getMachineName === 'function' ? getMachineName() : '')
         || (document.getElementById('process') ? document.getElementById('process').value : '')
         || 'UNKNOWN';
-      const targetMachines = (mName && mName.includes(','))
+      const allTargetMachines = (mName && mName.includes(','))
         ? mName.split(',').map(m => m.trim()).filter(Boolean)
         : ((typeof groupedMachines !== 'undefined' && Array.isArray(groupedMachines) && groupedMachines.length > 0)
           ? groupedMachines
           : [mName]);
+      // A machine blocked by its checklist did not run: don't put a lot on it
+      const operableTargets = (typeof window.getOperableMachines === 'function') ? window.getOperableMachines(allTargetMachines) : allTargetMachines;
+      const targetMachines = operableTargets.length ? operableTargets : allTargetMachines;
       const mLots = (typeof materialLots !== 'undefined' && Array.isArray(materialLots) && materialLots.length > 0)
         ? materialLots.map(l => (typeof l === 'object' ? l.lotNumber : l)).filter(Boolean)
         : [];
@@ -14115,10 +15644,13 @@ if (manualSendModal) {
   window.chooseMachine = chooseMachine;
   window.chooseScanMachine = function (onPicked) {
     const done = window.__lotCycleMachinesDone || [];
-    chooseMachine((typeof groupedMachines !== 'undefined') ? groupedMachines : [],
+    const list = (typeof groupedMachines !== 'undefined') ? groupedMachines : [];
+    chooseMachine(list,
       m => { window.__lotScanMachine = m; if (onPicked) onPicked(); },
       {
         done: done,
+        // A machine whose checklist is not done / NG gets no lot
+        blocked: (typeof window.getChecklistBlockedMachines === 'function') ? window.getChecklistBlockedMachines(list) : [],
         allowDone: done.length > 0,
         // Abandoning the machine choice abandons the material scan itself.
         clearsMaterialScanMode: true,
@@ -14159,7 +15691,8 @@ if (manualSendModal) {
     console.log('🟣 [proceedAfterMachineDone] grouped:', grouped);
     if (grouped && window.__materialScanMode !== 'production') {
       const done = window.__lotCycleMachinesDone || [];
-      const remaining = groupedMachines.filter(m => done.indexOf(m) < 0);
+      const remaining = groupedMachines.filter(m => done.indexOf(m) < 0
+        && (typeof window.isMachineChecklistOk !== 'function' || window.isMachineChecklistOk(m)));
       console.log('🟣 [proceedAfterMachineDone] done:', done, 'remaining:', remaining);
       if (remaining.length > 0) {
         window.__lotScanMachine = null; // force a fresh choice
@@ -14531,6 +16064,7 @@ if (manualSendModal) {
       }, {
         title: '機械を選択 / Select machine',
         subtitle: '疵引きが発生した機械 / Machine with defect',
+        blocked: (typeof window.getChecklistBlockedMachines === 'function') ? window.getChecklistBlockedMachines(machines) : [],
         allowCancel: true,
         onCancel: () => {
           isDefectPhotoFlowActive = false;
@@ -14547,24 +16081,121 @@ if (manualSendModal) {
 // CHECKLIST INTEGRATION MODULE (DCP INTERACTIVE)
 // ============================================================================
 (function () {
-  window.checklistState = {
-    factory: '',
-    machine: '',
-    preChecklists: [],
-    postChecklists: [],
-    queue: [],
-    queueIndex: 0,
-    answers: {},
-    answeredAt: {},
-    tickets: {},
-    fieldPhotos: {},
-    isPreComplete: false,
-    isBypassed: false,
-    isPostComplete: false,
-    isPostSkipped: false,
-    activeKeypadField: null,
-    activeTicketField: null,
-    bypassQrScanner: null,
+  // ── Per-machine checklists ───────────────────────────────────────────────────────────
+  // A grouped tablet (?machine=OZNC04,OZNC06) checks each machine on its own: one state object per
+  // machine in checklistMachineStates. window.checklistState always points at the machine on screen,
+  // so the rest of this module (cards, tickets, photos, draft, submit, bypass) works on that machine
+  // and saves under its single name. A single-machine tablet has exactly one state, as before.
+  function newChecklistState(factory, machine) {
+    return {
+      factory: factory || '',
+      machine: machine || '',
+      preChecklists: [],
+      postChecklists: [],
+      queue: [],
+      queueIndex: 0,
+      answers: {},
+      answeredAt: {},
+      tickets: {},
+      fieldPhotos: {},
+      recordIds: {},
+      isPreComplete: false,
+      isBypassed: false,
+      isPostComplete: false,
+      isPostSkipped: false,
+      hasOpenTickets: false,
+      activeKeypadField: null,
+      activeTicketField: null,
+      bypassQrScanner: null,
+    };
+  }
+
+  window.checklistState = newChecklistState('', '');
+  window.checklistMachineStates = {};   // MACHINE (upper case) -> state
+  window.checklistMachineOrder = [];    // machine names in tablet order
+
+  function machineKey(m) { return String(m || '').trim().toUpperCase(); }
+  function stateHasQueue(st) { return !!(st && Array.isArray(st.queue) && st.queue.length > 0); }
+  function tabsUnlockedForReview() {
+    try { return typeof TEMP_TABS_UNLOCKED !== 'undefined' && TEMP_TABS_UNLOCKED === true; } catch (e) { return false; }
+  }
+
+  window.getChecklistStateFor = function (machine) {
+    return window.checklistMachineStates[machineKey(machine)] || null;
+  };
+  window.getChecklistMachines = function () { return window.checklistMachineOrder.slice(); };
+  // Machines that have a checklist today (the ones shown in the machine switcher)
+  window.getChecklistMachinesWithQueue = function () {
+    return window.checklistMachineOrder.filter(m => stateHasQueue(window.getChecklistStateFor(m)));
+  };
+
+  // 'none' (no checklist for this machine) | 'bypassed' | 'ng' (open NG ticket) | 'done' | 'todo'
+  window.getChecklistMachineStatus = function (machine) {
+    const st = window.getChecklistStateFor(machine);
+    if (!stateHasQueue(st)) return 'none';
+    if (st.isBypassed) return 'bypassed';          // a leader bypass also overrides an open NG
+    if (st.hasOpenTickets) return 'ng';
+    return st.isPreComplete ? 'done' : 'todo';
+  };
+
+  // May this machine be operated (send to machine, lot scan, defect counting)? Machines this page doesn't
+  // know (or before the checklists have loaded) are not blocked.
+  window.isMachineChecklistOk = function (machine) {
+    if (tabsUnlockedForReview()) return true;
+    const status = window.getChecklistMachineStatus(machine);
+    return status === 'none' || status === 'bypassed' || status === 'done';
+  };
+
+  window.getOperableMachines = function (list) {
+    const machines = Array.isArray(list) ? list : window.checklistMachineOrder;
+    return machines.filter(m => window.isMachineChecklistOk(m));
+  };
+  window.getChecklistBlockedMachines = function (list) {
+    const machines = Array.isArray(list) ? list : window.checklistMachineOrder;
+    return machines.filter(m => !window.isMachineChecklistOk(m));
+  };
+
+  // Grouped tablet: the checklist tab first shows one card per machine (the machine picker); tapping a
+  // card opens that machine's checklist. A single-machine tablet never shows the picker.
+  window.checklistMachinePickerOpen = false;
+  window.isChecklistMachinePickerActive = function () {
+    return window.checklistMachinePickerOpen === true && window.checklistMachineOrder.length > 1;
+  };
+  window.openChecklistMachinePicker = function () {
+    window.checklistMachinePickerOpen = true;
+    if (typeof window.renderCurrentChecklistTemplate === 'function') window.renderCurrentChecklistTemplate();
+    if (typeof window.updateTabLock === 'function') window.updateTabLock();
+    try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e) { }
+  };
+
+  // Show a machine's checklist (from the picker card, or after a submit)
+  window.switchChecklistMachine = function (machine) {
+    const st = window.getChecklistStateFor(machine);
+    if (!st || !stateHasQueue(st)) return;
+    const wasPicker = window.checklistMachinePickerOpen;
+    window.checklistMachinePickerOpen = false;
+    // Opening a finished machine from its card: show today's record already expanded
+    st._isAccordionOpen = true;
+    if (st === window.checklistState && !wasPicker) return;
+    window.checklistState = st;
+    if (typeof window.renderCurrentChecklistTemplate === 'function') window.renderCurrentChecklistTemplate();
+    if (typeof window.updateTabLock === 'function') window.updateTabLock();
+    try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e) { }
+  };
+
+  // After a machine finished its checklist: back to the machine cards (that machine now green, the next one
+  // marked) when another machine still needs its checklist. Returns true when it went back to the cards.
+  window.advanceToNextChecklistMachine = function () {
+    const current = window.checklistState && window.checklistState.machine;
+    const next = window.getChecklistMachinesWithQueue().find(m => machineKey(m) !== machineKey(current) && window.getChecklistMachineStatus(m) === 'todo');
+    if (!next) return false;
+    window.openChecklistMachinePicker();
+    if (typeof showAppToast === 'function') {
+      const msg = (typeof _t === 'function' && _t('checklist_machine_next') !== 'checklist_machine_next')
+        ? _t('checklist_machine_next') : '{done} 完了 → {next} へ';
+      showAppToast('✓ ' + msg.replace('{done}', current || '').replace('{next}', next));
+    }
+    return true;
   };
 
   function getJSTDateString() {
@@ -14596,63 +16227,74 @@ if (manualSendModal) {
 
   window.initChecklistsForMachine = async function (factory, machine) {
     if (!factory || !machine) return;
+    const machines = [];
+    String(machine).split(',').map(m => m.trim()).filter(Boolean).forEach(m => {
+      if (!machines.some(x => machineKey(x) === machineKey(m))) machines.push(m);
+    });
+    if (machines.length === 0) return;
+
+    const scheduleOrder = { daily: 1, weekly: 2, monthly: 3 };
+    const bySchedule = (a, b) => (scheduleOrder[a.schedule] || 99) - (scheduleOrder[b.schedule] || 99);
+
     try {
-      const url = `${serverURL}/api/check-forms/templates?factory=${encodeURIComponent(factory)}&machine=${encodeURIComponent(machine)}`;
-      const res = await fetch(url);
-      if (!res.ok) return;
-      const data = await res.json();
-      const templates = Array.isArray(data.templates) ? data.templates : [];
-
-      const preChecklists = templates.filter(t => (t.timing || 'pre').toLowerCase() === 'pre');
-      const postChecklists = templates.filter(t => (t.timing || 'pre').toLowerCase() === 'post');
-
-      window.checklistState.factory = factory;
-      window.checklistState.machine = machine;
-      window.checklistState.dateStr = getJSTDateString();
-      window.checklistState.preChecklists = preChecklists;
-      window.checklistState.postChecklists = postChecklists;
-
-      const scheduleOrder = { daily: 1, weekly: 2, monthly: 3 };
-      preChecklists.sort((a, b) => (scheduleOrder[a.schedule] || 99) - (scheduleOrder[b.schedule] || 99));
-      postChecklists.sort((a, b) => (scheduleOrder[a.schedule] || 99) - (scheduleOrder[b.schedule] || 99));
-
-      const btn = document.getElementById('checklistTabBtn');
-      const bar = document.querySelector('.tab-bar');
-
-      if (preChecklists.length > 0) {
-        if (btn) btn.style.display = 'inline-flex';
-
-        window.checklistState.queue = preChecklists;
-        window.checklistState.queueIndex = 0;
-        window.checklistState.isPreComplete = false;
-        window.checklistState.isBypassed = false;
-        window.checklistState.answers = {};
-        window.checklistState.answeredAt = {};
-        window.checklistState.tickets = {};
-        window.checklistState.fieldPhotos = {};
-
-        if (typeof window.loadWorkerNamesFromStorage === 'function') window.loadWorkerNamesFromStorage();
-        if (typeof window.loadChecklistDraftFromStorage === 'function') await window.loadChecklistDraftFromStorage();
-
-        if (window.checklistState.isPreComplete || window.checklistState.isBypassed) {
-          if (bar) bar.classList.remove('locked-checklist');
-        } else {
-          if (bar) bar.classList.add('locked-checklist');
+      // One template list per machine (a template linked to the grouped setsubi entry applies to each machine)
+      const lists = await Promise.all(machines.map(async (m) => {
+        try {
+          const url = `${serverURL}/api/check-forms/templates?factory=${encodeURIComponent(factory)}&machine=${encodeURIComponent(m)}`;
+          const res = await fetch(url);
+          if (!res.ok) return [];
+          const data = await res.json();
+          return Array.isArray(data.templates) ? data.templates : [];
+        } catch (e) {
+          console.warn(`Checklist templates for ${m} could not be loaded:`, e);
+          return [];
         }
+      }));
+
+      if (typeof window.loadWorkerNamesFromStorage === 'function') window.loadWorkerNamesFromStorage();
+
+      const states = {};
+      for (let i = 0; i < machines.length; i++) {
+        const m = machines[i];
+        const templates = lists[i];
+        const st = newChecklistState(factory, m);
+        st.dateStr = getJSTDateString();
+        st.preChecklists = templates.filter(t => (t.timing || 'pre').toLowerCase() === 'pre').sort(bySchedule);
+        st.postChecklists = templates.filter(t => (t.timing || 'pre').toLowerCase() === 'post').sort(bySchedule);
+        st.queue = st.preChecklists;
+        if (st.queue.length === 0) st.isPreComplete = true;
+        states[machineKey(m)] = st;
+        if (st.queue.length > 0 && typeof window.loadChecklistDraftFromStorage === 'function') {
+          await window.loadChecklistDraftFromStorage(st);
+        }
+      }
+
+      window.checklistMachineStates = states;
+      window.checklistMachineOrder = machines;
+
+      const withQueue = window.getChecklistMachinesWithQueue();
+      const btn = document.getElementById('checklistTabBtn');
+
+      if (withQueue.length > 0) {
+        // Start on the first machine that still needs its checklist
+        const first = withQueue.find(m => !window.isMachineChecklistOk(m)) || withQueue[0];
+        window.checklistState = window.getChecklistStateFor(first);
+        // Grouped tablet: start on the machine cards
+        window.checklistMachinePickerOpen = machines.length > 1;
+        if (btn) btn.style.display = 'inline-flex';
+        if (typeof window.updateTabLock === 'function') window.updateTabLock();
 
         window.renderCurrentChecklistTemplate();
-        if (!window.checklistState.isPreComplete && !window.checklistState.isBypassed) {
+        if (typeof window.isChecklistLocked === 'function' && window.isChecklistLocked()) {
           window.goToChecklistTab();
         }
 
-        // MongoDB SWR Background Sync: Verify today's MongoDB status and sync to localStorage & UI
-        verifyChecklistStatusWithMongoDB(factory, machine);
+        // MongoDB SWR Background Sync: verify each machine's status for today
+        withQueue.forEach(m => verifyChecklistStatusWithMongoDB(factory, m));
       } else {
-        window.checklistState.queue = [];
-        window.checklistState.queueIndex = 0;
-        window.checklistState.isPreComplete = true;
+        window.checklistState = window.getChecklistStateFor(machines[0]) || newChecklistState(factory, machines[0]);
         if (btn) btn.style.display = 'none';
-        if (bar) bar.classList.remove('locked-checklist');
+        if (typeof window.updateTabLock === 'function') window.updateTabLock();
 
         // Switch to Scan tab (tab index 1)
         if (typeof window.goToTab === 'function') {
@@ -14662,111 +16304,94 @@ if (manualSendModal) {
           }
         }
       }
+      if (typeof window.assertMachineState === 'function') window.assertMachineState();
     } catch (err) {
       console.error('Error initializing checklists:', err);
     }
   };
 
+  // Re-render after one machine's status changed: the cards when it is the machine on screen,
+  // always the machine switcher / tab lock (they show every machine).
+  function refreshAfterStateChange(st, hasStateChanged) {
+    if (hasStateChanged && st === window.checklistState && typeof window.renderCurrentChecklistTemplate === 'function') {
+      window.renderCurrentChecklistTemplate();
+    } else if (typeof window.renderChecklistMachineSwitcher === 'function') {
+      window.renderChecklistMachineSwitcher();
+    }
+    if (typeof window.updateTabLock === 'function') window.updateTabLock();
+    const locked = typeof window.isChecklistLocked === 'function' && window.isChecklistLocked();
+    const currentTab = typeof currentTabIndex !== 'undefined' ? currentTabIndex : 0;
+    if (locked && currentTab === 0 && typeof window.goToChecklistTab === 'function') {
+      window.goToChecklistTab();
+    }
+  }
+
   async function verifyChecklistStatusWithMongoDB(factory, machine) {
     if (!factory || !machine) return;
-    if (!window.checklistState || !window.checklistState.queue || window.checklistState.queue.length === 0) return;
+    const st = window.getChecklistStateFor(machine) || (machineKey(window.checklistState.machine) === machineKey(machine) ? window.checklistState : null);
+    if (!stateHasQueue(st)) return;
     try {
-      const res = await fetch(`${serverURL}/api/check-forms/today-status?factory=${encodeURIComponent(factory)}&machine=${encodeURIComponent(machine)}`);
+      const res = await fetch(`${serverURL}/api/check-forms/today-status?factory=${encodeURIComponent(factory)}&machine=${encodeURIComponent(st.machine)}`);
       if (!res.ok) return;
       const data = await res.json();
 
       if (data) {
-        const isRecentlySubmitted = !!(window.checklistState.submittedAt && (Date.now() - window.checklistState.submittedAt < 60000));
+        const isRecentlySubmitted = !!(st.submittedAt && (Date.now() - st.submittedAt < 60000));
 
         if (!data.hasSubmittedToday) {
           if (isRecentlySubmitted) {
-            console.log('⏳ Submission made within last 60s - skipping MongoDB empty status reset.');
+            console.log(`⏳ ${st.machine}: submission made within last 60s - skipping MongoDB empty status reset.`);
             return;
           }
 
-          // MongoDB has NO record for today (in JST) - clear recordIds and ensure tabs are locked if not completed
-          window.checklistState.recordIds = {};
-          if (window.checklistState.isPreComplete) {
-            console.log('🧹 MongoDB has no record for today - Resetting stale local completed status.');
-            window.checklistState.isPreComplete = false;
-            window.checklistState.isPostComplete = false;
-            window.checklistState.isBypassed = false;
+          // MongoDB has NO record for today (in JST) - clear recordIds and ensure the machine is locked if not completed
+          st.recordIds = {};
+          if (st.isPreComplete || st.hasOpenTickets) {
+            console.log(`🧹 ${st.machine}: MongoDB has no record for today - Resetting stale local completed status.`);
+            st.isPreComplete = false;
+            st.isPostComplete = false;
+            st.isBypassed = false;
+            st.hasOpenTickets = false;
 
             if (typeof window.saveChecklistDraftToStorage === 'function') {
-              await window.saveChecklistDraftToStorage();
+              await window.saveChecklistDraftToStorage(st);
             }
-
-            if (typeof window.updateTabLock === 'function') {
-              window.updateTabLock();
-            } else {
-              const bar = document.querySelector('.tab-bar');
-              if (bar) bar.classList.add('locked-checklist');
-            }
-
-            if (typeof window.renderCurrentChecklistTemplate === 'function') {
-              window.renderCurrentChecklistTemplate();
-            }
-
-            const currentTab = typeof currentTabIndex !== 'undefined' ? currentTabIndex : 0;
-            if (currentTab === 0 && typeof window.goToChecklistTab === 'function') {
-              window.goToChecklistTab();
-            }
+            refreshAfterStateChange(st, true);
           }
           return;
         }
 
-        window.checklistState.recordIds = { ...(window.checklistState.recordIds || {}), ...(data.recordIds || {}) };
+        st.recordIds = { ...(st.recordIds || {}), ...(data.recordIds || {}) };
 
-        const allPreDone = window.checklistState.queue && window.checklistState.queue.length > 0 && window.checklistState.queue.every(t => {
-          return !!(window.checklistState.recordIds && (window.checklistState.recordIds[t._id] || window.checklistState.recordIds[t.name]));
+        const allPreDone = st.queue.every(t => {
+          return !!(st.recordIds && (st.recordIds[t._id] || st.recordIds[t.name]));
         });
 
-        if (allPreDone) {
+        if (allPreDone && st === window.checklistState) {
           const pfx = (typeof breakPrefix !== 'undefined') ? breakPrefix : (window.breakPrefix || 'kurachi_');
           localStorage.removeItem(pfx + 'activeChecklistStart');
           if (typeof assertMachineState === 'function') assertMachineState();
         }
 
-        const prevPre = window.checklistState.isPreComplete;
-        const prevPost = window.checklistState.isPostComplete;
-        const prevTickets = window.checklistState.hasOpenTickets;
-        const prevRecordIdsCount = Object.keys(window.checklistState.recordIds || {}).length;
+        const prevPre = st.isPreComplete;
+        const prevPost = st.isPostComplete;
+        const prevTickets = !!st.hasOpenTickets;
+        const prevRecordIdsCount = Object.keys(st.recordIds || {}).length;
         const newRecordIdsCount = Object.keys(data.recordIds || {}).length;
 
         const hasStateChanged = prevPre !== allPreDone || prevPost !== !!data.isPostComplete || prevTickets !== !!data.hasOpenTickets || prevRecordIdsCount !== newRecordIdsCount;
 
         if (allPreDone || !isRecentlySubmitted) {
-          window.checklistState.isPreComplete = allPreDone;
+          st.isPreComplete = allPreDone;
         }
-        window.checklistState.isPostComplete = !!data.isPostComplete;
-        window.checklistState.hasOpenTickets = !!data.hasOpenTickets;
+        st.isPostComplete = !!data.isPostComplete;
+        st.hasOpenTickets = !!data.hasOpenTickets;
 
         if (typeof window.saveChecklistDraftToStorage === 'function') {
-          await window.saveChecklistDraftToStorage();
+          await window.saveChecklistDraftToStorage(st);
         }
 
-        if (typeof window.updateTabLock === 'function') {
-          window.updateTabLock();
-        } else {
-          const bar = document.querySelector('.tab-bar');
-          const canProceed = (window.checklistState.isPreComplete || window.checklistState.isBypassed) && !window.checklistState.hasOpenTickets;
-          if (canProceed) {
-            if (bar) bar.classList.remove('locked-checklist');
-          } else {
-            if (bar) bar.classList.add('locked-checklist');
-          }
-        }
-
-        if (hasStateChanged && typeof window.renderCurrentChecklistTemplate === 'function') {
-          window.renderCurrentChecklistTemplate();
-        }
-
-        if (!window.checklistState.isPreComplete && !window.checklistState.isBypassed && window.checklistState.queue && window.checklistState.queue.length > 0) {
-          const currentTab = typeof currentTabIndex !== 'undefined' ? currentTabIndex : 0;
-          if (currentTab === 0 && typeof window.goToChecklistTab === 'function') {
-            window.goToChecklistTab();
-          }
-        }
+        refreshAfterStateChange(st, hasStateChanged);
       }
     } catch (e) {
       console.warn('MongoDB checklist status sync background check failed:', e);
@@ -14774,42 +16399,40 @@ if (manualSendModal) {
   }
   window.verifyChecklistStatusWithMongoDB = verifyChecklistStatusWithMongoDB;
 
-  // Heartbeat check every 30 seconds for overnight day-changes and MongoDB record updates
+  function allChecklistStates() {
+    const list = Object.values(window.checklistMachineStates || {});
+    return list.length ? list : (window.checklistState ? [window.checklistState] : []);
+  }
+
+  // Heartbeat every 5 seconds for overnight day-changes and MongoDB record updates (every machine)
   if (!window._checklistDayCheckInterval) {
     window._checklistDayCheckInterval = setInterval(function () {
-      if (!window.checklistState || !window.checklistState.factory || !window.checklistState.machine) return;
-      if (!window.checklistState.queue || window.checklistState.queue.length === 0) return;
       const todayIso = getJSTDateString();
-      if (window.checklistState.dateStr && window.checklistState.dateStr !== todayIso) {
-        console.log(`🌅 Date changed from ${window.checklistState.dateStr} to ${todayIso} - Auto-resetting checklist for new day.`);
-        window.checklistState.dateStr = todayIso;
-        window.checklistState.isPreComplete = false;
-        window.checklistState.isPostComplete = false;
-        window.checklistState.isBypassed = false;
-        window.checklistState.answers = {};
-        window.checklistState.answeredAt = {};
-        window.checklistState.tickets = {};
-        window.checklistState.fieldPhotos = {};
-        window.checklistState.recordIds = {};
+      allChecklistStates().forEach(st => {
+        if (!st || !st.factory || !st.machine || !stateHasQueue(st)) return;
+        if (st.dateStr && st.dateStr !== todayIso) {
+          console.log(`🌅 ${st.machine}: Date changed from ${st.dateStr} to ${todayIso} - Auto-resetting checklist for new day.`);
+          st.dateStr = todayIso;
+          st.isPreComplete = false;
+          st.isPostComplete = false;
+          st.isBypassed = false;
+          st.hasOpenTickets = false;
+          st.answers = {};
+          st.answeredAt = {};
+          st.tickets = {};
+          st.fieldPhotos = {};
+          st.recordIds = {};
+          st.queueIndex = 0;
 
-        if (typeof window.clearChecklistDraftFromStorage === 'function') {
-          window.clearChecklistDraftFromStorage();
+          if (typeof window.clearChecklistDraftFromStorage === 'function') {
+            window.clearChecklistDraftFromStorage(st);
+          }
+          refreshAfterStateChange(st, true);
         }
 
-        const bar = document.querySelector('.tab-bar');
-        if (bar) bar.classList.add('locked-checklist');
-
-        if (typeof window.renderCurrentChecklistTemplate === 'function') {
-          window.renderCurrentChecklistTemplate();
-        }
-
-        if (typeof window.goToChecklistTab === 'function') {
-          window.goToChecklistTab();
-        }
-      }
-
-      // SWR polling every 5s
-      verifyChecklistStatusWithMongoDB(window.checklistState.factory, window.checklistState.machine);
+        // SWR polling every 5s
+        verifyChecklistStatusWithMongoDB(st.factory, st.machine);
+      });
     }, 5000);
   }
 
@@ -15087,9 +16710,218 @@ if (manualSendModal) {
     renderCurrentChecklistTemplate();
   };
 
+  // ── Machine switcher (grouped tablets) ────────────────────────────────────────────────
+  const CHECKLIST_MACHINE_COLORS = ['#2563eb', '#7c3aed', '#0d9488', '#ea580c'];
+  function clT(key, fallback) {
+    try {
+      if (typeof _t === 'function') {
+        const v = _t(key);
+        if (v && v !== key) return v;
+      }
+    } catch (e) { }
+    return fallback;
+  }
+  function clEsc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  window.getChecklistMachineColor = function (machine) {
+    const idx = window.checklistMachineOrder.findIndex(m => machineKey(m) === machineKey(machine));
+    return CHECKLIST_MACHINE_COLORS[(idx < 0 ? 0 : idx) % CHECKLIST_MACHINE_COLORS.length];
+  };
+  function machineStatusText(machine) {
+    const status = window.getChecklistMachineStatus(machine);
+    if (status === 'done') return clT('checklist_machine_status_done', '✓ 完了');
+    if (status === 'bypassed') return clT('checklist_machine_status_bypassed', '⚡ バイパス');
+    if (status === 'ng') return clT('checklist_machine_status_ng', '⚠ 点検NG');
+    const st = window.getChecklistStateFor(machine);
+    const doneCount = st.queue.filter(t => !!(st.recordIds && (st.recordIds[t._id] || st.recordIds[t.name]))).length;
+    return `${clT('checklist_machine_status_todo', '未完了')} ${doneCount}/${st.queue.length}`;
+  }
+
+  // Lock-screen text for one blocked machine
+  window.getChecklistBlockedMessage = function (machine) {
+    const key = window.getChecklistMachineStatus(machine) === 'ng' ? 'checklist_machine_blocked_ng' : 'checklist_machine_blocked_todo';
+    const fallback = key === 'checklist_machine_blocked_ng' ? '{m}: 点検NG — 保全の確認まで使えません' : '{m}: 点検が終わるまで使えません';
+    return clT(key, fallback).replace('{m}', machine);
+  };
+
+  // Is one field of a machine's checklist answered? (isChecklistFieldCompleted, for any machine's state)
+  function fieldDoneIn(st, field) {
+    if (field.type === 'name') {
+      return !!(window.selectedWorkerNames && window.selectedWorkerNames.some(n => (n || '').trim()));
+    }
+    const ans = st.answers ? st.answers[field.id] : undefined;
+    if (ans === undefined || ans === null || ans === '') return false;
+    if (typeof ans === 'string' && ans.startsWith('SKIPPED')) return true;
+    const num = typeof ans === 'number' ? ans : parseFloat(ans);
+    const outOfRange = field.type === 'number' && !isNaN(num) && (
+      (field.min !== null && field.min !== undefined && num < field.min) ||
+      (field.max !== null && field.max !== undefined && num > field.max));
+    const ticket = st.tickets ? st.tickets[field.id] : null;
+    if ((ans === 'NG' || outOfRange) && !(ticket && ticket.saved)) return false;
+    if (field.photoRequired && ans !== 'NG' && !outOfRange && !(st.fieldPhotos && st.fieldPhotos[field.id])) return false;
+    return true;
+  }
+
+  // Pre-production checks of a machine: { done, total } over all its checklists (a submitted checklist counts in full)
+  window.getChecklistMachineProgress = function (machine) {
+    const st = window.getChecklistStateFor(machine);
+    if (!stateHasQueue(st)) return { done: 0, total: 0 };
+    const finished = ['done', 'bypassed', 'ng'].includes(window.getChecklistMachineStatus(machine));
+    let done = 0, total = 0;
+    st.queue.forEach(t => {
+      const fields = (Array.isArray(t.fields) ? t.fields : []).filter(f => f.timing !== 'post');
+      const recorded = !!(st.recordIds && (st.recordIds[t._id] || st.recordIds[t.name]));
+      total += fields.length;
+      done += (recorded || finished) ? fields.length : fields.filter(f => fieldDoneIn(st, f)).length;
+    });
+    return { done, total };
+  };
+
+  // Grouped tablet: the machine cards (picker), or — inside one machine — its banner with a back button.
+  // Kept under its old name: every render of the checklist tab calls it.
+  window.renderChecklistMachineSwitcher = function () {
+    const wrap = document.getElementById('checklistMachineSwitcher');
+    const banner = document.getElementById('checklistMachineBanner');
+    const cards = document.getElementById('checklistCardsContainer');
+    const tabAlert = document.getElementById('checklistTabAlert');
+    const machines = window.getChecklistMachines();
+    const current = window.checklistState && window.checklistState.machine;
+    const grouped = machines.length > 1;
+    const picker = window.isChecklistMachinePickerActive();
+    const color = window.getChecklistMachineColor(current);
+
+    // Parts of the single-checklist view, hidden while the machine cards are shown
+    const nextBtn = document.getElementById('checklistNextBtn');
+    const singleViewParts = [
+      document.getElementById('checklistSelectedContainer'),
+      document.getElementById('checklistActionsCard'),
+      cards,
+      nextBtn ? nextBtn.parentNode : null,
+      document.getElementById('checklistTierBadge'),
+      document.getElementById('checklistCounterBadge'),
+    ];
+    singleViewParts.forEach(el => {
+      if (!el) return;
+      if (picker) { if (el.dataset.pickerHidden !== '1') { el.dataset.pickerDisplay = el.style.display || ''; el.dataset.pickerHidden = '1'; } el.style.display = 'none'; }
+      else if (el.dataset.pickerHidden === '1') { el.style.display = el.dataset.pickerDisplay || ''; el.dataset.pickerHidden = ''; }
+    });
+
+    if (wrap) {
+      if (picker) {
+        const todo = machines.filter(m => window.getChecklistMachineStatus(m) === 'todo');
+        const nextUp = todo[0] || null;
+        wrap.style.display = 'block';
+        wrap.innerHTML = `<p class="checklist-machine-picker-hint">${clEsc(clT('checklist_machine_pick', '点検する機械を選んでください'))}</p>` +
+          '<div class="checklist-machine-cards">' + machines.map(m => {
+            const status = window.getChecklistMachineStatus(m);
+            const prog = window.getChecklistMachineProgress(m);
+            const pct = prog.total ? Math.round(prog.done / prog.total * 100) : 0;
+            let statusText, foot;
+            if (status === 'none') {
+              statusText = clT('checklist_machine_none', '点検なし');
+              foot = clT('checklist_machine_none_hint', '点検不要 — そのまま使用可');
+            } else if (status === 'done' || status === 'bypassed') {
+              statusText = machineStatusText(m);
+              foot = clT('checklist_machine_view_history', 'タップで本日の記録を表示');
+            } else if (status === 'ng') {
+              statusText = machineStatusText(m);
+              foot = clT('checklist_machine_ng_wait', '保全の確認待ち');
+            } else {
+              statusText = clT('checklist_machine_status_todo', '未完了');
+              foot = clT('checklist_machine_tap_start', 'タップして点検開始');
+            }
+            const checks = prog.total ? `${prog.done}/${prog.total} ${clT('checklist_checks_unit', '項目')}` : '';
+            const isNext = status === 'todo' && machineKey(m) === machineKey(nextUp);
+            return `<button type="button" class="checklist-machine-card s-${status}${isNext ? ' is-next' : ''}" data-machine="${clEsc(m)}"` +
+              `${status === 'none' ? ' disabled' : ''} style="--m-color:${window.getChecklistMachineColor(m)}">` +
+              `<span class="checklist-machine-card-name">${clEsc(m)}</span>` +
+              `<span class="checklist-machine-card-status">${clEsc(statusText)}</span>` +
+              (checks ? `<span class="checklist-machine-card-checks">${clEsc(checks)}</span>` +
+                `<span class="checklist-machine-card-bar"><span style="width:${pct}%"></span></span>` : '') +
+              `<span class="checklist-machine-card-foot">${clEsc(foot)}</span></button>`;
+          }).join('') + '</div>';
+        wrap.querySelectorAll('[data-machine]:not([disabled])').forEach(b => {
+          b.onclick = () => window.switchChecklistMachine(b.getAttribute('data-machine'));
+        });
+      } else {
+        wrap.style.display = 'none';
+        wrap.innerHTML = '';
+      }
+    }
+
+    // Inside one machine: big name banner + back to the machine cards
+    if (banner) {
+      // Back button on its own row above the banner, so it reads clearly as "back"
+      let back = document.getElementById('checklistMachineBack');
+      if (!back && banner.parentNode) {
+        back = document.createElement('button');
+        back.type = 'button';
+        back.id = 'checklistMachineBack';
+        back.className = 'checklist-machine-back';
+        back.onclick = () => window.openChecklistMachinePicker();
+        banner.parentNode.insertBefore(back, banner);
+      }
+      if (grouped && current && !picker) {
+        banner.style.display = 'flex';
+        banner.style.setProperty('--m-color', color);
+        banner.innerHTML = `<span>▶ ${clEsc(clT('checklist_machine_now', '点検中'))}: ${clEsc(current)}<small>${clEsc(machineStatusText(current))}</small></span>`;
+        if (back) { back.textContent = clT('checklist_machine_back', '← 機械一覧'); back.style.display = 'inline-flex'; }
+      } else {
+        banner.style.display = 'none';
+        if (back) back.style.display = 'none';
+      }
+    }
+    if (cards) {
+      cards.classList.toggle('machine-framed', grouped);
+      if (grouped) cards.style.setProperty('--m-color', color);
+    }
+
+    // Red count on the checklist tab when a machine is still blocked but the tabs are open
+    if (tabAlert) {
+      const blocked = window.getChecklistBlockedMachines();
+      const locked = typeof window.isChecklistLocked === 'function' && window.isChecklistLocked();
+      if (grouped && blocked.length > 0 && !locked) {
+        tabAlert.textContent = String(blocked.length);
+        tabAlert.style.display = 'inline-block';
+        tabAlert.title = blocked.map(m => window.getChecklistBlockedMessage(m)).join('\n');
+      } else {
+        tabAlert.style.display = 'none';
+      }
+    }
+  };
+
+  // Rebuild the switcher, banner and tab-alert tooltip in the new language
+  document.addEventListener('languageChanged', () => {
+    try { window.renderChecklistMachineSwitcher(); } catch (e) { console.warn('Checklist switcher re-render failed:', e); }
+  });
+
+  // The machine on screen can't run (NG / not done) but another machine can: let the worker go on with it.
+  function setProceedWithOtherMachinesButton(nextBtn) {
+    const operable = window.getOperableMachines();
+    const label = clT('checklist_proceed_other_machines', '生産へ進む（{list} のみ）').replace('{list}', operable.join(', '));
+    nextBtn.innerHTML = `<span>${clEsc(label)}</span> →`;
+    nextBtn.disabled = false;
+    nextBtn.style.opacity = '1';
+    nextBtn.style.cursor = 'pointer';
+    nextBtn.style.pointerEvents = 'auto';
+    nextBtn.style.filter = 'none';
+    nextBtn.style.background = '#f59e0b';
+    nextBtn.style.boxShadow = '0 4px 14px rgba(245,158,11,0.3)';
+    nextBtn.classList.remove('checklist-next-pulse');
+    nextBtn.onclick = function () {
+      if (typeof window.goToTab === 'function') window.goToTab(1);
+    };
+  }
+  function pageUnlockedByOtherMachine() {
+    return window.getChecklistMachines().length > 1 && typeof window.isChecklistLocked === 'function' && !window.isChecklistLocked();
+  }
+
   window.renderCurrentChecklistTemplate = function () {
     const { queue, queueIndex } = window.checklistState;
     if (!queue || !queue[queueIndex]) return;
+
+    if (typeof window.renderChecklistMachineSwitcher === 'function') window.renderChecklistMachineSwitcher();
 
     const tpl = queue[queueIndex];
     const tierBadge = document.getElementById('checklistTierBadge');
@@ -15134,6 +16966,12 @@ if (manualSendModal) {
     if (actionsCard) {
       actionsCard.style.display = 'flex';
     }
+    // Super Bypass only while this machine still needs it (not when it is already done / bypassed)
+    if (superBypassBtn) {
+      const machineStatus = typeof window.getChecklistMachineStatus === 'function'
+        ? window.getChecklistMachineStatus(window.checklistState.machine) : 'todo';
+      superBypassBtn.style.display = (machineStatus === 'done' || machineStatus === 'bypassed') ? 'none' : '';
+    }
 
     const localizedTitle = (typeof getLocalizedText === 'function') ? getLocalizedText(tpl, 'name') : (tpl.name || 'Checklist');
     const isCurrentRecorded = !!(window.checklistState.recordIds && (window.checklistState.recordIds[tpl._id] || window.checklistState.recordIds[tpl.name]));
@@ -15154,7 +16992,9 @@ if (manualSendModal) {
           nextBtn.style.boxShadow = isPostDone ? '0 4px 14px rgba(16,185,129,0.3)' : 'none';
           nextBtn.onclick = window.handleChecklistSubmitOrNext;
         } else {
-          if (window.checklistState.hasOpenTickets) {
+          if (window.checklistState.hasOpenTickets && !window.checklistState.isBypassed && pageUnlockedByOtherMachine()) {
+            setProceedWithOtherMachinesButton(nextBtn);
+          } else if (window.checklistState.hasOpenTickets) {
             const label = (typeof _t === 'function') ? _t('please_wait_for_maintenance') : 'Please wait for maintenance team';
             nextBtn.innerHTML = `<span>⚠️ ${label}</span>`;
             nextBtn.disabled = true;
@@ -15199,7 +17039,9 @@ if (manualSendModal) {
             }
           };
         } else {
-          if (window.checklistState.hasOpenTickets) {
+          if (window.checklistState.hasOpenTickets && !window.checklistState.isBypassed && pageUnlockedByOtherMachine()) {
+            setProceedWithOtherMachinesButton(nextBtn);
+          } else if (window.checklistState.hasOpenTickets) {
             const label = (typeof _t === 'function') ? _t('please_wait_for_maintenance') : 'Please wait for maintenance team';
             nextBtn.innerHTML = `<span>⚠️ ${label}</span>`;
             nextBtn.disabled = true;
@@ -15317,6 +17159,8 @@ if (manualSendModal) {
         window._accordionClickOutsideAttached = true;
         document.addEventListener('click', function (e) {
           const acc = document.querySelector('.completed-pre-steps-accordion');
+          // The tap on a machine card (which just opened the record) must not collapse it again
+          if (e.target && e.target.closest && e.target.closest('.checklist-machine-card')) return;
           if (acc && acc.open && !acc.contains(e.target)) {
             acc.open = false;
             if (window.checklistState) {
@@ -16586,7 +18430,8 @@ if (manualSendModal) {
     const activeNames = window.selectedWorkerNames ? window.selectedWorkerNames.map(n => (n || '').trim()).filter(Boolean) : [];
     const namesText = activeNames.length > 0 ? activeNames.join(', ') : 'Operator';
 
-    const confirmMsg = `Reset all checklist progress & photos?\n\n(Worker name "${namesText}" will be preserved)`;
+    const machineNote = window.getChecklistMachines().length > 1 ? ` [${window.checklistState.machine}]` : '';
+    const confirmMsg = `Reset all checklist progress & photos${machineNote}?\n\n(Worker name "${namesText}" will be preserved)`;
     if (!confirm(confirmMsg)) return;
 
     // Harvest Chatwork message IDs to cancel stale notifications
@@ -16635,9 +18480,9 @@ if (manualSendModal) {
       window.assertMachineState();
     }
 
-    // Lock checklist tab bar
-    const bar = document.querySelector('.tab-bar');
-    if (bar) bar.classList.add('locked-checklist');
+    // Re-lock this machine (the whole tab bar only when no other machine can run)
+    window.checklistState.hasOpenTickets = false;
+    if (typeof window.updateTabLock === 'function') window.updateTabLock();
 
     // Re-render template cards
     if (typeof window.renderCurrentChecklistTemplate === 'function') {
@@ -16666,6 +18511,15 @@ if (manualSendModal) {
   }
 
   window.openSuperBypassModal = function () {
+    // A bypass is for ONE machine: the one on screen when the leader opens it
+    window._bypassTargetState = window.checklistState;
+    const machineEl = document.getElementById('checklistBypassMachine');
+    if (machineEl) {
+      const grouped = window.getChecklistMachines().length > 1;
+      machineEl.style.display = grouped ? 'block' : 'none';
+      machineEl.style.color = window.getChecklistMachineColor(window.checklistState.machine);
+      machineEl.textContent = clT('checklist_bypass_for', '対象機械: {m}').replace('{m}', window.checklistState.machine || '');
+    }
     const modal = document.getElementById('checklistBypassModal');
     const status = document.getElementById('checklistBypassStatus');
     if (status) { status.style.color = '#6b7280'; status.textContent = _byp('bypass_scanning_leader', 'Scanning Leader QR...'); }
@@ -16859,13 +18713,14 @@ if (manualSendModal) {
 
   async function submitSuperBypass(leaderUser, reason) {
     const status = document.getElementById('checklistBypassStatus');
+    const st = window._bypassTargetState || window.checklistState;
     try {
       const bypassRes = await fetch(`${serverURL}/api/check-forms/bypass`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          factory: window.checklistState.factory,
-          machine: window.checklistState.machine,
+          factory: st.factory,
+          machine: st.machine,
           workerName: (window.selectedWorkerNames && window.selectedWorkerNames.length > 0)
             ? window.selectedWorkerNames.filter(Boolean).join(',')
             : (document.getElementById('Machine Operator')?.value || ''),
@@ -16873,7 +18728,7 @@ if (manualSendModal) {
           leaderUsername: leaderUser.username,
           reason,
           timing: 'pre',
-          templates: window.checklistState.queue.map(t => ({
+          templates: st.queue.map(t => ({
             _id: t._id, name: t.name, description: t.description,
             schedule: t.schedule, startDate: t.startDate
           }))
@@ -16886,26 +18741,27 @@ if (manualSendModal) {
         return;
       }
       const bypassData = await bypassRes.json().catch(() => ({}));
-      window.checklistState.recordIds = { ...(window.checklistState.recordIds || {}), ...(bypassData.recordIds || {}) };
-      window.checklistState.submittedAt = Date.now();
-      window.checklistState.isBypassed = true;
-      window.checklistState.isPreComplete = true;
-      if (typeof window.saveChecklistDraftToStorage === 'function') { try { await window.saveChecklistDraftToStorage(); } catch (e) { } }
+      st.recordIds = { ...(st.recordIds || {}), ...(bypassData.recordIds || {}) };
+      st.submittedAt = Date.now();
+      st.isBypassed = true;
+      st.isPreComplete = true;
+      if (typeof window.saveChecklistDraftToStorage === 'function') { try { await window.saveChecklistDraftToStorage(st); } catch (e) { } }
 
       const pfx = (typeof breakPrefix !== 'undefined') ? breakPrefix : (window.breakPrefix || 'kurachi_');
       localStorage.removeItem(pfx + 'activeChecklistStart');
       if (typeof assertMachineState === 'function') assertMachineState();
 
-      const bar = document.querySelector('.tab-bar');
-      if (bar) bar.classList.remove('locked-checklist');
+      if (typeof window.updateTabLock === 'function') window.updateTabLock();
+      if (typeof window.renderCurrentChecklistTemplate === 'function') window.renderCurrentChecklistTemplate();
 
       closeSuperBypassModal();
 
       if (typeof showAppToast === 'function') {
-        showAppToast(_byp('bypass_done_toast', '⚡ Checklist Super-Bypassed by {name}', leaderUser.firstName || leaderUser.username));
+        showAppToast((window.getChecklistMachines().length > 1 ? st.machine + ': ' : '') + _byp('bypass_done_toast', '⚡ Checklist Super-Bypassed by {name}', leaderUser.firstName || leaderUser.username));
       }
 
       if (typeof window.goToTab === 'function') window.goToTab(0);
+      if (window.getChecklistMachines().length > 1) window.openChecklistMachinePicker();
     } catch (e) {
       console.error('Error recording bypass:', e);
       if (status) { status.style.color = '#ef4444'; status.textContent = _byp('bypass_network_error', '❌ Network error — bypass not recorded'); }
@@ -16913,13 +18769,15 @@ if (manualSendModal) {
   }
 
   window.handleChecklistSubmitOrNext = async function () {
-    const { queue, queueIndex } = window.checklistState;
+    // The machine being submitted (the worker may switch machines while the request is running)
+    const st = window.checklistState;
+    const { queue, queueIndex } = st;
     if (!queue || !queue[queueIndex]) return;
 
     const tpl = queue[queueIndex];
     const fields = Array.isArray(tpl.fields) ? tpl.fields : [];
 
-    const isSubmittingPre = !window.checklistState.isPreComplete;
+    const isSubmittingPre = !st.isPreComplete;
     const targetFields = isSubmittingPre
       ? fields.filter(f => f.timing !== 'post')
       : queue.flatMap(t => (t.fields || []).filter(f => f.timing === 'post' && f.type !== 'name'));
@@ -16927,8 +18785,8 @@ if (manualSendModal) {
     let firstIncompleteCard = null;
     targetFields.forEach((field) => {
       if (field.type === 'name') return;
-      const ans = window.checklistState.answers[field.id];
-      const ticket = window.checklistState.tickets[field.id];
+      const ans = st.answers[field.id];
+      const ticket = st.tickets[field.id];
       const card = document.getElementById(`checklist-card-${field.id}`);
 
       const isNg = ans === 'NG';
@@ -16942,7 +18800,7 @@ if (manualSendModal) {
 
       if (field.required && (ans === undefined || ans === '' || ans === null)) isFieldValid = false;
       if ((isNg || isOutOfRange) && (!ticket || !ticket.saved)) isFieldValid = false;
-      if (field.photoRequired && !isNg && !isOutOfRange && !window.checklistState.fieldPhotos[field.id]) isFieldValid = false;
+      if (field.photoRequired && !isNg && !isOutOfRange && !st.fieldPhotos[field.id]) isFieldValid = false;
 
       if (!isFieldValid) {
         if (card) card.classList.add('invalid-highlight');
@@ -16965,11 +18823,11 @@ if (manualSendModal) {
       let workerName = (window.selectedWorkerNames && window.selectedWorkerNames.length > 0)
         ? window.selectedWorkerNames.filter(Boolean).join(',')
         : (document.getElementById('Machine Operator')?.value?.trim() || '');
-      if (!workerName && window.checklistState.answers) {
+      if (!workerName && st.answers) {
         for (const t of queue) {
           const nameField = (t.fields || []).find(f => f.type === 'name');
-          if (nameField && window.checklistState.answers[nameField.id]) {
-            const val = window.checklistState.answers[nameField.id];
+          if (nameField && st.answers[nameField.id]) {
+            const val = st.answers[nameField.id];
             if (Array.isArray(val)) workerName = val.filter(Boolean).join(', ');
             else if (typeof val === 'string' && val.trim()) workerName = val.trim();
             if (workerName) break;
@@ -16986,9 +18844,9 @@ if (manualSendModal) {
         : queue.filter(t => Array.isArray(t.fields) && t.fields.some(f => f.timing === 'post' && f.type !== 'name'));
 
       const payload = {
-        factory: window.checklistState.factory,
-        machine: window.checklistState.machine,
-        equipmentId: window.checklistState.equipmentId || null,
+        factory: st.factory,
+        machine: st.machine,
+        equipmentId: st.equipmentId || null,
         workerName,
         templates: templatesToSubmit.map(t => {
           const tFields = Array.isArray(t.fields) ? t.fields : [];
@@ -16998,11 +18856,11 @@ if (manualSendModal) {
 
           return {
             templateId: t._id,
-            recordId: (window.checklistState.recordIds && window.checklistState.recordIds[t._id]) ? window.checklistState.recordIds[t._id] : null,
+            recordId: (st.recordIds && st.recordIds[t._id]) ? st.recordIds[t._id] : null,
             templateName: t.name,
             schedule: t.schedule,
             workerName,
-            equipmentId: window.checklistState.equipmentId || t.equipmentId || (Array.isArray(t.equipmentIds) ? t.equipmentIds[0] : null),
+            equipmentId: st.equipmentId || t.equipmentId || (Array.isArray(t.equipmentIds) ? t.equipmentIds[0] : null),
             answers: fieldsToSubmit.map(f => {
               const itemLabel = f.label || f.label_ja || f.label_en || (f.type === 'name' ? '作業者名' : '項目');
               return {
@@ -17018,28 +18876,30 @@ if (manualSendModal) {
                 max: f.max !== undefined ? f.max : null,
                 options: f.options || [],
                 unit: f.unit || '',
-                value: window.checklistState.answers[f.id],
-                answeredAt: (window.checklistState.answeredAt && window.checklistState.answeredAt[f.id]) || new Date().toISOString(),
-                fieldPhotoBase64: window.checklistState.fieldPhotos[f.id] || null,
-                fieldPhotoData: window.checklistState.fieldPhotos[f.id] || null,
-                ticket: (window.checklistState.tickets[f.id] && window.checklistState.tickets[f.id].saved && (window.checklistState.tickets[f.id].reason || '').trim()) ? {
-                  reason: (window.checklistState.tickets[f.id].reason || '').trim(),
-                  imagesData: window.checklistState.tickets[f.id].images || [],
-                  chatworkMessageId: window.checklistState.tickets[f.id].chatworkMessageId || null,
-                  ticketType: (window.isDefectTicket(f.id) || window.checklistState.answers[f.id] === 'NG') ? 'defect' : (window.checklistState.tickets[f.id].ticketType || 'optional'),
+                value: (f.type === 'name' && (st.answers[f.id] === undefined || st.answers[f.id] === null || st.answers[f.id] === '' || (Array.isArray(st.answers[f.id]) && st.answers[f.id].length === 0)))
+                  ? workerName.split(',').map(n => n.trim()).filter(Boolean)
+                  : st.answers[f.id],
+                answeredAt: (st.answeredAt && st.answeredAt[f.id]) || new Date().toISOString(),
+                fieldPhotoBase64: st.fieldPhotos[f.id] || null,
+                fieldPhotoData: st.fieldPhotos[f.id] || null,
+                ticket: (st.tickets[f.id] && st.tickets[f.id].saved && (st.tickets[f.id].reason || '').trim()) ? {
+                  reason: (st.tickets[f.id].reason || '').trim(),
+                  imagesData: st.tickets[f.id].images || [],
+                  chatworkMessageId: st.tickets[f.id].chatworkMessageId || null,
+                  ticketType: (window.isDefectTicket(f.id) || st.answers[f.id] === 'NG') ? 'defect' : (st.tickets[f.id].ticketType || 'optional'),
                   saved: true
                 } : null
               };
             }),
-            tickets: Object.keys(window.checklistState.tickets || {})
+            tickets: Object.keys(st.tickets || {})
               .filter(fId => fieldsToSubmit.some(tf => tf.id === fId))
               .filter(fId => {
-                const tkt = window.checklistState.tickets[fId];
+                const tkt = st.tickets[fId];
                 return !!(tkt && tkt.saved && (tkt.reason || '').trim());
               })
               .map(fId => {
-                const tkt = window.checklistState.tickets[fId];
-                const isDefect = window.isDefectTicket(fId) || window.checklistState.answers[fId] === 'NG';
+                const tkt = st.tickets[fId];
+                const isDefect = window.isDefectTicket(fId) || st.answers[fId] === 'NG';
                 return {
                   fieldId: fId,
                   reason: (tkt.reason || '').trim(),
@@ -17069,68 +18929,72 @@ if (manualSendModal) {
       if (res.ok) {
         const resData = await res.json().catch(() => ({}));
         console.log('✅ Checklist submitted successfully! Response:', resData);
-        window.checklistState.recordIds = window.checklistState.recordIds || {};
+        st.recordIds = st.recordIds || {};
         if (resData.recordIds) {
-          window.checklistState.recordIds = { ...window.checklistState.recordIds, ...resData.recordIds };
+          st.recordIds = { ...st.recordIds, ...resData.recordIds };
         } else {
-          window.checklistState.recordIds[tpl._id] = true;
-          window.checklistState.recordIds[tpl.name] = true;
+          st.recordIds[tpl._id] = true;
+          st.recordIds[tpl.name] = true;
         }
 
         const submittedHasDefectTicket = !!(
           resData.hasOpenTickets !== undefined
             ? resData.hasOpenTickets
             : (payload.templates && payload.templates.some(t =>
-              Array.isArray(t.tickets) && t.tickets.some(tk => tk.ticketType === 'defect' || window.isDefectTicket(tk.fieldId) || window.checklistState.answers[tk.fieldId] === 'NG')
+              Array.isArray(t.tickets) && t.tickets.some(tk => tk.ticketType === 'defect' || window.isDefectTicket(tk.fieldId) || st.answers[tk.fieldId] === 'NG')
             ))
         );
 
         if (submittedHasDefectTicket) {
-          window.checklistState.hasOpenTickets = true;
+          st.hasOpenTickets = true;
         } else {
-          window.checklistState.hasOpenTickets = false;
+          st.hasOpenTickets = false;
         }
 
         if (overlay) overlay.style.display = 'none';
 
         // Check if all templates in queue are now submitted
         const allTemplatesFinished = queue.every(t => {
-          return !!(window.checklistState.recordIds && (window.checklistState.recordIds[t._id] || window.checklistState.recordIds[t.name]));
+          return !!(st.recordIds && (st.recordIds[t._id] || st.recordIds[t.name]));
         });
 
         if (isSubmittingPre) {
           if (allTemplatesFinished) {
-            window.checklistState.isPreComplete = true;
-            window.checklistState.submittedAt = Date.now();
+            st.isPreComplete = true;
+            st.submittedAt = Date.now();
             const pfx = (typeof breakPrefix !== 'undefined') ? breakPrefix : (window.breakPrefix || 'kurachi_');
             localStorage.removeItem(pfx + 'activeChecklistStart');
             if (typeof assertMachineState === 'function') assertMachineState();
             const hasPostFields = queue.some(t => Array.isArray(t.fields) && t.fields.some(f => f.timing === 'post'));
             if (!hasPostFields) {
-              window.checklistState.isPostComplete = true;
+              st.isPostComplete = true;
             }
             if (typeof window.saveChecklistDraftToStorage === 'function') {
-              await window.saveChecklistDraftToStorage();
+              await window.saveChecklistDraftToStorage(st);
             }
 
             // Sync with backend immediately
             if (typeof verifyChecklistStatusWithMongoDB === 'function') {
-              verifyChecklistStatusWithMongoDB(window.checklistState.factory, window.checklistState.machine);
+              verifyChecklistStatusWithMongoDB(st.factory, st.machine);
             }
 
             // Check if any open defect tickets exist across all completed checks
-            if (window.checklistState.hasOpenTickets && !window.checklistState.isBypassed) {
+            if (st.hasOpenTickets && !st.isBypassed) {
               if (typeof window.updateTabLock === 'function') {
                 window.updateTabLock();
               }
               if (typeof showAppToast === 'function') {
-                showAppToast('⚠️ Checklist submitted. Please wait for maintenance approval.');
+                showAppToast(`⚠️ ${st.machine}: Checklist submitted. Please wait for maintenance approval.`);
               }
               if (typeof renderCurrentChecklistTemplate === 'function') {
                 renderCurrentChecklistTemplate();
               }
+              // The other machine can still be checked / run
+              if (st === window.checklistState && typeof window.advanceToNextChecklistMachine === 'function') {
+                window.advanceToNextChecklistMachine();
+              }
             } else {
-              window.checklistState.hasOpenTickets = false;
+              st.hasOpenTickets = false;
               if (typeof window.updateTabLock === 'function') {
                 window.updateTabLock();
               } else {
@@ -17146,19 +19010,22 @@ if (manualSendModal) {
                 renderCurrentChecklistTemplate();
               }
 
-              if (typeof window.goToTab === 'function') {
+              // Grouped tablet: go on with the next machine's checklist; else to the Scan tab
+              const switched = st === window.checklistState && typeof window.advanceToNextChecklistMachine === 'function'
+                && window.advanceToNextChecklistMachine();
+              if (!switched && typeof window.goToTab === 'function') {
                 window.goToTab(1);
               }
             }
           } else {
             // Some templates still pending: find next pending template and jump to it
             if (typeof window.saveChecklistDraftToStorage === 'function') {
-              await window.saveChecklistDraftToStorage();
+              await window.saveChecklistDraftToStorage(st);
             }
 
-            const nextIncompleteIdx = queue.findIndex(t => !(window.checklistState.recordIds && (window.checklistState.recordIds[t._id] || window.checklistState.recordIds[t.name])));
+            const nextIncompleteIdx = queue.findIndex(t => !(st.recordIds && (st.recordIds[t._id] || st.recordIds[t.name])));
             if (nextIncompleteIdx !== -1) {
-              window.checklistState.queueIndex = nextIncompleteIdx;
+              st.queueIndex = nextIncompleteIdx;
             }
 
             const localizedTplName = (typeof getLocalizedText === 'function') ? getLocalizedText(tpl, 'name') : (tpl.name || 'Checklist');
@@ -17172,13 +19039,13 @@ if (manualSendModal) {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }
         } else {
-          window.checklistState.isPostComplete = true;
+          st.isPostComplete = true;
           if (typeof window.saveChecklistDraftToStorage === 'function') {
-            await window.saveChecklistDraftToStorage();
+            await window.saveChecklistDraftToStorage(st);
           }
 
           if (typeof verifyChecklistStatusWithMongoDB === 'function') {
-            verifyChecklistStatusWithMongoDB(window.checklistState.factory, window.checklistState.machine);
+            verifyChecklistStatusWithMongoDB(st.factory, st.machine);
           }
 
           if (typeof renderCurrentChecklistTemplate === 'function') {
@@ -17652,7 +19519,7 @@ if (manualSendModal) {
     const targetLang = lang || localStorage.getItem('appLanguage') || 'ja';
     const machineNameForSSE = typeof getMachineName === 'function' ? getMachineName() : '';
     if (machineNameForSSE && machineNameForSSE !== 'MACHINE') {
-      const sUrl = typeof serverURL !== 'undefined' ? serverURL : 'http://localhost:3000';
+      const sUrl = typeof serverURL !== 'undefined' ? serverURL : 'https://kurachi.onrender.com';   // serverURL comes from config.js
       fetch(`${sUrl}/api/broadcast-scan`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -18556,6 +20423,71 @@ if (manualSendModal) {
     }
   }
 
+  // ==========================================================================
+  // miniPC LINK DOT (green pulse next to the 設備 tag)
+  // Green  = the machine's miniPC runs the current listener (its /state lists
+  //          live_cycle_count_v1) and answered in the last LINK_STALE_MS.
+  // Red    = it was green on this page, then stopped answering (Wi-Fi / PC / script).
+  // Hidden = no miniPC IP, or only a legacy listener (no capabilities) - legacy
+  //          machines are normal, so they get no warning.
+  // Fed by the existing /state poll + SSE status events: no extra requests.
+  // ==========================================================================
+  const LINK_STALE_MS = 20000;
+  const miniPCLink = {};   // ip -> { lastOk, latest, seenLatest }
+
+  function reportMiniPCLink(ip, state) {
+    if (!ip) return;
+    const l = miniPCLink[ip] || (miniPCLink[ip] = { lastOk: 0, latest: false, seenLatest: false });
+    if (state && typeof state === 'object') {
+      if (Array.isArray(state.capabilities)) {
+        l.latest = state.capabilities.indexOf('live_cycle_count_v1') >= 0;
+      }
+      if (l.latest) { l.lastOk = Date.now(); l.seenLatest = true; }
+    }
+    renderMiniPCLinkDot();
+  }
+
+  function renderMiniPCLinkDot() {
+    const tag = document.getElementById('headerMachineTag');
+    if (!tag) return;
+    let dot = document.getElementById('miniPCLinkDot');
+    if (!dot) {
+      if (!document.getElementById('miniPCLinkDotStyle')) {
+        const st = document.createElement('style');
+        st.id = 'miniPCLinkDotStyle';
+        st.textContent = `
+          .minipc-link-dot { position: relative; display: none; width: 10px; height: 10px; border-radius: 50%;
+            margin-left: -4px; flex-shrink: 0; vertical-align: middle; }
+          .minipc-link-dot.is-on { display: inline-block; background: #12B76A; }
+          .minipc-link-dot.is-on::after { content: ''; position: absolute; inset: 0; border-radius: 50%;
+            background: #12B76A; animation: minipcLinkPulse 1.8s ease-out infinite; }
+          .minipc-link-dot.is-lost { display: inline-block; background: #F04438; }
+          @keyframes minipcLinkPulse { 0% { transform: scale(1); opacity: .7; } 100% { transform: scale(2.6); opacity: 0; } }
+          @media (prefers-reduced-motion: reduce) { .minipc-link-dot.is-on::after { animation: none; } }`;
+        document.head.appendChild(st);
+      }
+      dot = document.createElement('span');
+      dot.id = 'miniPCLinkDot';
+      dot.className = 'minipc-link-dot';
+      dot.setAttribute('role', 'status');
+      tag.insertAdjacentElement('afterend', dot);
+    }
+    const now = Date.now();
+    const ips = getAllCNCMiniPCIPs().filter(ip => miniPCLink[ip] && miniPCLink[ip].seenLatest);
+    const lost = ips.filter(ip => now - miniPCLink[ip].lastOk > LINK_STALE_MS);
+    const on = ips.length > 0 && lost.length === 0;
+    dot.classList.toggle('is-on', on);
+    dot.classList.toggle('is-lost', lost.length > 0);
+    const label = !ips.length ? ''
+      : lost.length ? `miniPC 通信なし / No link: ${lost.join(', ')}`
+      : `miniPC 接続中 / Connected: ${ips.join(', ')}`;
+    dot.title = label;
+    dot.setAttribute('aria-label', label);
+  }
+  // re-check every few seconds so a silent miniPC turns red even when no reply comes
+  setInterval(renderMiniPCLinkDot, 4000);
+  window.renderMiniPCLinkDot = renderMiniPCLinkDot;
+
   // REST State Fetcher (Polls all machines for grouped setup)
   async function pollGatekeeperState() {
     const allIps = getAllCNCMiniPCIPs();
@@ -18574,6 +20506,7 @@ if (manualSendModal) {
               state.hold_reason = null;
             }
           }
+          reportMiniPCLink(ip, state);
           syncGatekeeperState(state, ip, startedAt);
           continue;
         }
@@ -18605,6 +20538,7 @@ if (manualSendModal) {
     es.addEventListener('status', (e) => {
       try {
         const data = JSON.parse(e.data || '{}');
+        reportMiniPCLink(ip, data);
         syncGatekeeperState(data, ip);
       } catch (err) {
         console.error("Error parsing status event:", err);
@@ -19052,4 +20986,442 @@ if (manualSendModal) {
       startBtn.addEventListener('click', handleBreakStartButtonClick, true);
     }
   });
+})();
+
+// ── Params tab page 2 (after "Values changed") ──────────────────────────────────────────
+// Page 1 is the rolldist guide. "Values changed" moves to page 2: the product's release paper direction
+// (masterDB 離型紙上/下: 上 = up, 下 = down) and blade (masterDB 刃物, photo from
+// Sasaki_Coating_MasterDB.NCBladeDB by name). "確認しました" continues, "戻る" goes back to page 1.
+(function () {
+  const PAPER_IMAGES = { up: 'src/releasePaperUp.jpg?v=20261201', down: 'src/releasePaperDown.jpg?v=20261201' };   // ?v: new photos, skip the tablet cache
+  const bladeCache = new Map(); // blade name -> Promise<record|null>
+
+  const tr = (key, fallback) => {
+    try { if (typeof _t === 'function') { const v = _t(key); if (v && v !== key) return v; } } catch (e) { }
+    return fallback;
+  };
+
+  function getSetupMaster() {
+    if (window.currentMasterRecord) return window.currentMasterRecord;
+    try { return JSON.parse(localStorage.getItem(`${uniquePrefix}setupCheckMaster`) || 'null'); } catch (e) { return null; }
+  }
+
+  // Press machines (not CNC) have no blade: page 2 checks the release paper only
+  const pressMachine = () => typeof window.isPressMachine === 'function' && window.isPressMachine();
+
+  function readSetup(rec) {
+    if (!rec) return { paper: '', blade: '' };
+    const paperRaw = String(rec['離型紙上/下'] ?? rec['離型紙上下'] ?? '').trim();
+    const paper = paperRaw.startsWith('上') || /^up$/i.test(paperRaw) ? 'up'
+      : paperRaw.startsWith('下') || /^down$/i.test(paperRaw) ? 'down' : paperRaw;
+    return { paper, blade: pressMachine() ? '' : String(rec['刃物'] ?? '').trim() };
+  }
+
+  function fetchBlade(name) {
+    if (!name) return Promise.resolve(null);
+    if (!bladeCache.has(name)) {
+      const p = fetch(`${serverURL}/queries`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dbName: 'Sasaki_Coating_MasterDB', collectionName: 'NCBladeDB', query: { name } }),
+      })
+        .then(r => (r.ok ? r.json() : []))
+        .then(list => (Array.isArray(list) && list[0]) || null)
+        .catch(err => { console.warn('NCBladeDB lookup failed:', err); bladeCache.delete(name); return null; });
+      bladeCache.set(name, p);
+    }
+    return bladeCache.get(name);
+  }
+
+  // Called when a product is loaded, so the blade photo is ready by the time "Values changed" is pressed
+  window.prefetchSetupCheck = function (rec) {
+    const { paper, blade } = readSetup(rec);
+    try { localStorage.setItem(`${uniquePrefix}setupCheckMaster`, JSON.stringify({ '離型紙上/下': rec?.['離型紙上/下'] ?? rec?.['離型紙上下'] ?? '', '刃物': rec?.['刃物'] ?? '' })); } catch (e) { }
+    if (paper === 'up' || paper === 'down') { const img = new Image(); img.src = PAPER_IMAGES[paper]; }
+    fetchBlade(blade).then(b => { if (b && b.imageURL) { const img = new Image(); img.src = b.imageURL; } });
+  };
+
+  function setImage(img, src) {
+    if (src) { img.src = src; img.style.display = 'block'; } else { img.removeAttribute('src'); img.style.display = 'none'; }
+    const media = img.parentElement;
+    const zoom = media && media.querySelector('.setup-check-zoom');
+    if (zoom) zoom.style.display = src ? 'flex' : 'none';
+    if (media && media.classList.contains('setup-check-media')) {
+      if (src) media.style.setProperty('--setup-bg', `url("${String(src).replace(/"/g, '%22')}")`);
+      else media.style.removeProperty('--setup-bg');
+    }
+  }
+
+  // Each card must be tapped (ticked) before "Confirm & continue" is enabled
+  const CARD_IDS = ['setupCheckPaperCard', 'setupCheckBladeCard'];
+  function updateConfirmEnabled() {
+    const btn = document.getElementById('setupCheckConfirmBtn');
+    if (!btn) return;
+    btn.disabled = !CARD_IDS.every(id => { const c = document.getElementById(id); return !c || c.style.display === 'none' || c.classList.contains('checked'); });
+  }
+  function setAllChecked(checked) {
+    CARD_IDS.forEach(id => { const c = document.getElementById(id); if (c) c.classList.toggle('checked', checked); });
+    updateConfirmEnabled();
+  }
+  let cardsBound = false;
+  function bindCards() {
+    if (cardsBound) return;
+    cardsBound = true;
+    CARD_IDS.forEach(id => {
+      const card = document.getElementById(id);
+      if (!card) return;
+      card.addEventListener('click', () => { card.classList.toggle('checked'); updateConfirmEnabled(); });
+      const zoom = card.querySelector('.setup-check-zoom');
+      const img = card.querySelector('.setup-check-img');
+      if (zoom && img) zoom.addEventListener('click', e => {
+        e.stopPropagation(); // zoom only, does not tick the card
+        if (img.src && typeof window.openPreview === 'function') window.openPreview(img.src, img.dataset.previewTitle || img.alt);
+      });
+    });
+  }
+
+  function hasSetupData() {
+    const { paper, blade } = readSetup(getSetupMaster());
+    return Boolean(paper || blade);
+  }
+
+  // Params already confirmed (Production unlocked): both pager steps can be tapped at any time
+  function isParamsConfirmed() {
+    const prefix = typeof uniquePrefix !== 'undefined' ? uniquePrefix : '';
+    const key = prefix ? `${prefix}paramsConfirmed` : 'DCP_paramsConfirmed';
+    try { return localStorage.getItem(key) === 'true'; } catch (e) { return false; }
+  }
+
+  // Step 1 is done once "Values changed" was pressed (kept across a reload, cleared on a new scan)
+  function step1Key() { return `${typeof uniquePrefix !== 'undefined' ? uniquePrefix : 'DCP_'}paramsValuesChanged`; }
+  function isStep1Done() {
+    if (isParamsConfirmed()) return true;
+    try { return localStorage.getItem(step1Key()) === 'true'; } catch (e) { return false; }
+  }
+  function setStep1Done(done) {
+    try { if (done) localStorage.setItem(step1Key(), 'true'); else localStorage.removeItem(step1Key()); } catch (e) { }
+  }
+  window.clearParamsStepProgress = function () { setStep1Done(false); };
+
+  function goToProduction() {
+    if (typeof window.showAppToast === 'function') window.showAppToast(tr('toast_settings_confirmed', '設定を確認しました'));
+    if (typeof window.goToTab === 'function') window.goToTab(3);
+  }
+
+  function openSetupPageForReview() {
+    const { paper, blade } = readSetup(getSetupMaster());
+    fillSetupPage(paper, blade);
+    setAllChecked(true); // already confirmed earlier
+    document.getElementById('setupCheckBackBtn').onclick = function () { window.showParamsPage(1); };
+    document.getElementById('setupCheckConfirmBtn').onclick = function () {
+      goToProduction();
+      setTimeout(() => window.showParamsPage(1), 400);
+    };
+    window.showParamsPage(2);
+  }
+
+  let pagerBound = false;
+  function bindPager() {
+    if (pagerBound) return;
+    const s1 = document.getElementById('paramsPagerStep1');
+    const s2 = document.getElementById('paramsPagerStep2');
+    if (!s1 || !s2) return;
+    pagerBound = true;
+    s1.addEventListener('click', () => { if (isParamsConfirmed()) window.showParamsPage(1); });
+    s2.addEventListener('click', () => { if (isParamsConfirmed()) openSetupPageForReview(); });
+  }
+
+  // Show page 1 or 2 of the Params tab. The pager only shows when this product has a page 2.
+  window.showParamsPage = function (page) {
+    bindPager();
+    const p1 = document.getElementById('paramsPage1');
+    const p2 = document.getElementById('paramsPage2');
+    if (!p1 || !p2) return;
+    const two = page === 2;
+    p1.style.display = two ? 'none' : '';
+    p2.style.display = two ? '' : 'none';
+    const pager = document.getElementById('paramsPager');
+    if (pager) pager.style.display = hasSetupData() ? 'flex' : 'none';
+    const s1 = document.getElementById('paramsPagerStep1');
+    const s2 = document.getElementById('paramsPagerStep2');
+    if (s1) {
+      s1.classList.toggle('active', !two);
+      s1.classList.toggle('ok', isStep1Done());
+      s1.classList.toggle('pending', !isStep1Done());
+    }
+    if (s2) {
+      s2.classList.toggle('active', two);
+      s2.classList.toggle('ok', isParamsConfirmed());
+      s2.classList.toggle('pending', !isParamsConfirmed());
+    }
+    const canJump = isParamsConfirmed();
+    [s1, s2].forEach(el => {
+      if (!el) return;
+      el.classList.toggle('clickable', canJump);
+      if (canJump) { el.setAttribute('role', 'button'); el.tabIndex = 0; } else { el.removeAttribute('role'); el.removeAttribute('tabindex'); }
+    });
+    const panel = document.getElementById('panel-1');
+    if (panel) {
+      try { panel.scrollTop = 0; } catch (e) { }
+      const top = panel.getBoundingClientRect().top + window.scrollY - 140;
+      if (window.scrollY > top) window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    }
+  };
+
+  // Press: hide the blade card, paper card takes the full row; pager step 2 reads "Release paper"
+  function applyMachineTypeLayout() {
+    const press = pressMachine();
+    const bladeCard = document.getElementById('setupCheckBladeCard');
+    if (bladeCard) bladeCard.style.display = press ? 'none' : '';
+    const list = document.querySelector('#paramsPage2 .setup-check-list');
+    if (list) list.classList.toggle('single', press);
+    const s2Label = document.querySelector('#paramsPagerStep2 [data-i18n]');
+    if (s2Label) {
+      const key = press ? 'params_page_paper' : 'params_page_setup';
+      s2Label.setAttribute('data-i18n', key);
+      s2Label.textContent = tr(key, press ? '離型紙' : '離型紙・刃物');
+    }
+  }
+  window.refreshSetupCheckForMachineType = function () {
+    applyMachineTypeLayout();
+    const p2 = document.getElementById('paramsPage2');
+    if (p2 && p2.style.display !== 'none') {
+      const { paper, blade } = readSetup(getSetupMaster());
+      fillSetupPage(paper, blade);
+    }
+    updateConfirmEnabled();
+  };
+
+  function fillSetupPage(paper, blade) {
+    bindCards();
+    applyMachineTypeLayout();
+    // 1. Release paper
+    const paperValue = document.getElementById('setupCheckPaperValue');
+    const paperImg = document.getElementById('setupCheckPaperImg');
+    const paperArrow = document.getElementById('setupCheckPaperArrow');
+    if (paperArrow) {
+      paperArrow.className = 'setup-check-arrow' + (paper === 'up' || paper === 'down' ? ' ' + paper : '');
+      // Line arrow in the same style as the tab icons (not a text symbol)
+      const arrow = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
+      paperArrow.innerHTML = paper === 'up' ? arrow('M12 20V4M5 11l7-7 7 7') + '上'
+        : paper === 'down' ? arrow('M12 4v16M5 13l7 7 7-7') + '下' : '';
+    }
+    paperValue.className = 'setup-check-value';
+    if (paper === 'up' || paper === 'down') {
+      paperValue.classList.add(paper);
+      paperValue.textContent = paper === 'up' ? tr('setup_paper_up', '上 (UP)') : tr('setup_paper_down', '下 (DOWN)');
+      paperImg.alt = paperValue.textContent;
+      // Full-screen title: the paper side and, under it, the material side (always the opposite)
+      paperImg.dataset.previewTitle = paper === 'up'
+        ? tr('setup_paper_preview_up', '離型紙 上\n材料 下')
+        : tr('setup_paper_preview_down', '離型紙 下\n材料 上');
+      setImage(paperImg, PAPER_IMAGES[paper]);
+    } else {
+      paperValue.classList.add(paper ? 'other' : 'missing');
+      paperValue.textContent = paper || tr('setup_not_set', '未設定');
+      delete paperImg.dataset.previewTitle;
+      setImage(paperImg, '');
+    }
+
+    // 2. Blade
+    const bladeValue = document.getElementById('setupCheckBladeValue');
+    const bladeImg = document.getElementById('setupCheckBladeImg');
+    const bladeNoImg = document.getElementById('setupCheckBladeNoImg');
+    bladeValue.className = 'setup-check-value' + (blade ? '' : ' missing');
+    bladeValue.textContent = blade || tr('setup_not_set', '未設定');
+    bladeImg.alt = blade;
+    setImage(bladeImg, '');
+    bladeNoImg.style.display = blade ? 'flex' : 'none';
+    bladeNoImg.textContent = tr('setup_loading', '読み込み中…');
+    if (blade) {
+      fetchBlade(blade).then(rec => {
+        if (bladeValue.textContent !== blade) return; // page was refilled for another product
+        if (rec && rec.imageURL) {
+          bladeNoImg.style.display = 'none';
+          setImage(bladeImg, rec.imageURL);
+        } else {
+          bladeNoImg.textContent = tr('setup_no_image', '画像なし');
+        }
+      });
+    }
+  }
+
+  // "Values changed": go to page 2, and run onConfirmed when it is confirmed there
+  window.showSetupCheckSheet = function (onConfirmed) {
+    const { paper, blade } = readSetup(getSetupMaster());
+    // Nothing to check for this product, or no page 2 on this page: carry on as before
+    if (!document.getElementById('paramsPage2') || (!paper && !blade)) { onConfirmed(); return; }
+
+    setStep1Done(true); // "Values changed" pressed: step 1 turns green
+    fillSetupPage(paper, blade);
+    setAllChecked(false); // operator ticks each card after checking it
+    document.getElementById('setupCheckBackBtn').onclick = function () { window.showParamsPage(1); };
+    document.getElementById('setupCheckConfirmBtn').onclick = function () {
+      onConfirmed();
+      // Next visit to Params starts on page 1 again
+      setTimeout(() => window.showParamsPage(1), 400);
+    };
+    window.showParamsPage(2);
+  };
+
+  // Pager visibility follows the loaded product; translated labels follow the language
+  document.addEventListener('DOMContentLoaded', () => window.showParamsPage(1));
+  if (document.readyState !== 'loading') setTimeout(() => window.showParamsPage(1), 0);
+  document.addEventListener('languageChanged', () => {
+    const p2 = document.getElementById('paramsPage2');
+    if (p2 && p2.style.display !== 'none') {
+      const { paper, blade } = readSetup(getSetupMaster());
+      fillSetupPage(paper, blade);
+    }
+  });
+})();
+
+// ── "More info" at the bottom of the product sidebar (same idea as SCNA) ────────────────────
+// Every masterDB field of the current product. SCNA tablets get their own button from DCP interactive SCNA.js.
+(function () {
+  if (new URLSearchParams(location.search).get('filter') === 'SCNA') return;
+
+  const tr = (key, fallback) => {
+    try { if (typeof _t === 'function') { const v = _t(key); if (v && v !== key) return v; } } catch (e) { }
+    return fallback;
+  };
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+  const L3 = (ja, en, pt) => {
+    let l = 'ja';
+    try { l = (typeof getCurrentLanguage === 'function' ? getCurrentLanguage() : localStorage.getItem('appLanguage')) || 'ja'; } catch (e) { }
+    return l === 'ja' ? ja : l === 'pt' ? pt : en;
+  };
+  // masterDB record -> field cards; empty fields go behind a "show empty" toggle; nested objects get their own heading
+  function fieldCards(obj, prefix) {
+    let html = '', empty = 0;
+    Object.keys(obj).filter(k => k !== '_id').forEach(k => {
+      const v = obj[k], name = prefix ? `${prefix} › ${k}` : k;
+      if (v !== null && typeof v === 'object' && !(Array.isArray(v) && !v.some(x => x !== null && typeof x === 'object'))) {
+        (Array.isArray(v) ? v : [v]).forEach((x, i) => {
+          const head = name + (Array.isArray(v) ? ` ${i + 1}` : '');
+          if (x !== null && typeof x === 'object') {
+            const sub = fieldCards(x, '');
+            html += `<div class="dcp-mi-head">${esc(head)}</div>` + sub.html;
+            empty += sub.empty;
+          } else html += `<div class="dcp-mi-f"><span class="k">${esc(head)}</span><span class="v">${esc(x)}</span></div>`;
+        });
+        return;
+      }
+      const txt = Array.isArray(v) ? v.join(', ') : v === null || v === undefined ? '' : String(v);
+      if (txt.trim() === '') { empty++; html += `<div class="dcp-mi-f is-empty"><span class="k">${esc(name)}</span><span class="v">—</span></div>`; }
+      else html += `<div class="dcp-mi-f"><span class="k">${esc(name)}</span><span class="v">${esc(txt)}</span></div>`;
+    });
+    return { html, empty };
+  }
+
+  function ensureModal() {
+    let ov = document.getElementById('dcpMoreInfoModal');
+    if (ov) return ov;
+    const st = document.createElement('style');
+    st.textContent =
+      '#dcpMoreInfoModal .mi-card{background:var(--bg-surface,#fff);border-radius:16px;width:100%;max-width:720px;max-height:90vh;display:flex;flex-direction:column;box-sizing:border-box;box-shadow:var(--shadow-pop,0 20px 50px rgba(0,0,0,.25));overflow:hidden}' +
+      '#dcpMoreInfoModal .mi-top{display:flex;align-items:flex-start;gap:12px;padding:18px 18px 14px 22px;border-bottom:1px solid var(--border,#E4E7EC)}' +
+      '#dcpMoreInfoModal .mi-top h3{margin:0;font-size:1.15rem;font-weight:800;color:var(--text-main,#101828)}' +
+      '#dcpMoreInfoModal .mi-top .mi-subt{margin-top:3px;font-size:.85rem;font-weight:700;color:var(--text-muted,#475467);overflow-wrap:anywhere}' +
+      '#dcpMoreInfoModal .mi-x{margin-left:auto;flex:0 0 44px;width:44px;height:44px;border-radius:12px;border:1px solid var(--border,#E4E7EC);background:var(--bg-surface,#fff);font-size:1.5rem;line-height:1;color:var(--text-muted,#475467);cursor:pointer}' +
+      '#dcpMoreInfoBody{overflow:auto;flex:1;padding:16px 22px 6px;-webkit-overflow-scrolling:touch}' +
+      '#dcpMoreInfoModal .mi-foot{padding:12px 22px 18px;border-top:1px solid var(--border,#E4E7EC)}' +
+      '.dcp-mi-img{position:relative;display:flex;align-items:center;justify-content:center;margin:0 0 14px;padding:8px;border:1px solid var(--border,#E4E7EC);border-radius:12px;background:var(--bg-subtle,#F8F9FB);cursor:zoom-in}' +
+      '.dcp-mi-img img{display:block;max-width:100%;max-height:220px;object-fit:contain;border-radius:8px}' +
+      '.dcp-mi-img .mi-zoom{position:absolute;right:8px;bottom:8px;width:34px;height:34px;border-radius:10px;background:rgba(16,24,40,.6);display:flex;align-items:center;justify-content:center}' +
+      '.dcp-mi-img .mi-zoom svg{width:18px;height:18px;stroke:#fff;fill:none;stroke-width:2;stroke-linecap:round}' +
+      '.dcp-mi-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));column-gap:22px}' +
+      '.dcp-mi-f{display:flex;flex-direction:column;gap:2px;padding:10px 0;border-bottom:1px solid var(--border,#EEF0F3);min-width:0}' +
+      '.dcp-mi-f .k{font-size:.72rem;font-weight:700;color:var(--text-soft,#98A2B3);letter-spacing:.03em;overflow-wrap:anywhere}' +
+      '.dcp-mi-f .v{font-size:.98rem;font-weight:800;color:var(--text-main,#101828);overflow-wrap:anywhere;white-space:pre-wrap}' +
+      '.dcp-mi-f.is-empty{display:none}.dcp-mi-grid.show-empty .dcp-mi-f.is-empty{display:flex}.dcp-mi-f.is-empty .v{color:var(--text-soft,#98A2B3);font-weight:700}' +
+      '.dcp-mi-head{grid-column:1/-1;margin:14px 0 2px;padding-left:10px;border-left:3px solid var(--brand,#1F9D6B);font-size:.85rem;font-weight:800;color:var(--text-main,#101828)}' +
+      '.dcp-mi-empty-btn{margin:12px 0 4px;padding:10px 14px;border-radius:10px;border:1px dashed var(--border-strong,#D0D5DD);background:none;font:inherit;font-weight:700;font-size:.85rem;color:var(--text-muted,#475467);cursor:pointer;width:100%}';
+    document.head.appendChild(st);
+    ov = document.createElement('div');
+    ov.id = 'dcpMoreInfoModal';
+    // Above the sidebar (10005), below the image preview (100150)
+    ov.style.cssText = 'position:fixed;inset:0;background:rgba(16,24,40,.45);display:none;align-items:center;justify-content:center;z-index:10030;padding:16px;';
+    ov.innerHTML = '<div class="mi-card">' +
+      '<div class="mi-top"><div style="min-width:0"><h3 id="dcpMoreInfoTitle"></h3><div class="mi-subt" id="dcpMoreInfoSub"></div></div>' +
+      '<button type="button" class="mi-x" id="dcpMoreInfoX" aria-label="close">&times;</button></div>' +
+      '<div id="dcpMoreInfoBody"></div>' +
+      '<div class="mi-foot"><button type="button" id="dcpMoreInfoClose" class="btn btn-primary btn-full"></button></div></div>';
+    document.body.appendChild(ov);
+    const close = () => { ov.style.display = 'none'; };
+    document.getElementById('dcpMoreInfoClose').onclick = close;
+    document.getElementById('dcpMoreInfoX').onclick = close;
+    ov.addEventListener('click', e => { if (e.target === ov) close(); });
+    return ov;
+  }
+
+  async function currentRecord() {
+    if (window.currentMasterRecord) return window.currentMasterRecord;
+    // After a reload the record is not in memory yet: look it up by the selected 背番号
+    const seb = document.getElementById('sub-dropdown')?.value
+      || (typeof currentProductDetails !== 'undefined' && currentProductDetails && currentProductDetails.sebanggo) || '';
+    if (!seb) return null;
+    const res = await fetch(`${serverURL}/queries`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dbName: 'Sasaki_Coating_MasterDB', collectionName: 'masterDB', query: { 背番号: seb } }),
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const list = await res.json();
+    return (Array.isArray(list) && list[0]) || null;
+  }
+
+  async function openMoreInfo() {
+    const ov = ensureModal();
+    const body = document.getElementById('dcpMoreInfoBody');
+    const sub = document.getElementById('dcpMoreInfoSub');
+    document.getElementById('dcpMoreInfoTitle').textContent = tr('more_info_title', '品目情報');
+    document.getElementById('dcpMoreInfoClose').textContent = tr('close', '閉じる');
+    sub.textContent = '';
+    const note = (text, color) => `<p style="text-align:center;color:${color || '#6B7280'};margin:20px 0">${esc(text)}</p>`;
+    body.innerHTML = note(tr('more_info_loading', '読み込み中…'));
+    ov.style.display = 'flex';
+    try {
+      const rec = await currentRecord();
+      if (!rec) { body.innerHTML = note(tr('more_info_none', '品目が選択されていません')); return; }
+      if (rec.品名) document.getElementById('dcpMoreInfoTitle').textContent = rec.品名;
+      sub.textContent = [rec.背番号, rec.品番].filter(Boolean).join('  ·  ');
+      let html = '';
+      if (rec.imageURL) html += `<div class="dcp-mi-img"><img src="${esc(rec.imageURL)}" alt="${esc(rec.品番 || rec.背番号 || '')}">` +
+        '<span class="mi-zoom"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5M11 8v6M8 11h6"/></svg></span></div>';
+      const copy = Object.assign({}, rec);
+      delete copy.imageURL;
+      const f = fieldCards(copy, '');
+      html += `<div class="dcp-mi-grid">${f.html}</div>`;
+      if (f.empty) html += `<button type="button" class="dcp-mi-empty-btn">${esc(L3(`空欄の項目を表示 (${f.empty})`, `Show empty fields (${f.empty})`, `Mostrar campos vazios (${f.empty})`))}</button>`;
+      body.innerHTML = html;
+      body.scrollTop = 0;
+      const box = body.querySelector('.dcp-mi-img');
+      if (box) box.onclick = () => { if (typeof window.openPreview === 'function') window.openPreview(rec.imageURL, rec.品番 || rec.背番号 || ''); };
+      const eb = body.querySelector('.dcp-mi-empty-btn');
+      if (eb) eb.onclick = () => {
+        const on = body.querySelector('.dcp-mi-grid').classList.toggle('show-empty');
+        eb.textContent = on ? L3('空欄の項目を隠す', 'Hide empty fields', 'Ocultar campos vazios') : L3(`空欄の項目を表示 (${f.empty})`, `Show empty fields (${f.empty})`, `Mostrar campos vazios (${f.empty})`);
+      };
+    } catch (e) {
+      body.innerHTML = note(tr('more_info_fail', '読み込み失敗: ') + e.message, '#DC2626');
+    }
+  }
+
+  function injectButton() {
+    const side = document.querySelector('.info-sidebar');
+    if (!side || document.getElementById('dcpMoreInfoBtn')) return;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.id = 'dcpMoreInfoBtn';
+    b.className = 'btn btn-secondary btn-full';
+    b.style.cssText = 'margin-top:auto;flex-shrink:0;';
+    b.textContent = tr('more_info_btn', 'もっと見る');
+    document.addEventListener('languageChanged', () => { b.textContent = tr('more_info_btn', 'もっと見る'); });
+    b.onclick = openMoreInfo;
+    if (document.getElementById('ozeSettingsBtn')) b.style.marginTop = '0';   // under ⚙ Settings, not split from it
+    side.appendChild(b);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', injectButton);
+  else injectButton();
 })();
