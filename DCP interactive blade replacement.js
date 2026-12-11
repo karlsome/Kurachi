@@ -15,6 +15,9 @@
        { comment: "刃物交換", type: "bladeReplacement", blades: [{ head, bladeId, bladeName }], machines? }
    - The 刃物交換 quick reason after a normal timer opens the same picker in "save" mode (time already measured).
    - Record shape is the one pressDB was standardized to on 2026-12-08 (freyaAdmin2 Equipment History reads it).
+   - Blade change mode: while the 刃物交換 timer runs, the chosen machine's miniPC listener is put in blade change
+     mode (/request?maintenance=1&reason=blade_change): no pause, a cancel mid-cut is not locked / no leader call,
+     test cuts are not counted. Ended when the timer ends; the listener also ends it by itself 60 min after the start.
    ============================================================================ */
 (function () {
   'use strict';
@@ -451,6 +454,7 @@
       } else {
         startTimerDirect();
         updateOverlayInfo();
+        syncBladeMode();
       }
     }
 
@@ -686,6 +690,57 @@
     new MutationObserver(function () { if (!layoutBusy) applyLayout(); })
       .observe(startBtn.closest('.glass-card') || startBtn.parentNode, { childList: true, subtree: true });
   }
+
+  // ── blade change mode on the miniPC listener ────────────────────────────────────
+  var BLADE_MODE_MAX_MS = 60 * 60 * 1000;   // same as the listener's MAINTENANCE_MAX_MINUTES
+  function bladeModeKey() { return prefix() + 'bladeModeOn'; }
+  function readBladeModeOn() { try { return JSON.parse(localStorage.getItem(bladeModeKey()) || '{}') || {}; } catch (e) { return {}; } }
+  function writeBladeModeOn(v) { try { localStorage.setItem(bladeModeKey(), JSON.stringify(v)); } catch (e) { } }
+  function maintStart() { try { return parseInt(localStorage.getItem(prefix() + 'activeMaintStart') || '', 10) || 0; } catch (e) { return 0; } }
+  // machines that should be in blade change mode now: a blade choice is waiting for a running timer
+  function bladeModeWanted() {
+    var p = readPending(), start = maintStart();
+    if (!p || !start) return [];
+    return p.machines && p.machines.length ? p.machines : machinesOfTablet();
+  }
+  var bladeModeBusy = {};
+  function sendBladeMode(st, m, on, minutes) {
+    var url = 'http://' + st.ip + ':' + st.port + '/request?maintenance=' + (on ? 1 : 0) + '&reason=blade_change' +
+      (on ? '&minutes=' + minutes : '') + '&machine=' + encodeURIComponent(m);
+    var f = window.__dcpNativeFetch || fetch;
+    bladeModeBusy[m] = true;
+    return f(url, { cache: 'no-store', signal: AbortSignal.timeout(4000) })
+      .then(function (r) { return r.ok; }).catch(function () { return false; })
+      .then(function (ok) { bladeModeBusy[m] = false; return ok; });
+  }
+  function syncBladeMode() {
+    var nc = window.DCPNC;
+    if (!nc || !nc.cycleStatus || !isBladePickerTablet()) return;
+    var want = bladeModeWanted(), start = maintStart(), onFor = readBladeModeOn();
+    machinesOfTablet().forEach(function (m) {
+      var st = nc.cycleStatus[m];
+      if (bladeModeBusy[m] || !st || !st.reachable || !st.maintenanceMode || !st.ip || !st.port) return;
+      var left = BLADE_MODE_MAX_MS - (Date.now() - start);
+      if (want.indexOf(m) >= 0) {
+        // (re)send while the listener is not in the mode: first start, or the listener restarted. Not after the
+        // listener's own 60 min limit (it ended the mode on purpose).
+        if (st.maintenance || left < 60000) return;
+        sendBladeMode(st, m, true, Math.max(1, Math.floor(left / 60000))).then(function (ok) {
+          if (!ok) return;
+          var o = readBladeModeOn(); o[m] = start; writeBladeModeOn(o);
+          console.log('[blade replacement]', m, 'blade change mode on (no pause, no cancel lock, cuts not counted)');
+        });
+      } else if (onFor[m]) {
+        if (!st.maintenance) { var o0 = readBladeModeOn(); delete o0[m]; writeBladeModeOn(o0); return; }
+        sendBladeMode(st, m, false).then(function (ok) {
+          if (!ok) return;
+          var o = readBladeModeOn(); delete o[m]; writeBladeModeOn(o);
+          console.log('[blade replacement]', m, 'blade change mode off');
+        });
+      }
+    });
+  }
+  document.addEventListener('dcp-nc-poll', function () { try { syncBladeMode(); } catch (e) { console.warn('[blade replacement] blade mode', e); } });
 
   window.isBladePickerTablet = isBladePickerTablet;
   window.openBladeReplacementPicker = openPicker;

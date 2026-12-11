@@ -106,6 +106,8 @@
           reachable: true, auto: auto, total: auto ? st.cycles_total : null,
           log: auto && caps.indexOf('cycle_log_v1') >= 0, json: caps.indexOf('nc_json_upload_v1') >= 0,
           checkPause: caps.indexOf('check_pause_v1') >= 0, checkPaused: st.check_pause_active === true,
+          maintenanceMode: caps.indexOf('maintenance_mode_v1') >= 0, maintenance: st.maintenance === true,
+          masterUnlockAt: st.master_unlock_at || null,
           ip: ip, port: ports[i]
         };
       } catch (e) { /* try the mirror port */ }
@@ -681,7 +683,8 @@
         try { noticeCycles(m, st); } catch (e) { }
         trackLive(m, st);
         NC.cycleStatus[m] = { auto: st.auto, total: st.total, at: Date.now(), reachable: st.reachable,
-          ip: st.ip || null, port: st.port || null, checkPause: !!st.checkPause, checkPaused: !!st.checkPaused };
+          ip: st.ip || null, port: st.port || null, checkPause: !!st.checkPause, checkPaused: !!st.checkPaused,
+          maintenanceMode: !!st.maintenanceMode, maintenance: !!st.maintenance, masterUnlockAt: st.masterUnlockAt || null };
         return healStartReadings(m, st);
       });
     })).then(function () { try { startCountingIfReady(states); fillCountBase(states); } catch (e) { } }).then(updateLiveQty)

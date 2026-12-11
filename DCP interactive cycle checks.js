@@ -303,7 +303,31 @@
     var nc = NC(), st = nc && nc.cycleStatus && nc.cycleStatus[m];
     return st && st.ip && st.port ? 'http://' + st.ip + ':' + st.port : null;
   }
-  function canPause(m) { var nc = NC(), st = nc && nc.cycleStatus && nc.cycleStatus[m]; return !!(st && st.checkPause); }
+  function canPause(m) { var nc = NC(), st = nc && nc.cycleStatus && nc.cycleStatus[m]; return !!(st && st.checkPause) && !overridden(m); }
+
+  /* ---------- master unlock (U on the miniPC keyboard) ----------
+     The listener clears every pause and sets master_unlock_at. For the rest of this job (same product) this tablet
+     does not pause that machine again (初物 / no lot); the reminders still show. A new product or reset ends it. */
+  var override = lsGet('ccOverride', {});      // machine -> product it was master-unlocked for
+  var masterSeen = lsGet('ccMasterSeen', {});  // machine -> last master_unlock_at seen
+  function overridden(m) { return !!override[m]; }
+  function noteMasterUnlock() {
+    var nc = NC(), prod = scannedProduct(), changed = false;
+    MACHINES.forEach(function (m) {
+      var st = nc && nc.cycleStatus && nc.cycleStatus[m], at = st && st.masterUnlockAt;
+      if (!at || masterSeen[m] === at) return;
+      var first = masterSeen[m] === undefined;
+      masterSeen[m] = at; changed = true;
+      if (first) return;   // first time this tablet sees the listener: not a new unlock
+      override[m] = prod || '*';
+      delete paused[m]; delete lotPaused[m]; savePaused();
+      console.log('[DCP cycle checks]', m, 'master unlock on the miniPC: no more pauses for this job');
+    });
+    Object.keys(override).forEach(function (m) {
+      if ((!prod && Date.now() - LOADED_AT > 15000) || (prod && override[m] !== '*' && override[m] !== prod)) { delete override[m]; changed = true; }
+    });
+    if (changed) { lsSet('ccMasterSeen', masterSeen); lsSet('ccOverride', override); }
+  }
   function sendPause(m, on, why) {
     var base = listenerBase(m);
     if (!base) return Promise.resolve(false);
@@ -455,6 +479,7 @@
 
   function tick() {
     if (!enabled() || submitted()) return;
+    try { noteMasterUnlock(); } catch (e) { console.warn('[DCP cycle checks] master unlock', e); }
     try { lotTick(); } catch (e) { console.warn('[DCP cycle checks] no-lot check', e); }
     var list = due(), nc = NC();
     // pause each due machine: once per page load (a reload re-sends it), and again if the listener restarted and lost it
