@@ -2840,7 +2840,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     return { qty: q, lotNumber: lot, prodDate: pd };
   }
   // ---- spare production date on the label (field "spare" in the 加工日 cell; same as DCP interactive backend.js) ----
-  var SPARE_FIELD_TEMPLATES = ['sample6.lbx', 'SRS3.lbx'];
+  var SPARE_FIELD_TEMPLATES = ['sample6.lbx', 'SRS3.lbx', 'NC21.lbx', '311BPlr2.lbx', '311BPlr3.lbx'];
   function cleanDate(v) {
     var s = String(v || '').replace(/[^0-9]/g, '');
     if (!/^20\d{6}$/.test(s)) return '';

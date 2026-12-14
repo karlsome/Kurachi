@@ -6634,7 +6634,7 @@ async function sendLabelWithOzeBoxId(query, qrBase, qtyLabel) {
       ozeToast(ozeL('ボックスIDなしで印刷しました (サーバー未接続)', 'Printed without a box ID (server unreachable)'), 5000);
       logTabletAction('Label printed without box ID', 'in-progress', { qr: qrBase, partial, qty }).catch(() => { });
     }
-    // 予備 <date> - <n>pcs for the spare in this box (own field on sample6/SRS3, else after the box ID)
+    // 予備 <date> - <n>pcs for the spare in this box (own field on our templates, else after the box ID)
     query = ozeAddSpareToQuery(query, ozeSpareLabelText(pending));
     // The physical box exists even without an ID: record the print either way
     if (boxId && !run.boxIds.includes(boxId)) run.boxIds.push(boxId);
@@ -6788,10 +6788,10 @@ function ozeScanBoxLabel() {
   });
 }
 
-// ── Spare production date on the label (field "spare" in the 加工日 cell, sample6 / SRS3) ─────────
+// ── Spare production date on the label (field "spare" in the 加工日 cell: every 小瀬/倉知 template) ─────────
 // Each spare remembers its production date (YYYYMMDD): from its box (box-ID label) or typed from an old label.
 // The box that takes it prints "予備 20261211 - 20pcs / 20261212 - 5pcs". Templates without the field: on the setsubi line.
-const SPARE_FIELD_TEMPLATES = ['sample6.lbx', 'SRS3.lbx'];
+const SPARE_FIELD_TEMPLATES = ['sample6.lbx', 'SRS3.lbx', 'NC21.lbx', '311BPlr2.lbx', '311BPlr3.lbx'];
 function ozeBoxProdDate(box) {
   const pl = String((box && box.productionLot) || '').trim().replace(/[^0-9]/g, '');
   if (/^20\d{6}$/.test(pl)) return pl;
