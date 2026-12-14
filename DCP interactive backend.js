@@ -6219,7 +6219,7 @@ window.getOzeRunPayload = function () {
       p.hold ? { hold: true, holdReason: p.holdReason || null } : {}));
     out.Boxed_Pieces = prints.reduce((n, p) => n + Math.max(0, (p.qty || 0) - (p.sparePieces || 0)), 0);
   }
-  if (spare.length) out.Spare_Lots = spare.map(s => ({ lotNumber: s.lotNumber, pieces: s.pieces, at: s.at, worker: s.worker || '', boxId: s.boxId || null, used: !!s.used, toKensa: s.toKensa ? true : undefined, sourceBoxId: s.sourceBoxId || null, lots: Array.isArray(s.lots) ? s.lots : undefined }));
+  if (spare.length) out.Spare_Lots = spare.map(s => ({ lotNumber: s.lotNumber, prodDate: s.prodDate || null, pieces: s.pieces, at: s.at, worker: s.worker || '', boxId: s.boxId || null, used: !!s.used, toKensa: s.toKensa ? true : undefined, sourceBoxId: s.sourceBoxId || null, lots: Array.isArray(s.lots) ? s.lots : undefined }));
   if (Array.isArray(run.voided) && run.voided.length) out.Voided_Boxes = run.voided.slice();
   if (run.leftover) out.Leftover_Spare = run.leftover;
   if (run.mismatch) out.Box_Mismatch = run.mismatch;
@@ -6605,7 +6605,7 @@ async function sendLabelWithOzeBoxId(query, qrBase, qtyLabel) {
       ...(hold ? { holdInfo: decision.hold } : {}),
       productionLot: document.getElementById('Lot No.')?.value || '',
       lots: ozeLotsSinceLastPrint(run.lastPrintAt).map(l => Object.assign({ source: 'material' }, l))
-        .concat(pending.map(s => Object.assign({ source: 'spare', lotNumber: s.lotNumber, pieces: s.pieces, machine: null },
+        .concat(pending.map(s => Object.assign({ source: 'spare', lotNumber: s.lotNumber, prodDate: s.prodDate || null, pieces: s.pieces, machine: null },
           s.sourceBoxId ? { sourceBoxId: s.sourceBoxId, lots: s.lots || [] } : {}))),
     };
     let boxId = null;
@@ -6634,6 +6634,8 @@ async function sendLabelWithOzeBoxId(query, qrBase, qtyLabel) {
       ozeToast(ozeL('ボックスIDなしで印刷しました (サーバー未接続)', 'Printed without a box ID (server unreachable)'), 5000);
       logTabletAction('Label printed without box ID', 'in-progress', { qr: qrBase, partial, qty }).catch(() => { });
     }
+    // 予備 <date> - <n>pcs for the spare in this box (own field on sample6/SRS3, else after the box ID)
+    query = ozeAddSpareToQuery(query, ozeSpareLabelText(pending));
     // The physical box exists even without an ID: record the print either way
     if (boxId && !run.boxIds.includes(boxId)) run.boxIds.push(boxId);
     // prev*: where the run stood before this box, so voiding it (oze void label.js) can give its pieces back to the next box
@@ -6786,6 +6788,51 @@ function ozeScanBoxLabel() {
   });
 }
 
+// ── Spare production date on the label (field "spare" in the 加工日 cell, sample6 / SRS3) ─────────
+// Each spare remembers its production date (YYYYMMDD): from its box (box-ID label) or typed from an old label.
+// The box that takes it prints "予備 20261211 - 20pcs / 20261212 - 5pcs". Templates without the field: on the setsubi line.
+const SPARE_FIELD_TEMPLATES = ['sample6.lbx', 'SRS3.lbx'];
+function ozeBoxProdDate(box) {
+  const pl = String((box && box.productionLot) || '').trim().replace(/[^0-9]/g, '');
+  if (/^20\d{6}$/.test(pl)) return pl;
+  const d = new Date((box && (box.printedAt || box.createdAt)) || '');
+  return isNaN(d) ? '' : new Date(d.getTime() + 9 * 3600 * 1000).toISOString().slice(0, 10).replace(/-/g, '');
+}
+// "2026-12-11" / "20261211" -> "20261211" (a real date), else ''
+function ozeCleanDate(v) {
+  const s = String(v || '').replace(/[^0-9]/g, '');
+  if (!/^20\d{6}$/.test(s)) return '';
+  const d = new Date(`${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}T00:00:00Z`);
+  return !isNaN(d) && d.toISOString().slice(0, 10).replace(/-/g, '') === s ? s : '';
+}
+// keypad: the 加工日 printed on the spare's (old) label -> 'YYYYMMDD' | null (cancel)
+async function ozeAskSpareDate(pieces) {
+  for (;;) {
+    const raw = await ozeNumberPad(ozeL('スペアの加工日 (ラベルの日付)', 'Spare production date (on its label)'),
+      ozeL(`${pieces} 個 · 例 20261211`, `${pieces} pcs · e.g. 20261211`), '', true);
+    if (raw == null) return null;
+    const d = ozeCleanDate(raw);
+    if (d) return d;
+    ozeToast(ozeL('日付を8桁で入力してください (例 20261211)', 'Enter the date as 8 digits (e.g. 20261211)'), 4000);
+  }
+}
+function ozeSpareLabelText(list) {
+  const parts = (list || []).filter(s => s && (parseInt(s.pieces, 10) || 0) > 0)
+    .map(s => `${s.prodDate || String(s.lotNumber || '').slice(0, 20) || '?'} - ${parseInt(s.pieces, 10) || 0}pcs`);
+  return parts.length ? `予備 ${parts.join(' / ')}` : '';
+}
+// put the spare text on the label query: its own field when the template has one, else after the setsubi text
+function ozeAddSpareToQuery(query, text) {
+  if (!text) return query;
+  const fm = /(?:^|&)filename=([^&]*)/.exec(query || '');
+  let tpl = ''; try { tpl = fm ? decodeURIComponent(fm[1]) : ''; } catch (e) { }
+  if (SPARE_FIELD_TEMPLATES.indexOf(tpl) >= 0) return `${query}&text_spare=${encodeURIComponent(text)}`;
+  return query.replace(/&text_setsubi=([^&]*)/, (m, v) => {
+    let name = ''; try { name = decodeURIComponent(v); } catch (e) { name = v; }
+    return `&text_setsubi=${encodeURIComponent(name ? `${name} ${text}` : text)}`;
+  });
+}
+
 async function ozeFetchBox(boxId) {
   const res = await fetch(`${serverURL}/api/oze-boxes/${encodeURIComponent(boxId)}`, { signal: AbortSignal.timeout(6000) });
   if (res.status === 404) return null;
@@ -6856,7 +6903,7 @@ async function ozeAddSpare() {
   });
   const run = getOzeRun(sebanggo);
   run.spare.push({
-    id: ozeUid('sp-'), pieces, lotNumber: lots.join(', ') || boxId, lots, sourceBoxId: boxId,
+    id: ozeUid('sp-'), pieces, lotNumber: lots.join(', ') || boxId, lots, sourceBoxId: boxId, prodDate: ozeBoxProdDate(box) || null,
     at: new Date().toISOString(), worker: document.getElementById('Machine Operator')?.value || '', used: false, boxId: null,
   });
   writeOzeRun(run);
@@ -6878,6 +6925,8 @@ async function ozeAddSpareManual(prefill) {
       [{ label: ozeL('このまま追加', 'Add anyway'), value: 'yes', kind: 'primary' }, { label: ozeL('キャンセル', 'Cancel'), value: 'no', kind: 'plain' }]);
     if (ok !== 'yes') return;
   }
+  const prodDate = await ozeAskSpareDate(pieces);
+  if (!prodDate) return;
   let run = getOzeRun(sebanggo);
   const lots = ozeKnownLots(run);
   const pick = await ozeDialog(ozeL('スペアのロット番号', 'Spare lot number'), ozeL(`${pieces} 個`, `${pieces} pcs`),
@@ -6888,9 +6937,9 @@ async function ozeAddSpareManual(prefill) {
   else if (pick === 'other') lotNumber = await ozeNumberPad(ozeL('スペアのロット番号', 'Spare lot number'), ozeL(`${pieces} 個`, `${pieces} pcs`), '', true);
   if (!lotNumber || !String(lotNumber).trim()) return;
   run = getOzeRun(sebanggo);
-  run.spare.push({ id: ozeUid('sp-'), pieces, lotNumber: String(lotNumber).trim(), at: new Date().toISOString(), worker: document.getElementById('Machine Operator')?.value || '', used: false, boxId: null });
+  run.spare.push({ id: ozeUid('sp-'), pieces, lotNumber: String(lotNumber).trim(), prodDate, at: new Date().toISOString(), worker: document.getElementById('Machine Operator')?.value || '', used: false, boxId: null });
   writeOzeRun(run);
-  logTabletAction('Spare added (OZE)', 'in-progress', { pieces, lotNumber }).catch(() => { });
+  logTabletAction('Spare added (OZE)', 'in-progress', { pieces, lotNumber, prodDate }).catch(() => { });
   ozeRefreshSpareField();
 }
 async function ozeOpenSpareManager() {

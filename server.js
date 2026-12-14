@@ -30021,6 +30021,7 @@ function _ozeSanitizeLive(raw) {
     // spare added on the cutter tablet for this run (not yet in a DCP box): the inline kensa takes it into its next label
     spare: (Array.isArray(raw.spare) ? raw.spare : []).slice(0, 30).map(x => ({
       id: _ozeStr(x && x.id, 40), pieces: _ozeNum(x && x.pieces), lotNumber: _ozeStr(x && x.lotNumber, 60),
+      prodDate: /^20\d{6}$/.test(String(x && x.prodDate || "")) ? String(x.prodDate) : null,
       sourceBoxId: _ozeStr(x && x.sourceBoxId, 80) || null, worker: _ozeStr(x && x.worker, 60), at: _ozeStr(x && x.at, 40)
     })).filter(x => x.id && x.pieces > 0),
     at: Date.now()
@@ -30276,7 +30277,8 @@ function _ozeSanitizeStage(raw) {
     qtyIn: _ozeNum(raw.qtyIn), ngTotal: _ozeNum(raw.ngTotal), defects: _ozeDefects(raw.defects), qtyOut: _ozeNum(raw.qtyOut),
     full: raw.full === undefined ? null : !!raw.full,
     spareAdded: (Array.isArray(raw.spareAdded) ? raw.spareAdded : []).slice(0, 20).map(s => ({
-      lotNumber: _ozeStr(s && s.lotNumber, 60), sourceBoxId: _ozeStr(s && s.sourceBoxId, 80) || null, qty: _ozeNum(s && s.qty)
+      lotNumber: _ozeStr(s && s.lotNumber, 60), sourceBoxId: _ozeStr(s && s.sourceBoxId, 80) || null, qty: _ozeNum(s && s.qty),
+      prodDate: /^20\d{6}$/.test(String(s && s.prodDate || "")) ? String(s.prodDate) : null
     })).filter(s => s.qty > 0 && (s.lotNumber || s.sourceBoxId)),
     at: raw.at ? _ozeStr(raw.at, 40) : null,
     // 保留品: an inline kensa box put on hold (only on a new box, see POST /api/oze-boxes)

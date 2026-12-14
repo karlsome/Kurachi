@@ -174,7 +174,7 @@
     // spare added here that no DCP label used: the inline kensa takes it into its next label (handed ones stay listed,
     // so kensa can tell "handed to kensa" from "removed here")
     var sp = (Array.isArray(run.spare) ? run.spare : []).filter(function (x) { return x && x.id && int(x.pieces) > 0 && (!x.used || x.toKensa); });
-    if (sp.length) live.spare = sp.map(function (x) { return { id: x.id, pieces: int(x.pieces), lotNumber: x.lotNumber || '', sourceBoxId: x.sourceBoxId || null, worker: x.worker || '', at: x.at || '' }; });
+    if (sp.length) live.spare = sp.map(function (x) { return { id: x.id, pieces: int(x.pieces), lotNumber: x.lotNumber || '', prodDate: x.prodDate || null, sourceBoxId: x.sourceBoxId || null, worker: x.worker || '', at: x.at || '' }; });
     return live;
   }
   var lastSent = '', lastSentAt = 0, sending = false;

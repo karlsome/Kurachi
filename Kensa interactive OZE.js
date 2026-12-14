@@ -171,6 +171,9 @@
     enterManually: ['手動で入力', 'Enter manually'],
     spareQtyTitle: ['予備の数量', 'Spare quantity'],
     spareLotPick: ['予備のロット番号', 'Spare lot number'],
+    spareDate: ['予備の加工日 (ラベルの日付)', 'Spare production date (on its label)'],
+    spareDateSub: ['{0} 個 · 例 20261211', '{0} pcs · e.g. 20261211'],
+    spareDateBad: ['日付を8桁で入力してください (例 20261211)', 'Enter the date as 8 digits (e.g. 20261211)'],
     spareLotPickSub: ['{0} 個', '{0} pcs'],
     spareOtherLot: ['他のロット（入力）', 'Other lot (type it)'],
     spareScanQr: ['ラベルのQRをスキャン', 'Scan the label QR'],
@@ -432,7 +435,8 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     spareSelf: 'A mesma caixa não pode ser sua própria reserva', spareTake: 'Peças tiradas desta caixa', spareNone: 'Nenhuma reserva adicionada',
     spareAddBtn: 'Adicionar reserva', spareHow: 'Adicionar reserva',
     scanSpareSub: 'Aponte a câmera para o QR da etiqueta da caixa reserva (nova ou antiga)', enterManually: 'Digitar manualmente',
-    spareQtyTitle: 'Quantidade da reserva', spareLotPick: 'Número do lote da reserva', spareLotPickSub: '{0} pçs', spareOtherLot: 'Outro lote (digitar)', spareScanQr: 'Ler o QR da etiqueta', spareScanSub: 'Etiqueta nova (com ID da caixa) ou antiga',
+    spareQtyTitle: 'Quantidade da reserva', spareLotPick: 'Número do lote da reserva',
+    spareDate: 'Data de produção da reserva (na etiqueta)', spareDateSub: '{0} pçs · ex. 20261211', spareDateBad: 'Digite a data com 8 dígitos (ex. 20261211)', spareLotPickSub: '{0} pçs', spareOtherLot: 'Outro lote (digitar)', spareScanQr: 'Ler o QR da etiqueta', spareScanSub: 'Etiqueta nova (com ID da caixa) ou antiga',
     spareByLot: 'Adicionar por número de lote', spareByLotSub: 'Leia ou digite o número do lote', spareLegacyTitle: 'Etiqueta antiga, {0} pçs: digite o lote',
     spareOtherProduct: 'Produto diferente ({0}): não pode ser usado como reserva.', spareKpi: 'Reserva', spareWillUse: 'usada na próxima etiqueta',
     spareUsedN: '{0} usadas', spareHistTitle: 'Histórico da reserva', spareHistTap: 'Toque para ver o histórico', spareNextBox: 'Próxima caixa', spareNoId: 'Sem ID',
@@ -925,7 +929,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       ids[x.id] = true;
       if (S.dcpSpareSeen.indexOf(x.id) >= 0) return;
       S.dcpSpareSeen.push(x.id);
-      S.spare = (S.spare || []).concat([{ lotNumber: String(x.lotNumber || '').slice(0, 60), sourceBoxId: x.sourceBoxId || null, qty: num(x.pieces),
+      S.spare = (S.spare || []).concat([{ lotNumber: String(x.lotNumber || '').slice(0, 60), sourceBoxId: x.sourceBoxId || null, qty: num(x.pieces), prodDate: x.prodDate || null,
         at: x.at || new Date().toISOString(), fromDcp: x.id, worker: x.worker || '' }]);
       added += num(x.pieces); changed = true;
     });
@@ -2382,7 +2386,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       return pre + 'text_setsubi=' + encodeURIComponent(mark + (name ? ' ' + name : ''));
     });
   }
-  function buildQuery(qty, boxId, layout, dateText) {
+  function buildQuery(qty, boxId, layout, dateText, spareList) {
     var L = S.label || {}, date = dateText || S.date || jstDate();
     var qr = (S.品番 || S.背番号) + ',' + qty + (boxId ? ',' + boxId : '');
     var lay = layout === 'none' ? (S.needsSai ? 'saiPending' : 'final') : layout;
@@ -2398,6 +2402,8 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     } else if (lay === 'hold' && MARK_FIELD_TEMPLATES.indexOf(f.filename) >= 0) {   // 保留品: large, in its own field (no sign box)
       f.text_mark = mark; f.text_setsubi = boxId || '';
     }
+    var sp = spareLabelText(spareList);   // 予備 <date> - <n>pcs: own field, or after the box ID on other templates
+    if (sp) { if (SPARE_FIELD_TEMPLATES.indexOf(f.filename) >= 0) f.text_spare = sp; else f.text_setsubi = (f.text_setsubi ? f.text_setsubi + ' ' : '') + sp; }
     return Object.keys(f).map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(f[k] == null ? '' : f[k]); }).join('&');
   }
 
@@ -2630,10 +2636,10 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         machines: UNIT_MACHINES, factory: FACTORY, worker: L.worker || '', printedAt: new Date().toISOString(),
         qtyLabel: qty, qtyFull: S.収容数 || null, partial: partial, sparePieces: usePcs, productionLot: S.date || jstDate(),
         lots: ((L.lots) || []).map(function (l) { return { source: 'material', lotNumber: l.lotNumber, machine: l.machine || null }; })
-          .concat(useSpare.map(function (x) { return { source: 'spare', lotNumber: x.lotNumber || null, sourceBoxId: x.sourceBoxId || null, qty: x.qty }; })),
+          .concat(useSpare.map(function (x) { return { source: 'spare', lotNumber: x.lotNumber || null, sourceBoxId: x.sourceBoxId || null, qty: x.qty, prodDate: x.prodDate || null }; })),
         stage: { stageUid: uid('kst'), process: 'kensa', kind: 'inline', workers: S.workers, sessionId: S.sessionId, machine: UNIT,
           qtyIn: qty + ngBox - usePcs, ngTotal: ngBox, defects: sinceNg, qtyOut: qty,
-          spareAdded: useSpare.map(function (x) { return { lotNumber: x.lotNumber || null, sourceBoxId: x.sourceBoxId || null, qty: x.qty }; }) }
+          spareAdded: useSpare.map(function (x) { return { lotNumber: x.lotNumber || null, sourceBoxId: x.sourceBoxId || null, qty: x.qty, prodDate: x.prodDate || null }; }) }
       };
       if (hold) {
         body.partial = false;
@@ -2647,7 +2653,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       } catch (e) { console.warn('[OZE kensa] box ID not issued', e); }
       if (!boxId) toast(t('noIdPrinted'), 5000);
       if (hold) layout = 'hold';   // also without an ID (server down): the paper must say 保留品
-      var query = buildQuery(qty, boxId, layout);
+      var query = buildQuery(qty, boxId, layout, null, useSpare);
       var nb = { boxId: boxId, qty: qty, partial: partial, layout: layout, query: query, at: body.printedAt, reprints: 0, spare: useSpare };
       if (hold) { nb.hold = true; nb.holdReason = d.reason; nb.holdNote = d.note || ''; }
       S.boxes.push(nb);
@@ -2822,18 +2828,50 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
   }
   function askLot(title) { return keypadAsk(title, null, { text: true }); }
   // count on the keypad, then (withLot) the lot number on the keypad
+  // withLot (a spare without a box ID): also the production date printed on its label, then the lot number
   async function askQty(title, def, withLot) {
     var q = num(await keypadAsk(title + ' · ' + t('spareQtyIn'), def));
     if (!(q > 0)) return null;
-    var lot = '';
-    if (withLot) { lot = String(await askLot(t('spareLotPick') + ' · ' + t('spareLotPickSub', q)) || '').trim(); if (!lot) return null; }
-    return { qty: q, lotNumber: lot };
+    var lot = '', pd = null;
+    if (withLot) {
+      pd = await askSpareDate(q); if (!pd) return null;
+      lot = String(await askLot(t('spareLotPick') + ' · ' + t('spareLotPickSub', q)) || '').trim(); if (!lot) return null;
+    }
+    return { qty: q, lotNumber: lot, prodDate: pd };
+  }
+  // ---- spare production date on the label (field "spare" in the 加工日 cell; same as DCP interactive backend.js) ----
+  var SPARE_FIELD_TEMPLATES = ['sample6.lbx', 'SRS3.lbx'];
+  function cleanDate(v) {
+    var s = String(v || '').replace(/[^0-9]/g, '');
+    if (!/^20\d{6}$/.test(s)) return '';
+    var d = new Date(s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8) + 'T00:00:00Z');
+    return !isNaN(d) && d.toISOString().slice(0, 10).replace(/-/g, '') === s ? s : '';
+  }
+  function boxProdDate(b) {
+    var pl = cleanDate(b && b.productionLot); if (pl) return pl;
+    var d = new Date((b && (b.printedAt || b.createdAt)) || '');
+    return isNaN(d) ? '' : new Date(d.getTime() + 9 * 3600 * 1000).toISOString().slice(0, 10).replace(/-/g, '');
+  }
+  async function askSpareDate(q) {
+    for (;;) {
+      var raw = await keypadAsk(t('spareDate') + ' · ' + t('spareDateSub', q), null, { text: true });
+      if (raw == null) return null;
+      var d = cleanDate(raw); if (d) return d;
+      toast(t('spareDateBad'), 4000);
+    }
+  }
+  // "予備 20261211 - 20pcs / 20261212 - 5pcs" (always Japanese, like the label marks)
+  function spareLabelText(list) {
+    var parts = (list || []).filter(function (x) { return x && num(x.qty) > 0; }).map(function (x) {
+      return (x.prodDate || String(x.lotNumber || '').slice(0, 20) || '?') + ' - ' + num(x.qty) + 'pcs';
+    });
+    return parts.length ? '予備 ' + parts.join(' / ') : '';
   }
   async function addSpareLot(def) {
     if (!S.box) return toast(t('noBox'));
     var v = await askQty(t('spareLotTitle'), def || boxNums().need || '', true);
     if (!v) return;
-    S.box.spare.push({ lotNumber: v.lotNumber.slice(0, 60), sourceBoxId: null, qty: v.qty });
+    S.box.spare.push({ lotNumber: v.lotNumber.slice(0, 60), sourceBoxId: null, qty: v.qty, prodDate: v.prodDate || null });
     save(); render(); scheduleHeartbeat();
   }
   function sameHinban(a, b) { return String(a || '').replace(/\s+/g, '').toUpperCase() === String(b || '').replace(/\s+/g, '').toUpperCase(); }
@@ -2844,7 +2882,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     if (p.hinban && prod.品番 && !sameHinban(p.hinban, prod.品番)) { toast(t('spareOtherProduct', p.hinban), 5000); return null; }
     if (!p.boxId) {
       var lv = await askQty(t('spareLegacyTitle', p.qty || '?'), (need ? Math.min(p.qty || need, need) : p.qty) || '', true);
-      return lv ? { lotNumber: lv.lotNumber.slice(0, 60), sourceBoxId: null, qty: lv.qty } : null;
+      return lv ? { lotNumber: lv.lotNumber.slice(0, 60), sourceBoxId: null, qty: lv.qty, prodDate: lv.prodDate || null } : null;
     }
     if (prod.boxId && p.boxId === prod.boxId) { toast(t('spareSelf'), 4000); return null; }
     var b;
@@ -2856,7 +2894,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     var v = await askQty(t('spareTake') + ' · ' + b.boxId, (need ? Math.min(have, need) : have) || '', false);
     if (!v) return null;
     var lots = (b.lots || []).map(function (l) { return l && l.lotNumber; }).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
-    return { lotNumber: lots.join(', ').slice(0, 60), sourceBoxId: b.boxId, qty: v.qty };
+    return { lotNumber: lots.join(', ').slice(0, 60), sourceBoxId: b.boxId, qty: v.qty, prodDate: boxProdDate(b) || null };
   }
   async function addSpareBox() {
     if (!S.box) return toast(t('noBox'));
@@ -2872,6 +2910,8 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
   async function manualInlineSpare() {
     var qty = num(await keypadAsk(t('spareQtyTitle')));
     if (!(qty > 0)) return null;
+    var pd = await askSpareDate(qty);
+    if (!pd) return null;
     var lots = lotNumbers();
     var pick = await modal(t('spareLotPick'), t('spareLotPickSub', qty),
       lots.map(function (l, i) { return { label: l, kind: 'ghost', value: 'lot:' + i }; })
@@ -2880,7 +2920,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     if (pick && pick.indexOf('lot:') === 0) lot = lots[num(pick.slice(4))];
     else if (pick === 'other') lot = String(await askLot(t('spareLotPick') + ' · ' + t('spareLotPickSub', qty)) || '').trim();
     if (!lot) return null;
-    return { lotNumber: String(lot).slice(0, 60), sourceBoxId: null, qty: qty };
+    return { lotNumber: String(lot).slice(0, 60), sourceBoxId: null, qty: qty, prodDate: pd };
   }
   /* inline: 予備を追加 -> camera scanner (new or old label QR), or 手動で入力 -> count + lot; used up by the next printed label */
   async function addInlineSpare() {
@@ -2961,7 +3001,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       stageUid: b.stageUid, process: MODE === 'sai' ? 'saiKensa' : 'kensa', kind: MODE === 'sai' ? 'sai' : 'solo',
       workers: S.workers, sessionId: S.sessionId, machine: UNIT, qtyIn: n.qtyIn, ngTotal: n.ng, defects: defects, qtyOut: n.out
     };
-    if (MODE === 'sai') { stage.full = n.full; stage.spareAdded = b.spare.map(function (x) { return { lotNumber: x.lotNumber, sourceBoxId: x.sourceBoxId, qty: x.qty }; }); }
+    if (MODE === 'sai') { stage.full = n.full; stage.spareAdded = b.spare.map(function (x) { return { lotNumber: x.lotNumber, sourceBoxId: x.sourceBoxId, qty: x.qty, prodDate: x.prodDate || null }; }); }
     var r;
     try {
       if (b.boxId) {
@@ -2982,7 +3022,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     }
     var doc = r.body, layout = doc.layout || 'final';
     var dateText = /^\d{4}-\d{2}-\d{2}$/.test(b.productionLot || '') ? b.productionLot : '';
-    var query = buildQuery(n.out, doc.boxId, layout, dateText);
+    var query = buildQuery(n.out, doc.boxId, layout, dateText, b.spare);
     S.boxes.push({ boxId: doc.boxId, qty: n.out, partial: MODE === 'sai' ? !n.full || !!b.partial : !!(n.cap && n.out < n.cap), layout: layout, query: query,
       at: new Date().toISOString(), reprints: 0, qtyIn: n.qtyIn, ng: n.ng, defects: defects, spare: b.spare.slice(), legacy: !!b.legacy });
     S.box = null; S.defects = {};
