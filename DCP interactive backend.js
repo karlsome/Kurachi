@@ -6453,7 +6453,7 @@ async function ozeAskBox(qtyLabel, run) {
   if (ozeReprintable(run).length) {
     buttons.push({ label: ozeL('ラベルを再印刷', 'Reprint label'), value: 'reprint', kind: 'plain' });
   }
-  if (window.OzeVoidLabel) buttons.push({ label: ozeL('余分なラベルを無効化 (スキャン)', 'Void an extra label (scan)'), value: 'void', kind: 'plain' });
+  if (window.OzeVoidLabel && !ozeInlineKensaActive()) buttons.push({ label: ozeL('余分なラベルを無効化 (スキャン)', 'Void an extra label (scan)'), value: 'void', kind: 'plain' });
   buttons.push({ label: ozeL('キャンセル', 'Cancel'), value: 'cancel', kind: 'plain' });
   let choice = await ozeDialog(ozeL('この箱は満杯ですか？', 'Is this box full?'), html, buttons);
   if (choice === 'void') { setTimeout(ozeOpenVoidLabel, 0); return { kind: 'cancel' }; }
@@ -6679,7 +6679,10 @@ function ozeApplyVoid(doc) {
   ozeRefreshSpareField();
   logTabletAction('Label voided', 'Completed', { boxId: doc.boxId, qty: p.qty, reason: doc.voidReason || null }).catch(() => { });
 }
+// an inline kensa tablet is linked (DCP interactive OZE kensa.js): it prints and voids the labels, DCP shows no void button
+function ozeInlineKensaActive() { return !!(window.DCPOzeKensa && window.DCPOzeKensa.active); }
 function ozeOpenVoidLabel() {
+  if (ozeInlineKensaActive()) { ozeToast(ozeL('検査タブレットでラベルを無効化してください', 'Void labels on the kensa tablet')); return; }
   if (!window.OzeVoidLabel) { ozeToast(ozeL('無効化機能を読み込めません', 'Void label is not loaded')); return; }
   window.OzeVoidLabel.open({
     server: serverURL,
@@ -6696,9 +6699,16 @@ function ozeOpenVoidLabel() {
   });
 }
 window.ozeOpenVoidLabel = ozeOpenVoidLabel;
-// Small button under the print buttons (production tab + kensa tab)
+// Small button under the print buttons (production tab + kensa tab); hidden while an inline kensa tablet is linked
+// (body.oze-inline-kensa, set by DCP interactive OZE kensa.js)
 function ozeMountVoidButtons() {
   if (!isOzeBoxPage()) return;
+  if (!document.getElementById('ozeVoidBtnCss')) {
+    const st = document.createElement('style');
+    st.id = 'ozeVoidBtnCss';
+    st.textContent = 'body.oze-inline-kensa .oze-void-btn{display:none !important;}';
+    document.head.appendChild(st);
+  }
   ['prodPrintLabelButton', 'kensaPrintLabelButton'].forEach(id => {
     const pb = document.getElementById(id);
     const row = pb && pb.parentNode;
