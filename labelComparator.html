@@ -1532,6 +1532,35 @@ function extractOurBoxId(qr) {
   return (parts.length >= 3 && parts[2].trim()) || null;
 }
 
+// Box IDs that already got a 一致 on this tablet, so the same box is not checked twice.
+// Kept in localStorage as { boxId: matchedAtMs } for 30 days. A 不一致 is not recorded, so the
+// box can be scanned again after fixing the label.
+const MATCHED_BOX_IDS_KEY = 'labelComparatorMatchedBoxIds';
+const MATCHED_BOX_IDS_DAYS = 30;
+function loadMatchedBoxIds() {
+  try {
+    const map = JSON.parse(localStorage.getItem(MATCHED_BOX_IDS_KEY) || '{}') || {};
+    const cutoff = Date.now() - MATCHED_BOX_IDS_DAYS * 24 * 60 * 60 * 1000;
+    Object.keys(map).forEach(id => { if (!(map[id] > cutoff)) delete map[id]; });
+    return map;
+  } catch (e) {
+    return {};
+  }
+}
+function isBoxIdAlreadyMatched(boxId) {
+  return !!boxId && Object.prototype.hasOwnProperty.call(loadMatchedBoxIds(), boxId);
+}
+function rememberMatchedBoxId(boxId) {
+  if (!boxId) return;
+  try {
+    const map = loadMatchedBoxIds();
+    map[boxId] = Date.now();
+    localStorage.setItem(MATCHED_BOX_IDS_KEY, JSON.stringify(map));
+  } catch (e) {
+    console.error('Could not save matched box ID:', e);
+  }
+}
+
 function addLogEntry(customerProduct, ourProduct, isMatch, customerQR, ourQR) {
   const timestamp = new Date().toISOString();
   const customerType = domCache['customerSelect'] ? domCache['customerSelect'].value : 'tn';
@@ -2304,6 +2333,22 @@ document.addEventListener("DOMContentLoaded", () => {
     return null;
   }
 
+  // Same box label (box ID) already got a 一致: tell the worker, don't compare again.
+  function warnBoxAlreadyScanned(boxId) {
+    if (domCache['ourQR']) domCache['ourQR'].value = "";
+    if (domCache['result']) {
+      domCache['result'].textContent = `このQRコードは既にスキャン済みです (${boxId})`;
+      domCache['result'].className = "mt-6 text-center text-lg font-semibold text-red-600";
+    }
+    updateScanStatus(`既に照合済みの箱です: ${boxId}`, 'error');
+    playAlertSound();
+    setTimeout(() => saveFormData({
+      customerQR: domCache['customerQR'] ? domCache['customerQR'].value : '',
+      ourQR: '',
+      customerType: domCache['customerSelect'] ? domCache['customerSelect'].value : 'tn'
+    }), 0);
+  }
+
   function updateScanStatus(message, type = 'info') {
     if (domCache['scanStatus']) {
       domCache['scanStatus'].textContent = message;
@@ -2383,6 +2428,12 @@ document.addEventListener("DOMContentLoaded", () => {
       customerQRField.value = qrCode;
       updateScanStatus("✅ お客様QRをスキャンしました", 'success');
     } else {
+      const scannedBoxId = extractOurBoxId(qrCode);
+      if (isBoxIdAlreadyMatched(scannedBoxId)) {
+        warnBoxAlreadyScanned(scannedBoxId);
+        lastScanTime = performance.now();
+        return;
+      }
       ourQRField.value = qrCode;
       updateScanStatus("✅ 社内QRをスキャンしました", 'success');
     }
@@ -2426,6 +2477,12 @@ document.addEventListener("DOMContentLoaded", () => {
     console.debug('Customer QR for extraction:', customerQR);
     console.debug('Our QR for extraction:', ourQR);
     
+    const ourBoxId = extractOurBoxId(ourQR);
+    if (isBoxIdAlreadyMatched(ourBoxId)) {
+      warnBoxAlreadyScanned(ourBoxId);
+      return;
+    }
+
     // Extract product codes (these functions are now optimized)
     const customerProduct = await extractCustomerProduct(customerQR);
     const ourProduct = extractOurProduct(ourQR);
@@ -2456,6 +2513,7 @@ document.addEventListener("DOMContentLoaded", () => {
       
       // Play success sound to indicate match
       playSuccessSound();
+      rememberMatchedBoxId(ourBoxId);
       
       // Clear input fields immediately to prepare for next scan
       // But keep the result message and success sound
