@@ -31135,7 +31135,7 @@ app.delete("/api/label-templates", async (req, res) => {
 //   minipcAssignDB     per factory + machine + key: the version that machine should run
 //   minipcStatusDB     per machine: last heartbeat of its updater (what runs, busy, IPs, last result)
 //   minipcDeployLogDB  events: uploaded, assigned, updated, rolled_back, failed (history: what ran when)
-// 小瀬 only for now (SCNA has other scripts; add them to MINIPC_FACTORY_SCRIPTS).
+// 小瀬 + 倉知 (SCNA has other scripts; add them to MINIPC_FACTORY_SCRIPTS).
 // ---------------------------------------------------------------------------
 const MINIPC_FACTORY_SCRIPTS = {
   "小瀬": [
@@ -31143,6 +31143,19 @@ const MINIPC_FACTORY_SCRIPTS = {
       key: "listener", label: "NC listener", labelJa: "NC リスナー", wait: "cutter",
       file: /^pclistenerNC[\w\-]*\.py$/i, notFile: /scna|kurachi/i,
       // the updater writes each PC's own values into these lines (os.environ.get(...) form)
+      requires: [/^MACHINE_NAME\s*=\s*os\.environ\.get\(\s*["']MACHINE_NAME["']/m],
+    },
+    {
+      key: "printServer", label: "Label print server", labelJa: "ラベル印刷サーバー", wait: "print",
+      file: /^brotherPrinterSend[\w\-]*\.py$/i, notFile: null,
+      requires: [/^VERSION\s*=\s*["'][^"']+["']/m],
+    },
+  ],
+  // 倉知 (NCC01, older cutter): its own listener (pclistener*-Kurachi.py), same print server file as 小瀬
+  "倉知": [
+    {
+      key: "listener", label: "NC listener (Kurachi)", labelJa: "NC リスナー（倉知）", wait: "cutter",
+      file: /^pclistener[\w\-]*kurachi[\w\-]*\.py$/i, notFile: /scna/i,
       requires: [/^MACHINE_NAME\s*=\s*os\.environ\.get\(\s*["']MACHINE_NAME["']/m],
     },
     {
