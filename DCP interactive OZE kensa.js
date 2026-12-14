@@ -347,11 +347,19 @@
   function inspectors() {
     return String((($('Kensa Name') || {}).value) || '').split(/[,、，]/).map(function (x) { return x.trim(); }).filter(Boolean).slice(0, 2);
   }
+  // 保留品 on the DCP print dialog: only when DCP's own 検査 does the inspection (no inline kensa tablet active)
+  window.ozeDcpKensaCanHold = function () { return !K.active && kensaOn() && inspectors().length > 0; };
   function dcpStage(body) {
     if (K.active || !kensaOn()) return null;
     var w = inspectors(); if (!w.length) return null;
     var run = body.runId || 'norun';
     var q = int(body.qtyLabel);
+    if (body.holdInfo) {   // 保留品: no NG in it (NG since the last box stays for the next normal box), not good either
+      var hi = body.holdInfo;
+      return { stageUid: 'kst-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), process: 'kensa', kind: 'dcp',
+        workers: w, sessionId: ('dcp-' + run).slice(0, 64), machine: UNIT, qtyIn: q, ngTotal: 0, defects: [], qtyOut: q,
+        hold: true, holdReason: hi.reason, holdReasonText: hi.reasonText || '', holdNote: hi.note || '' };
+    }
     var st = dkState(), since = [], prev = st.ngAtLastBox || {};
     dkPayload().forEach(function (d) { var c = d.count - int(prev[d.id]); if (c > 0) since.push({ id: d.id, jp: d.jp, en: d.en, count: c }); });
     var ngBox = since.reduce(function (n, d) { return n + d.count; }, 0);
@@ -364,15 +372,16 @@
       var origPost = window.postOzeBox;
       var p = async function (body) {
         var st = body && !body.stage ? dcpStage(body) : null;
-        if (!st) return origPost.apply(this, arguments);
+        if (!st) { var b0 = Object.assign({}, body); delete b0.holdInfo; return origPost.call(this, b0); }
+        var send = Object.assign({}, body, { stage: st }); delete send.holdInfo;
         var res = await fetchNative(server() + '/api/oze-boxes', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({}, body, { stage: st })),
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(send),
           signal: AbortSignal.timeout(5000)
         });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         var doc = await res.json();
         if (!doc || !doc.boxId) throw new Error('no boxId');
-        saveMark(doc.boxId, doc.layout === 'saiPending' ? '再検査待ち' : doc.layout === 'final' ? '検査済' : '');
+        saveMark(doc.boxId, doc.layout === 'saiPending' ? '再検査待ち' : doc.layout === 'final' ? '検査済' : doc.layout === 'hold' ? '保留品' : '');
         return doc.boxId;
       };
       p.__ozeKensa = true;
@@ -391,6 +400,8 @@
           var tplName = ''; try { tplName = fm ? decodeURIComponent(fm[1]) : ''; } catch (e) { }
           if (mark === '再検査待ち' && MARK_FIELD_TEMPLATES.indexOf(tplName) >= 0 && !/(?:^|&)text_mark=/.test(query)) {
             query += '&text_mark=' + encodeURIComponent(mark) + '&text_markbox=%20';   // own field + sign/hanko box
+          } else if (mark === '保留品' && MARK_FIELD_TEMPLATES.indexOf(tplName) >= 0 && !/(?:^|&)text_mark=/.test(query)) {
+            query += '&text_mark=' + encodeURIComponent(mark);                          // own field, no sign box
           } else if (mark) {
             query = query.replace(/&text_setsubi=([^&]*)/, function (all, v) {
               var name = ''; try { name = decodeURIComponent(v); } catch (e) { name = v; }
@@ -514,11 +525,17 @@
   // the same three cards as the kensa tablet, for the whole run: received = the cutter's good so far (Final Quantity),
   // kensa NG = the tiles (carried + here − corrections), good = received − NG
   function kensaNgShown() { return Math.max(0, dkTotal() + dkCarriedTotal() - dkCorrectionTotal()); }
+  // 保留品 boxes printed on this tablet in this run: neither good nor NG
+  function holdShown() {
+    var r = readRun(); if (!r || !Array.isArray(r.prints)) return 0;
+    return r.prints.reduce(function (n, p) { return n + (p && p.hold ? int(p.qty) : 0); }, 0);
+  }
   function qtyCards() {
-    var rec = int(($('total') || {}).value), ng = kensaNgShown();
+    var rec = int(($('total') || {}).value), ng = kensaNgShown(), hold = holdShown();
     return '<div class="dk-num"><div class="lbl">' + esc(tr('受入数', 'Received')) + '</div><div class="val">' + rec + '</div></div>' +
       '<div class="dk-num ng"><div class="lbl">' + esc(tr('検査不良', 'Kensa NG')) + '</div><div class="val">' + ng + '</div></div>' +
-      '<div class="dk-num good"><div class="lbl">' + esc(tr('良品', 'Good')) + '</div><div class="val">' + Math.max(0, rec - ng) + '</div></div>';
+      '<div class="dk-num good"><div class="lbl">' + esc(tr('良品', 'Good')) + '</div><div class="val">' + Math.max(0, rec - ng - hold) + '</div>' +
+      (hold ? '<div style="font-size:12px;font-weight:700;color:#6B21A8;margin-top:2px;">' + esc(tr('保留品 ', 'On hold ')) + hold + '</div>' : '') + '</div>';
   }
   // NG can never be more than the pieces: kensa NG (tiles) > cutter good + all spare of this run (boxed or waiting) -> stop
   function ngOverInfo() {

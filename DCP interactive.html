@@ -4771,7 +4771,7 @@
             html += `  <h3>${_t('submit_data_summary')}</h3>`;
             html += row(_t('submit_lbl_sebanggo'), (values.sebanggo || '---'));
             html += row(_t('submit_lbl_hinban'), (values.hinban || '---'));
-            html += row(_t('submit_lbl_worker'), (values.workerName || '---'), `<button type="button" class="row-edit-btn" onclick="openWorkerModal()">${_t('submit_edit_btn')}</button>`);
+            html += row(_t('submit_lbl_worker'), (values.workerName || '---'), `<button type="button" class="row-edit-btn" onclick="openSubmitWorkerEditor()">${_t('submit_edit_btn')}</button>`);
             html += row(_t('submit_lbl_date'), (values.date || '---'), edit(3, 'Lot No.'));
             html += row(_t('submit_lbl_time'), (values.startTime || '--:--') + ' ~ ' + (values.endTime || '--:--'), edit(3, 'Start Time'));
             const machines = (typeof groupedMachines !== 'undefined' && groupedMachines.length > 0) ? groupedMachines : [document.getElementById('machine-selector')?.value || 'UNKNOWN'];
@@ -6397,7 +6397,7 @@
         // Dynamic press defect buttons from 不良管理 (non-SCNA only)
         if (new URLSearchParams(location.search).get('filter') !== 'SCNA') document.write('<script src="DCP interactive defects.js?v=df2"><\/script>');
         // Inline kensa link: live count to the kensa tablet, Run_ID in every record, kensa prints while it is in session (non-SCNA only)
-        if (new URLSearchParams(location.search).get('filter') !== 'SCNA') document.write('<script src="DCP interactive OZE kensa.js?v=k13"><\/script>');
+        if (new URLSearchParams(location.search).get('filter') !== 'SCNA') document.write('<script src="DCP interactive OZE kensa.js?v=k14"><\/script>');
     </script>
     <script>
         // 初物 / 終物 per machine + 3-cycle 初物 prompt / pause (OZE 小瀬 or CNC tablets; never SCNA)

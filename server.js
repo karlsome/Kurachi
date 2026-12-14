@@ -30848,8 +30848,18 @@ async function _ozeDcpKensaFields(doc, formData, database) {
   if (h) doc.Kensa_Handover_From = { kensaRecordId: _ozeStr(h.kensaRecordId, 40) || null, by: _ozeStr(h.by, 12), at: _ozeNum(h.at) || null };
   doc.Needs_SaiKensa = await _ozeNeedsSai(_ozeWorkers(doc.Worker_Name));
   if (runId) {
-    const boxes = await client.db(DB_NAME).collection("ozeBoxDB").find({ runId, factory: formData.工場, "stages.kind": "dcp" }, { projection: { boxId: 1 } }).toArray();
+    // voided labels (oze void label.js) are not boxes; 保留品 boxes are neither good nor NG: Total = PQ - NG - hold
+    const boxes = await client.db(DB_NAME).collection("ozeBoxDB").find({ runId, factory: formData.工場, "stages.kind": "dcp", voided: { $ne: true } },
+      { projection: { boxId: 1, hold: 1, qtyLabel: 1, holdReason: 1, holdReasonText: 1, holdNote: 1, heldAt: 1 } }).toArray();
     doc.Box_IDs = boxes.map(b => b.boxId);
+    const held = boxes.filter(b => b.hold === true);
+    const holdQty = held.reduce((n, b) => n + _ozeNum(b.qtyLabel), 0);
+    if (holdQty > 0) {
+      doc.Hold_Qty = holdQty;
+      doc.Hold_Boxes = held.map(b => ({ boxId: b.boxId, qty: _ozeNum(b.qtyLabel), reason: b.holdReason || "", reasonText: b.holdReasonText || "", note: b.holdNote || "", at: b.heldAt || null }));
+      doc.Total = Math.max(0, pq - ng - holdQty);
+      doc.Remaining_Quantity = doc.Total;
+    }
   }
   doc.Oze_Kensa_Version = 1;
   // carried defects taken back on DCP (− on a carried tile): lower them in the earlier records of the run now

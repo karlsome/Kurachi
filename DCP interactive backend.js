@@ -4115,6 +4115,85 @@ function openWorkerModal(slotIndex = 0) {
   renderWorkerNames();
 }
 
+// Submit tab > 作業者 > 編集: the whole worker list (Step 0 picked them; one may turn out not to have worked).
+// Tap a name to change it (same picker, it opens on top), 削除 removes that person, + adds one. The checklist answers
+// of the start of production are left as they were (who did the checklist does not change).
+function wkL(ja, en) {
+  let lang = 'ja';
+  try { lang = (typeof getCurrentLanguage === 'function' ? getCurrentLanguage() : localStorage.getItem('appLanguage')) || 'ja'; } catch (e) { }
+  return lang === 'ja' ? ja : en;
+}
+function wkEsc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function submitWorkersChanged() {
+  renderWorkerListUI();                 // rewrites the hidden 'Machine Operator' value from selectedWorkerNames
+  saveWorkerNamesToStorage();
+  if (typeof saveInputs === 'function') { try { saveInputs(); } catch (e) { } }
+  const input = document.getElementById('Machine Operator');
+  if (input) input.dispatchEvent(new Event('change'));
+  if (typeof updateSubmitSummary === 'function') updateSubmitSummary();
+}
+window.openSubmitWorkerEditor = function () {
+  if (!Array.isArray(window.selectedWorkerNames) || !window.selectedWorkerNames.some(n => (n || '').trim())) {
+    const v = (document.getElementById('Machine Operator')?.value || '').split(',').map(n => n.trim()).filter(Boolean);
+    window.selectedWorkerNames = v.length ? v : [''];
+  }
+  document.getElementById('submitWorkerEditor')?.remove();
+  const ov = document.createElement('div');
+  ov.id = 'submitWorkerEditor';
+  // below the worker picker (.modal z-index 100000), so the picker opens on top of this list
+  ov.style.cssText = 'position:fixed;inset:0;z-index:99990;background:rgba(16,24,40,.45);display:flex;align-items:center;justify-content:center;padding:20px;';
+  document.body.appendChild(ov);
+  const render = () => {
+    const names = window.selectedWorkerNames || [''];
+    const filled = names.filter(n => (n || '').trim()).length;
+    ov.innerHTML = '<div style="background:var(--bg-surface,#fff);color:var(--text-main,#101828);border-radius:var(--card-radius,14px);' +
+      'box-shadow:0 20px 50px rgba(0,0,0,.25);width:100%;max-width:460px;max-height:90vh;overflow:auto;padding:22px;">' +
+      `<div style="font-weight:800;font-size:19px;">${wkL('作業者を編集', 'Edit workers')}</div>` +
+      `<div style="color:var(--text-muted,#475467);font-size:14px;margin:4px 0 14px;">${wkL('名前をタップすると変更できます。作業していない人は削除してください。', 'Tap a name to change it. Remove anyone who did not work.')}</div>` +
+      names.map((n, i) => '<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;">' +
+        `<button type="button" data-wk-pick="${i}" style="flex:1;text-align:left;min-height:52px;padding:10px 14px;border-radius:10px;border:1px solid #e6e8ef;background:#f8f9fa;font-weight:700;font-size:1rem;color:#1f2733;cursor:pointer;">` +
+        `${i + 1}. ${(n || '').trim() ? wkEsc(n) : `<span style="color:#98A2B3;font-weight:600;">${wkL('タップして選択', 'Tap to choose')}</span>`}</button>` +
+        `<button type="button" data-wk-del="${i}" ${names.length <= 1 ? 'disabled' : ''} style="min-height:52px;padding:0 14px;border-radius:10px;border:1px solid #DC2626;background:#fff;color:#DC2626;font-weight:800;cursor:pointer;${names.length <= 1 ? 'opacity:.35;' : ''}">${wkL('削除', 'Remove')}</button>` +
+        '</div>').join('') +
+      `<button type="button" data-wk-add class="btn btn-secondary btn-full" style="min-height:48px;font-weight:700;margin-top:4px;">+ ${wkL('作業者を追加', 'Add worker')}</button>` +
+      `<button type="button" data-wk-done class="btn btn-primary btn-full" style="min-height:52px;font-size:16px;margin-top:12px;" ${filled ? '' : 'disabled'}>${wkL('完了', 'Done')}</button>` +
+      '</div>';
+  };
+  const onChange = () => { if (document.body.contains(ov)) render(); };
+  const op = document.getElementById('Machine Operator');
+  if (op) op.addEventListener('change', onChange);
+  ov.addEventListener('click', ev => {
+    const pick = ev.target.closest('[data-wk-pick]');
+    const del = ev.target.closest('[data-wk-del]');
+    if (pick) { openWorkerModal(parseInt(pick.getAttribute('data-wk-pick'), 10)); return; }
+    if (del && !del.disabled) {
+      const i = parseInt(del.getAttribute('data-wk-del'), 10);
+      const removed = (window.selectedWorkerNames[i] || '').trim();
+      window.selectedWorkerNames.splice(i, 1);
+      if (!window.selectedWorkerNames.length) window.selectedWorkerNames = [''];
+      submitWorkersChanged();
+      render();
+      if (removed) logTabletAction('Worker removed at submit', 'in-progress', { removed, workerNames: window.selectedWorkerNames }).catch(() => { });
+      return;
+    }
+    if (ev.target.closest('[data-wk-add]')) {
+      window.selectedWorkerNames = window.selectedWorkerNames.filter(n => (n || '').trim());
+      window.selectedWorkerNames.push('');
+      render();
+      openWorkerModal(window.selectedWorkerNames.length - 1);
+      return;
+    }
+    if (ev.target.closest('[data-wk-done]')) {
+      window.selectedWorkerNames = window.selectedWorkerNames.filter(n => (n || '').trim());
+      if (!window.selectedWorkerNames.length) window.selectedWorkerNames = [''];
+      submitWorkersChanged();
+      if (op) op.removeEventListener('change', onChange);
+      ov.remove();
+    }
+  });
+  render();
+};
+
 function closeWorkerModal() {
   const modal = document.getElementById('workerNameModal');
   if (modal) modal.style.display = 'none';
@@ -6136,7 +6215,8 @@ window.getOzeRunPayload = function () {
   const spare = Array.isArray(run.spare) ? run.spare : [];
   if (boxIds.length || prints.length) { out.Run_ID = run.runId; out.Box_IDs = boxIds.slice(); }
   if (prints.length) {
-    out.Printed_Boxes = prints.map(p => ({ boxId: p.boxId || null, qty: p.qty, partial: !!p.partial, sparePieces: p.sparePieces || 0, at: p.at, reprints: p.reprints || 0 }));
+    out.Printed_Boxes = prints.map(p => Object.assign({ boxId: p.boxId || null, qty: p.qty, partial: !!p.partial, sparePieces: p.sparePieces || 0, at: p.at, reprints: p.reprints || 0 },
+      p.hold ? { hold: true, holdReason: p.holdReason || null } : {}));
     out.Boxed_Pieces = prints.reduce((n, p) => n + Math.max(0, (p.qty || 0) - (p.sparePieces || 0)), 0);
   }
   if (spare.length) out.Spare_Lots = spare.map(s => ({ lotNumber: s.lotNumber, pieces: s.pieces, at: s.at, worker: s.worker || '', boxId: s.boxId || null, used: !!s.used, toKensa: s.toKensa ? true : undefined, sourceBoxId: s.sourceBoxId || null, lots: Array.isArray(s.lots) ? s.lots : undefined }));
@@ -6367,6 +6447,9 @@ async function ozeAskBox(qtyLabel, run) {
   const buttons = [];
   if (full) buttons.push({ label: ozeL(`満杯 (${full} 個) — 印刷`, `Full (${full} pcs) — Print`), value: 'full', kind: 'primary' });
   buttons.push({ label: ozeL('満杯ではない — 数量を入力', 'Not full — enter the count'), value: 'partial', kind: 'warn' });
+  if (typeof window.ozeDcpKensaCanHold === 'function' && window.ozeDcpKensaCanHold()) {
+    buttons.push({ label: `<span style="color:#6B21A8;">${ozeL('保留品 — 数と理由を入力', 'On hold — enter qty and reason')}</span>`, value: 'hold', kind: 'plain' });
+  }
   if (ozeReprintable(run).length) {
     buttons.push({ label: ozeL('ラベルを再印刷', 'Reprint label'), value: 'reprint', kind: 'plain' });
   }
@@ -6374,6 +6457,15 @@ async function ozeAskBox(qtyLabel, run) {
   buttons.push({ label: ozeL('キャンセル', 'Cancel'), value: 'cancel', kind: 'plain' });
   let choice = await ozeDialog(ozeL('この箱は満杯ですか？', 'Is this box full?'), html, buttons);
   if (choice === 'void') { setTimeout(ozeOpenVoidLabel, 0); return { kind: 'cancel' }; }
+  if (choice === 'hold') {
+    const rawH = await ozeNumberPad(ozeL('保留品の数', 'On-hold quantity'), ozeL('この保留品の箱に入れる数', 'Pieces in this on-hold box'), '');
+    if (rawH == null) return { kind: 'cancel' };
+    const h = parseInt(rawH, 10);
+    if (!(h > 0)) { ozeToast(ozeL('数量を入力してください', 'Enter a count above 0')); return { kind: 'cancel' }; }
+    const why = await ozeAskHoldReason();
+    if (!why) return { kind: 'cancel' };
+    return { kind: 'hold', qty: h, hold: why };
+  }
 
   if (choice === 'full' && live != null && live + spareSum < full) {
     choice = await ozeDialog(ozeL('カウンターと合いません', 'Counter does not match'),
@@ -6397,6 +6489,54 @@ async function ozeAskBox(qtyLabel, run) {
   if (full && n > full) { ozeToast(ozeL(`収容数 ${full} を超えています`, `More than the box quantity ${full}`), 5000); return { kind: 'cancel' }; }
   if (full && n === full) return { kind: 'full', qty: full };
   return { kind: 'partial', qty: n };
+}
+
+// 保留品 quick reasons (same ids as HOLD_REASONS in Kensa interactive OZE.js / OZE_HOLD_REASONS in server.js)
+const OZE_HOLD_REASONS = [
+  { id: 'quality', ja: '品質確認待ち', en: 'Waiting for a quality check' },
+  { id: 'appearance', ja: '外観の疑い', en: 'Doubtful appearance' },
+  { id: 'dimension', ja: '寸法確認', en: 'Size check' },
+  { id: 'dirt', ja: '異物・汚れ', en: 'Foreign matter / dirt' },
+  { id: 'leader', ja: '上司の判断待ち', en: 'Waiting for the leader' },
+  { id: 'other', ja: 'その他', en: 'Other' },
+];
+// -> Promise({ reason, reasonText (Japanese, for the record), note } | null)
+function ozeAskHoldReason() {
+  return new Promise(resolve => {
+    const ov = document.createElement('div');
+    ov.className = 'oze-dialog';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:2147483000;background:rgba(16,24,40,.45);display:flex;align-items:center;justify-content:center;padding:20px;';
+    let reason = '';
+    ov.innerHTML = `<div style="${OZE_CARD}max-width:460px;">` +
+      `<div style="font-weight:800;font-size:19px;margin-bottom:12px;">${ozeL('保留の理由', 'Reason for the hold')}</div>` +
+      '<div style="display:flex;flex-wrap:wrap;gap:8px;">' + OZE_HOLD_REASONS.map(r =>
+        `<button type="button" data-hr="${r.id}" style="flex:1 1 45%;min-height:48px;border-radius:10px;border:1px solid var(--border,#e4e7ec);background:var(--bg-surface,#fff);color:var(--text-main,#101828);font-weight:700;font-size:15px;">${ozeL(r.ja, r.en)}</button>`).join('') + '</div>' +
+      `<input type="text" class="oze-hold-note" maxlength="120" placeholder="${ozeL('理由を入力', 'Type the reason')}" style="display:none;width:100%;box-sizing:border-box;min-height:48px;margin-top:10px;font-size:16px;border:1px solid var(--border,#e4e7ec);border-radius:10px;padding:0 12px;">` +
+      `<button type="button" data-hok class="btn btn-primary btn-full" disabled style="min-height:52px;font-size:16px;margin-top:16px;">${ozeL('保留品ラベルを印刷', 'Print the on-hold label')}</button>` +
+      `<button type="button" data-hcancel class="btn btn-secondary btn-full" style="min-height:52px;font-size:16px;margin-top:10px;">${ozeL('キャンセル', 'Cancel')}</button></div>`;
+    document.body.appendChild(ov);
+    const note = ov.querySelector('.oze-hold-note'), ok = ov.querySelector('[data-hok]');
+    const sync = () => { ok.disabled = !reason || (reason === 'other' && !note.value.trim()); };
+    note.oninput = sync;
+    ov.addEventListener('click', ev => {
+      const b = ev.target.closest('[data-hr]');
+      if (b) {
+        reason = b.getAttribute('data-hr');
+        ov.querySelectorAll('[data-hr]').forEach(x => {
+          const on = x === b;
+          x.style.background = on ? '#6B21A8' : 'var(--bg-surface,#fff)'; x.style.color = on ? '#fff' : 'var(--text-main,#101828)'; x.style.borderColor = on ? '#6B21A8' : 'var(--border,#e4e7ec)';
+        });
+        note.style.display = reason === 'other' ? 'block' : 'none';
+        if (reason === 'other') setTimeout(() => note.focus(), 50);
+        sync(); return;
+      }
+      if (ev.target.closest('[data-hcancel]')) { ov.remove(); resolve(null); return; }
+      if (ev.target.closest('[data-hok]') && !ok.disabled) {
+        const r = OZE_HOLD_REASONS.find(x => x.id === reason);
+        ov.remove(); resolve({ reason, reasonText: r ? r.ja : reason, note: reason === 'other' ? note.value.trim() : '' });
+      }
+    });
+  });
 }
 
 async function postOzeBox(body) {
@@ -6436,15 +6576,16 @@ async function sendLabelWithOzeBoxId(query, qrBase, qtyLabel) {
       return;
     }
     const qty = decision.qty;
+    const hold = decision.kind === 'hold';   // 保留品 (DCP kensa): not good, not NG; the label says 保留品
     const partial = decision.kind === 'partial';
-    if (partial) {
+    if (partial || hold) {
       // The label and the QR carry the real count: 品番,<count>
       const newBase = `${qrBase.slice(0, qrBase.lastIndexOf(','))},${qty}`;
       query = query.replace(`&barcode_barcode=${encodeURIComponent(qrBase)}`, `&barcode_barcode=${encodeURIComponent(newBase)}`);
       query = query.replace(/&text_収容数=[^&]*/, `&text_収容数=${encodeURIComponent(qty)}`);
       qrBase = newBase;
     }
-    const pending = ozePendingSpare(run);
+    const pending = hold ? [] : ozePendingSpare(run);   // spare waits for the next normal box
     const sparePieces = ozeSum(pending, 'pieces');
     setPrintBtnState('printing');
     const body = {
@@ -6461,6 +6602,7 @@ async function sendLabelWithOzeBoxId(query, qrBase, qtyLabel) {
       qtyFull: full || null,
       partial,
       sparePieces,
+      ...(hold ? { holdInfo: decision.hold } : {}),
       productionLot: document.getElementById('Lot No.')?.value || '',
       lots: ozeLotsSinceLastPrint(run.lastPrintAt).map(l => Object.assign({ source: 'material' }, l))
         .concat(pending.map(s => Object.assign({ source: 'spare', lotNumber: s.lotNumber, pieces: s.pieces, machine: null },
@@ -6483,14 +6625,21 @@ async function sendLabelWithOzeBoxId(query, qrBase, qtyLabel) {
       console.log('🏷️ OZE box ID:', boxId);
       logTabletAction('Label printed with box ID', 'Completed', { boxId, qr: `${qrBase},${boxId}`, partial, qty }).catch(() => { });
     } else {
+      if (hold) {   // no ID, so no mark from the kensa print hook: the paper must still say 保留品
+        query = query.replace(/&text_setsubi=([^&]*)/, (m, v) => {
+          let name = ''; try { name = decodeURIComponent(v); } catch (e) { name = v; }
+          return `&text_setsubi=${encodeURIComponent(name ? `保留品 ${name}` : '保留品')}`;
+        });
+      }
       ozeToast(ozeL('ボックスIDなしで印刷しました (サーバー未接続)', 'Printed without a box ID (server unreachable)'), 5000);
       logTabletAction('Label printed without box ID', 'in-progress', { qr: qrBase, partial, qty }).catch(() => { });
     }
     // The physical box exists even without an ID: record the print either way
     if (boxId && !run.boxIds.includes(boxId)) run.boxIds.push(boxId);
     // prev*: where the run stood before this box, so voiding it (oze void label.js) can give its pieces back to the next box
-    run.prints.push({ boxId, qty, full: full || null, partial, sparePieces, at: body.printedAt, query,
-      prevLastPrintAt: run.lastPrintAt || null, prevGood: run.goodAtLastPrint || 0 });
+    run.prints.push(Object.assign({ boxId, qty, full: full || null, partial, sparePieces, at: body.printedAt, query,
+      prevLastPrintAt: run.lastPrintAt || null, prevGood: run.goodAtLastPrint || 0 },
+      hold ? { hold: true, holdReason: decision.hold.reason, holdNote: decision.hold.note || '' } : {}));
     pending.forEach(s => { s.used = true; s.boxId = boxId; s.usedAt = body.printedAt; });
     run.lastPrintAt = body.printedAt; // the next box starts here
     run.goodAtLastPrint = ozeGoodNow();
@@ -6498,6 +6647,7 @@ async function sendLabelWithOzeBoxId(query, qrBase, qtyLabel) {
     writeOzeRun(run);
     ozeRefreshSpareField();
     if (partial) ozeToast(ozeL(`部分箱 ${qty} 個を印刷`, `Partial box of ${qty} pcs printed`), 4000);
+    if (hold) ozeToast(ozeL(`保留品 ${qty} 個を印刷`, `On-hold box of ${qty} pcs printed`), 4000);
     sendBrotherPrint(query);
   } finally {
     window.__ozePrintBusy = false;
