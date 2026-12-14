@@ -29868,7 +29868,8 @@ app.post("/api/oze-boxes", async (req, res) => {
 app.get("/api/oze-boxes/void-log", async (req, res) => {
   try {
     const q = {};
-    if (req.query.factory) q.factory = String(req.query.factory);
+    if (req.query.factory) q.$or = [{ factory: String(req.query.factory) }, { boxFactory: String(req.query.factory) }];
+    if (req.query.action) q.action = String(req.query.action);
     if (req.query.boxId) q.boxId = String(req.query.boxId);
     if (req.query.from || req.query.to) {
       q.at = {};
@@ -29895,7 +29896,7 @@ app.get("/api/oze-boxes/:boxId", async (req, res) => {
 
 // ---- void a label printed by mistake (oze void label.js) ---------------------
 // Void trace: every void try (done, refused, already voided) and unvoid goes to ozeVoidLogDB, one row each.
-// GET /api/oze-boxes/void-log?factory=&boxId=&from=&to=  (newest first, max 500)
+// GET /api/oze-boxes/void-log?factory=&boxId=&action=&from=&to=  (factory: the tablet's or the box's; newest first, max 500)
 const OZE_LEADER_ROLES = ["班長", "admin", "課長", "部長"];   // = verifyLeaderHandler
 async function _ozeLeaderFromCode(code) {
   const username = _ozeStr(code, 80);
