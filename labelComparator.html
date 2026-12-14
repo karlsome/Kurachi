@@ -1525,6 +1525,13 @@ let lastUploadTime = 0;
 const MIN_UPLOAD_INTERVAL = 2000; // At least 2 seconds between upload batches
 
 // Add log entry (always saves locally first, then queues for background upload)
+// Box ID from our label QR: "品番,収容数,boxId" (DCP interactive since 2026-12). Old labels
+// ("品番,収容数") have none -> null.
+function extractOurBoxId(qr) {
+  const parts = String(qr || '').split(',');
+  return (parts.length >= 3 && parts[2].trim()) || null;
+}
+
 function addLogEntry(customerProduct, ourProduct, isMatch, customerQR, ourQR) {
   const timestamp = new Date().toISOString();
   const customerType = domCache['customerSelect'] ? domCache['customerSelect'].value : 'tn';
@@ -1537,6 +1544,7 @@ function addLogEntry(customerProduct, ourProduct, isMatch, customerQR, ourQR) {
     comparison_result: isMatch ? '一致' : '不一致',
     customer_qr: customerQR,
     our_qr: ourQR,
+    box_id: extractOurBoxId(ourQR),
     is_match: isMatch,
     created_at: timestamp
   };
