@@ -130,6 +130,8 @@
     hPress: ['生産 {0} · {1} · {2} 個', 'Made {0} · {1} · {2} pcs'],
     hKensa: ['検査 {0} · {1} · 不良 {2}', 'Inspected {0} · {1} · NG {2}'],
     notFound: ['ボックスが見つかりません: {0}', 'Box not found: {0}'],
+    voidedBox: ['このIDは無効です。ラベルを捨ててください: {0}', 'This box ID is voided. Throw the label away: {0}'],
+    voidLabel: ['ラベル無効化 (余分なラベル)', 'Void a label (printed too many)'],
     notQr: ['箱ラベルのQRではありません', 'This is not a box label QR'],
     otherFactory: ['他の工場の箱です', 'This box belongs to another factory'],
     stDone: ['この箱は検査済みです', 'This box is already inspected'],
@@ -403,7 +405,8 @@
     finishBox: 'Concluir · imprimir etiqueta', finishSai: 'Concluir · imprimir etiqueta',
     boxQty: 'Qtd da caixa {0} pçs', boxLots: 'Lotes: {0}', boxLegacy: 'Sem ID (estoque antigo): um novo ID é dado ao imprimir',
     hPress: 'Feita {0} · {1} · {2} pçs', hKensa: 'Inspecionada {0} · {1} · NG {2}',
-    notFound: 'Caixa não encontrada: {0}', notQr: 'Este não é o QR de uma etiqueta de caixa', otherFactory: 'Esta caixa é de outra fábrica',
+voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel: 'Anular etiqueta (impressa a mais)',
+        notFound: 'Caixa não encontrada: {0}', notQr: 'Este não é o QR de uma etiqueta de caixa', otherFactory: 'Esta caixa é de outra fábrica',
     stDone: 'Esta caixa já foi inspecionada', stSaiPending: 'Esta caixa aguarda reinspeção (sai)', stSpare: 'Esta caixa é uma caixa reserva',
     stNone: 'Esta caixa ainda não foi inspecionada (não é para sai)', saiNeedsId: 'A reinspeção precisa de uma caixa com ID',
     otherProduct: 'Produto diferente ({0}). Envie primeiro.', finishFirst: 'Conclua ou devolva a caixa atual primeiro',
@@ -2157,6 +2160,7 @@
     $('btnHandover').disabled = !!hoWhy;
     $('hoNote').textContent = hoWhy; $('hoNote').style.display = hoWhy ? '' : 'none';
     $('boxEmpty').textContent = S.boxes.length ? '' : t('noBoxes');
+    if ($('btnVoidLabelText')) $('btnVoidLabelText').textContent = t('voidLabel');
     if (BOXMODE) {
       $('bTitle').textContent = t('boxDone');
       var bsum = S.boxes.reduce(function (n, b) { return n + num(b.qty); }, 0);
@@ -2643,6 +2647,33 @@
     if (S.背番号 && seb && S.背番号 !== seb && S.boxes.length) { toast(t('otherProduct', seb), 5000); return false; }
     return true;
   }
+  // a voided box (label printed by mistake, oze void label.js): show the 無効 pop-up and stop
+  function voidedStop(b) {
+    if (!b || !(b.voided === true || b.kensaStatus === 'voided')) return false;
+    if (window.OzeVoidLabel) window.OzeVoidLabel.showVoided(b, false);
+    else toast(t('voidedBox', b.boxId), 6000);
+    return true;
+  }
+  // 無効ラベル: scan a label printed by mistake -> the server voids its box ID. A box of this session is taken off
+  // the label list (its spare goes back to waiting), so counts and submit no longer include it.
+  function openVoidLabel() {
+    if (!window.OzeVoidLabel) return toast('oze void label.js not loaded', 4000);
+    window.OzeVoidLabel.open({
+      server: SERVER, worker: (S.workers || []).join(', '), factory: FACTORY, device: 'kensa:' + UNIT,
+      onVoided: function (doc) {
+        var i = -1;
+        (S.boxes || []).forEach(function (b, k) { if (b.boxId && b.boxId === doc.boxId) i = k; });
+        if (i < 0) return;
+        var b = S.boxes.splice(i, 1)[0];
+        S.voidedBoxes = (S.voidedBoxes || []).concat([{ boxId: b.boxId, qty: b.qty, at: b.at, voidedAt: doc.voidedAt || new Date().toISOString() }]);
+        if (!BOXMODE && b.spare && b.spare.length) {
+          S.spare = (S.spare || []).concat(b.spare);
+          S.spareUsed = Math.max(0, num(S.spareUsed) - b.spare.reduce(function (n, x) { return n + num(x.qty); }, 0));
+        }
+        save(); render(); scheduleHeartbeat();
+      }
+    });
+  }
   function statusText(st) { return t(st === 'saiPending' ? 'stSaiPending' : st === 'spare' ? 'stSpare' : st === 'none' ? 'stNone' : 'stDone'); }
   async function scanBox(text) {
     if (S.box) return toast(t('finishFirst'), 4000);
@@ -2664,6 +2695,7 @@
         busy(false);
         if (!b) return toast(t('notFound', p.boxId), 5000);
         if (b.factory && b.factory !== FACTORY) return toast(t('otherFactory'), 5000);
+        if (voidedStop(b)) return;
         var st = b.kensaStatus || 'none', want = MODE === 'sai' ? 'saiPending' : 'none';
         if (st !== want) { await modal(statusText(st), '<b>' + esc(b.boxId) + '</b>', [{ label: t('ok'), kind: 'primary', value: true }]); return; }
         if (!sameProductOk(b.背番号)) return;
@@ -2734,6 +2766,7 @@
     var b;
     try { b = await fetchBox(p.boxId); } catch (e) { toast(t('stageFail', e.message || e), 5000); return null; }
     if (!b) { toast(t('notFound', p.boxId), 5000); return null; }
+    if (voidedStop(b)) return null;
     if (b.背番号 !== prod.背番号) { toast(t('spareOtherProduct', b.背番号), 5000); return null; }
     var have = num(b.qtyLabel) || p.qty || 0;
     var v = await askQty(t('spareTake') + ' · ' + b.boxId, (need ? Math.min(have, need) : have) || '', false);
@@ -3009,7 +3042,8 @@
       Printed_Boxes: S.boxes.map(function (b) {
         return { boxId: b.boxId || null, qty: b.qty, partial: !!b.partial, layout: b.layout, at: b.at, reprints: b.reprints || 0, qtyIn: b.qtyIn, ng: b.ng,
           spareAdded: (b.spare || []).reduce(function (n, x) { return n + num(x.qty); }, 0) };
-      })
+      }),
+      Voided_Boxes: S.voidedBoxes || []
     };
     if (S.photos.length) body.images = photoImages(body);
     busy(true, t('saving'));
@@ -3044,6 +3078,7 @@
       Kensa_Type: 'inline', Session_ID: S.sessionId, Submit_UID: S.submitUid,
       Box_IDs: S.boxes.map(function (b) { return b.boxId; }).filter(Boolean),
       Printed_Boxes: S.boxes.map(function (b) { return { boxId: b.boxId || null, qty: b.qty, partial: !!b.partial, layout: b.layout, at: b.at, reprints: b.reprints || 0 }; }),
+      Voided_Boxes: S.voidedBoxes || [],
       Source_Run_ID: S.runId || null, Source_Press_ID: (S.finalPress && S.finalPress.id) || null,
       Received_Source: rc.src, Received_Pending: countPending(),
       Received_Manual: rc.src === 'leader' && S.manualRecv ? S.manualRecv : null
@@ -3299,6 +3334,7 @@
     $('btnSubmit').onclick = function () { if (BOXMODE) submitBoxes(); else submit(); };
     $('btnPrint').onclick = function () { if (BOXMODE) finishBox(); else printBox(); };
     $('btnPrintQuick').onclick = function () { $('btnPrint').click(); };
+    if ($('btnVoidLabel')) $('btnVoidLabel').onclick = openVoidLabel;
     if ($('btnToKensa')) $('btnToKensa').onclick = function () { goTab('kensa', true); };
     $('wcSolo').onclick = switchToSolo; $('wcSwitch').onclick = switchToSolo;
     $('wcWait').onclick = function () { S.waitKeep = true; save(); render(); };

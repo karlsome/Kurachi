@@ -6140,6 +6140,7 @@ window.getOzeRunPayload = function () {
     out.Boxed_Pieces = prints.reduce((n, p) => n + Math.max(0, (p.qty || 0) - (p.sparePieces || 0)), 0);
   }
   if (spare.length) out.Spare_Lots = spare.map(s => ({ lotNumber: s.lotNumber, pieces: s.pieces, at: s.at, worker: s.worker || '', boxId: s.boxId || null, used: !!s.used, toKensa: s.toKensa ? true : undefined, sourceBoxId: s.sourceBoxId || null, lots: Array.isArray(s.lots) ? s.lots : undefined }));
+  if (Array.isArray(run.voided) && run.voided.length) out.Voided_Boxes = run.voided.slice();
   if (run.leftover) out.Leftover_Spare = run.leftover;
   if (run.mismatch) out.Box_Mismatch = run.mismatch;
   return out;
@@ -6369,8 +6370,10 @@ async function ozeAskBox(qtyLabel, run) {
   if (ozeReprintable(run).length) {
     buttons.push({ label: ozeL('ラベルを再印刷', 'Reprint label'), value: 'reprint', kind: 'plain' });
   }
+  if (window.OzeVoidLabel) buttons.push({ label: ozeL('余分なラベルを無効化 (スキャン)', 'Void an extra label (scan)'), value: 'void', kind: 'plain' });
   buttons.push({ label: ozeL('キャンセル', 'Cancel'), value: 'cancel', kind: 'plain' });
   let choice = await ozeDialog(ozeL('この箱は満杯ですか？', 'Is this box full?'), html, buttons);
+  if (choice === 'void') { setTimeout(ozeOpenVoidLabel, 0); return { kind: 'cancel' }; }
 
   if (choice === 'full' && live != null && live + spareSum < full) {
     choice = await ozeDialog(ozeL('カウンターと合いません', 'Counter does not match'),
@@ -6485,7 +6488,9 @@ async function sendLabelWithOzeBoxId(query, qrBase, qtyLabel) {
     }
     // The physical box exists even without an ID: record the print either way
     if (boxId && !run.boxIds.includes(boxId)) run.boxIds.push(boxId);
-    run.prints.push({ boxId, qty, full: full || null, partial, sparePieces, at: body.printedAt, query });
+    // prev*: where the run stood before this box, so voiding it (oze void label.js) can give its pieces back to the next box
+    run.prints.push({ boxId, qty, full: full || null, partial, sparePieces, at: body.printedAt, query,
+      prevLastPrintAt: run.lastPrintAt || null, prevGood: run.goodAtLastPrint || 0 });
     pending.forEach(s => { s.used = true; s.boxId = boxId; s.usedAt = body.printedAt; });
     run.lastPrintAt = body.printedAt; // the next box starts here
     run.goodAtLastPrint = ozeGoodNow();
@@ -6498,6 +6503,64 @@ async function sendLabelWithOzeBoxId(query, qrBase, qtyLabel) {
     window.__ozePrintBusy = false;
   }
 }
+
+// ── Void a label printed by mistake (OZE; oze void label.js) ─────────────────────────────────────
+// Scan the extra label -> the server voids its box ID (the box stays in ozeBoxDB, marked voided; kensa / spare scans
+// refuse it) -> pop-up with the label stamped 無効, "throw it away". A box of this tablet's run also leaves the run:
+// out of Box_IDs / Printed_Boxes / boxed pieces, its spare waits for the next box again, and if it was the newest
+// label the next box starts where this one started (lots + live count). Kept in run.voided -> Voided_Boxes at submit.
+function ozeApplyVoid(doc) {
+  const run = readOzeRun();
+  if (!run || !doc || !doc.boxId || !Array.isArray(run.prints)) return;
+  const i = run.prints.findIndex(p => p && p.boxId === doc.boxId);
+  if (i < 0) return;
+  const p = run.prints.splice(i, 1)[0];
+  const wasLast = i === run.prints.length;
+  run.boxIds = (run.boxIds || []).filter(x => x !== doc.boxId);
+  run.voided = (run.voided || []).concat([{ boxId: p.boxId, qty: p.qty, partial: !!p.partial, sparePieces: p.sparePieces || 0, at: p.at, voidedAt: doc.voidedAt || new Date().toISOString(), reason: doc.voidReason || null }]);
+  (run.spare || []).forEach(s => { if (s && s.used && s.boxId === doc.boxId && !s.toKensa) { s.used = false; s.boxId = null; delete s.usedAt; } });
+  if (wasLast) {
+    const prev = run.prints[run.prints.length - 1];
+    run.lastPrintAt = p.prevLastPrintAt !== undefined ? p.prevLastPrintAt : (prev ? prev.at : null);
+    if (p.prevGood !== undefined) run.goodAtLastPrint = p.prevGood;
+    run.lastQuery = prev ? (prev.query || null) : null;
+  }
+  writeOzeRun(run);
+  ozeRefreshSpareField();
+  logTabletAction('Label voided', 'Completed', { boxId: doc.boxId, qty: p.qty, reason: doc.voidReason || null }).catch(() => { });
+}
+function ozeOpenVoidLabel() {
+  if (!window.OzeVoidLabel) { ozeToast(ozeL('無効化機能を読み込めません', 'Void label is not loaded')); return; }
+  window.OzeVoidLabel.open({
+    server: serverURL,
+    worker: document.getElementById('Machine Operator')?.value || '',
+    factory: getQueryParam('filter') || '',
+    device: 'dcp:' + String(document.getElementById('process')?.value || selectedMachine || ''),
+    onVoided: ozeApplyVoid,
+  });
+}
+window.ozeOpenVoidLabel = ozeOpenVoidLabel;
+// Small button under the print buttons (production tab + kensa tab)
+function ozeMountVoidButtons() {
+  if (!isOzeBoxPage()) return;
+  ['prodPrintLabelButton', 'kensaPrintLabelButton'].forEach(id => {
+    const pb = document.getElementById(id);
+    const row = pb && pb.parentNode;
+    if (!row || document.getElementById(id + 'Void')) return;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.id = id + 'Void';
+    b.className = 'oze-void-btn';
+    b.style.cssText = 'display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:44px;margin:8px 0 4px;' +
+      'border-radius:10px;border:1px solid #DC2626;background:transparent;color:#DC2626;font-weight:700;font-size:15px;cursor:pointer;';
+    b.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><line x1="5.6" y1="5.6" x2="18.4" y2="18.4"/></svg>' +
+      `<span>${ozeL('ラベル無効化 (余分に印刷したラベル)', 'Void a label (printed too many)')}</span>`;
+    b.addEventListener('click', ozeOpenVoidLabel);
+    row.parentNode.insertBefore(b, row.nextSibling);
+  });
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ozeMountVoidButtons);
+else setTimeout(ozeMountVoidButtons, 0);
 
 // ── Partial from spare (OZE): field next to Process Quantity, manager overlay ───────────────────
 function ozeRefreshSpareField() {
@@ -6600,6 +6663,7 @@ async function ozeAddSpare() {
     ozeToast(ozeL(`ボックス ${boxId} が見つかりません。ロットを入力してください。`, `Box ${boxId} not found. Enter the lot manually.`), 5000);
     return ozeAddSpareManual(labelQty);
   }
+  if (window.OzeVoidLabel && window.OzeVoidLabel.isVoided(box)) { await window.OzeVoidLabel.showVoided(box, false); return; }
   // Warn only: this box label was already used as spare (in this run or in an earlier box)
   const run0 = getOzeRun(sebanggo);
   const used = [].concat(

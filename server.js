@@ -29870,6 +29870,73 @@ app.get("/api/oze-boxes/:boxId", async (req, res) => {
   }
 });
 
+// ---- void a label printed by mistake (oze void label.js) ---------------------
+// POST /api/oze-boxes/:boxId/void { by, reason, device, factory }
+// The box stays in ozeBoxDB for the record, marked voided: kensaStatus 'voided' (the stage route and the sai list
+// then refuse it), voided* fields, a 'void' stage. Spare it took from other boxes is given back to them (their
+// usedAsSpare entry for this box is removed). Already voided -> 200 with alreadyVoided:true (nothing changes).
+const OZE_VOID_REASONS = ["extra", "wrongQty", "wrongItem", "other"];
+app.post("/api/oze-boxes/:boxId/void", async (req, res) => {
+  try {
+    const boxId = String(req.params.boxId || "").trim();
+    const body = req.body || {};
+    const by = _ozeStr(body.by, 80);
+    const reason = OZE_VOID_REASONS.includes(body.reason) ? body.reason : "other";
+    await client.connect();
+    const col = client.db(DB_NAME).collection("ozeBoxDB");
+    const box = await col.findOne({ boxId });
+    if (!box) return res.status(404).json({ error: "Box not found" });
+    if (box.factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
+    if (box.voided === true) return res.json({ ...box, alreadyVoided: true });
+    const at = new Date().toISOString();
+    const set = {
+      voided: true, voidedAt: at, voidedBy: by || null, voidReason: reason, voidDevice: _ozeStr(body.device, 80) || null,
+      kensaStatusBeforeVoid: box.kensaStatus || "none", kensaStatus: "voided"
+    };
+    const r = await col.updateOne({ boxId, voided: { $ne: true } },
+      { $set: set, $push: { stages: { process: "void", worker: by || null, reason, at } } });
+    if (!r.matchedCount) {
+      const now = await col.findOne({ boxId });
+      return res.json({ ...now, alreadyVoided: true });
+    }
+    const sources = new Set();
+    (box.lots || []).forEach(l => { if (l && l.source === "spare" && l.sourceBoxId) sources.add(String(l.sourceBoxId)); });
+    (box.stages || []).forEach(s => (s && Array.isArray(s.spareAdded) ? s.spareAdded : []).forEach(x => { if (x && x.sourceBoxId) sources.add(String(x.sourceBoxId)); }));
+    sources.delete(boxId);
+    if (sources.size) {
+      try {
+        await col.updateMany({ boxId: { $in: Array.from(sources) } }, { $pull: { usedAsSpare: { intoBoxId: boxId } } });
+      } catch (e) { console.warn("OZE void: could not free spare sources", e.message); }
+    }
+    console.log(`🗑️ OZE box voided: ${boxId} by ${by || "?"} (${reason})`);
+    res.json(await col.findOne({ boxId }));
+  } catch (error) {
+    console.error("❌ OZE box void:", error);
+    res.status(500).json({ error: "Failed to void box", details: error.message });
+  }
+});
+
+// POST /api/oze-boxes/:boxId/unvoid { by } — undo a void made by mistake (no tablet button: admin / API only).
+// Restores kensaStatus; spare given back at void time is NOT taken again.
+app.post("/api/oze-boxes/:boxId/unvoid", async (req, res) => {
+  try {
+    const boxId = String(req.params.boxId || "").trim();
+    const by = _ozeStr((req.body || {}).by, 80);
+    await client.connect();
+    const col = client.db(DB_NAME).collection("ozeBoxDB");
+    const box = await col.findOne({ boxId });
+    if (!box) return res.status(404).json({ error: "Box not found" });
+    if (box.voided !== true) return res.status(409).json({ error: "box is not voided" });
+    await col.updateOne({ boxId, voided: true }, {
+      $set: { voided: false, kensaStatus: box.kensaStatusBeforeVoid || "none", unvoidedAt: new Date().toISOString(), unvoidedBy: by || null },
+      $push: { stages: { process: "unvoid", worker: by || null, at: new Date().toISOString() } }
+    });
+    res.json(await col.findOne({ boxId }));
+  } catch (error) {
+    res.status(500).json({ error: "Failed to unvoid box", details: error.message });
+  }
+});
+
 // ?runId=… (all boxes of one run, in print order) or ?背番号=… (latest first)
 app.get("/api/oze-boxes", async (req, res) => {
   try {
@@ -30435,6 +30502,9 @@ async function _ozeInsertKensaRecord(body, extra) {
       layout: _ozeStr(b && b.layout, 12), at: _ozeStr(b && b.at, 40), reprints: _ozeNum(b && b.reprints),
       ...(b && b.qtyIn !== undefined ? { qtyIn: _ozeNum(b.qtyIn), ng: _ozeNum(b.ng), spareAdded: _ozeNum(b.spareAdded) } : {})
     })) : undefined,
+    // labels voided on this tablet during the session (oze void label.js): not in Box_IDs / Printed_Boxes
+    ...(Array.isArray(f.Voided_Boxes) && f.Voided_Boxes.length ? { Voided_Boxes: f.Voided_Boxes.slice(0, 100).map(b => ({
+      boxId: _ozeStr(b && b.boxId, 80) || null, qty: _ozeNum(b && b.qty), at: _ozeStr(b && b.at, 40), voidedAt: _ozeStr(b && b.voidedAt, 40) })) } : {}),
     createdAt: new Date().toISOString()
   };
   if (rec.Spare_Added === undefined) delete rec.Spare_Added;

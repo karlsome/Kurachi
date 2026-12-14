@@ -620,6 +620,8 @@
                     <button class="btn print block" id="btnPrint" type="button"><svg class="bi" viewBox="0 0 24 24"><path d="M3 12V4h8l10 10-8 8L3 12z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg> <span id="btnPrintText">ラベル印刷</span></button>
                     <div class="boxes" id="boxList"></div>
                     <div class="muted-note" id="boxEmpty"></div>
+                    <!-- oze void label.js: void the box ID of a label printed by mistake -->
+                    <button class="btn ghost block" id="btnVoidLabel" type="button" style="margin-top:12px;color:var(--red);border-color:var(--red)"><svg class="bi" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="5.6" y1="5.6" x2="18.4" y2="18.4"/></svg> <span id="btnVoidLabelText">ラベル無効化 (余分なラベル)</span></button>
                 </div>
             </div></section>
 
@@ -728,8 +730,10 @@
     <div class="busy" id="busy"><span id="busyText">…</span></div>
 
     <script src="html5-qrcode.min.js"></script>
+    <script src="qrcode.min.js"></script>
+    <script src="oze void label.js?v=v1"></script>
     <script src="tablet storage cleanup.js?v=sc1"></script>
-    <script src="Kensa interactive OZE.js?v=24"></script>
+    <script src="Kensa interactive OZE.js?v=25"></script>
 </body>
 
 </html>
