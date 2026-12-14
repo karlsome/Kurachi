@@ -132,6 +132,7 @@
     notFound: ['ボックスが見つかりません: {0}', 'Box not found: {0}'],
     voidedBox: ['このIDは無効です。ラベルを捨ててください: {0}', 'This box ID is voided. Throw the label away: {0}'],
     voidLabel: ['ラベル無効化 (余分なラベル)', 'Void a label (printed too many)'],
+    voidLabelSub: ['QRをスキャン', 'scan its QR'],
     notQr: ['箱ラベルのQRではありません', 'This is not a box label QR'],
     otherFactory: ['他の工場の箱です', 'This box belongs to another factory'],
     stDone: ['この箱は検査済みです', 'This box is already inspected'],
@@ -416,7 +417,7 @@
     finishBox: 'Concluir · imprimir etiqueta', finishSai: 'Concluir · imprimir etiqueta',
     boxQty: 'Qtd da caixa {0} pçs', boxLots: 'Lotes: {0}', boxLegacy: 'Sem ID (estoque antigo): um novo ID é dado ao imprimir',
     hPress: 'Feita {0} · {1} · {2} pçs', hKensa: 'Inspecionada {0} · {1} · NG {2}',
-voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel: 'Anular etiqueta (impressa a mais)',
+voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel: 'Anular etiqueta (impressa a mais)', voidLabelSub: 'escaneie o QR',
         notFound: 'Caixa não encontrada: {0}', notQr: 'Este não é o QR de uma etiqueta de caixa', otherFactory: 'Esta caixa é de outra fábrica',
     stDone: 'Esta caixa já foi inspecionada', stSaiPending: 'Esta caixa aguarda reinspeção (sai)', stSpare: 'Esta caixa é uma caixa reserva',
     stNone: 'Esta caixa ainda não foi inspecionada (não é para sai)', saiNeedsId: 'A reinspeção precisa de uma caixa com ID',
@@ -2525,6 +2526,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         '<button type="button" class="btn ghost block" data-v="partial"><span>' + esc(t('partial')) + '</span><small>' + esc(t('partialSub')) + '</small></button>' +
         '<button type="button" class="btn ghost block hold-btn" data-v="hold"><span>' + esc(t('hold')) + '</span><small>' + esc(t('holdSub')) + '</small></button>' +
         (S.boxes.length ? '<button type="button" class="btn ghost block" data-v="reprint"><span>' + esc(t('reprint')) + '</span><small>' + esc(t('reprintSub')) + '</small></button>' : '') +
+        (window.OzeVoidLabel ? '<button type="button" class="btn ghost block void-btn" data-v="void"><span>' + esc(t('voidLabel')) + '</span><small>' + esc(t('voidLabelSub')) + '</small></button>' : '') +
         '<button type="button" class="btn ghost block" data-v="cancel">' + esc(t('cancel')) + '</button></div>';
       $('mdlTitle').textContent = t('boxTitle'); $('mdlBody').innerHTML = html; $('mdlBtns').innerHTML = '';
       $('mdl').classList.add('show');
@@ -2536,6 +2538,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         else if (v === 'partial') askQty(left > 0 && (!cap || left < cap) ? left : '');
         else if (v === 'reprint') askReprint();
         else if (v === 'hold') askHold();
+        else if (v === 'void') { close(); resolve({ kind: 'cancel' }); setTimeout(openVoidLabel, 0); }
       };
       // 保留品: quantity + quick reason (その他 = typed). No default count: hold pieces are a decision, not the rest.
       function askHold() {
