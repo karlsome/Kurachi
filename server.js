@@ -29871,11 +29871,11 @@ app.get("/api/oze-boxes/:boxId", async (req, res) => {
 });
 
 // ---- void a label printed by mistake (oze void label.js) ---------------------
-// POST /api/oze-boxes/:boxId/void { by, reason, device, factory }
+// POST /api/oze-boxes/:boxId/void { by, reason, note, device, factory }   (note: the text of reason "other")
 // The box stays in ozeBoxDB for the record, marked voided: kensaStatus 'voided' (the stage route and the sai list
 // then refuse it), voided* fields, a 'void' stage. Spare it took from other boxes is given back to them (their
 // usedAsSpare entry for this box is removed). Already voided -> 200 with alreadyVoided:true (nothing changes).
-const OZE_VOID_REASONS = ["extra", "wrongQty", "wrongItem", "other"];
+const OZE_VOID_REASONS = ["accidental", "wrongButton", "double", "tooMany", "wrongQty", "wrongItem", "test", "other"];   // = REASONS in oze void label.js
 app.post("/api/oze-boxes/:boxId/void", async (req, res) => {
   try {
     const boxId = String(req.params.boxId || "").trim();
@@ -29890,7 +29890,7 @@ app.post("/api/oze-boxes/:boxId/void", async (req, res) => {
     if (box.voided === true) return res.json({ ...box, alreadyVoided: true });
     const at = new Date().toISOString();
     const set = {
-      voided: true, voidedAt: at, voidedBy: by || null, voidReason: reason, voidDevice: _ozeStr(body.device, 80) || null,
+      voided: true, voidedAt: at, voidedBy: by || null, voidReason: reason, voidNote: _ozeStr(body.note, 120) || null, voidDevice: _ozeStr(body.device, 80) || null,
       kensaStatusBeforeVoid: box.kensaStatus || "none", kensaStatus: "voided"
     };
     const r = await col.updateOne({ boxId, voided: { $ne: true } },

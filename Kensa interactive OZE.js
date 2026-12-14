@@ -2650,7 +2650,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
   // a voided box (label printed by mistake, oze void label.js): show the 無効 pop-up and stop
   function voidedStop(b) {
     if (!b || !(b.voided === true || b.kensaStatus === 'voided')) return false;
-    if (window.OzeVoidLabel) window.OzeVoidLabel.showVoided(b, false);
+    if (window.OzeVoidLabel) window.OzeVoidLabel.showVoided(b, false, { server: SERVER });
     else toast(t('voidedBox', b.boxId), 6000);
     return true;
   }
@@ -2660,6 +2660,10 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     if (!window.OzeVoidLabel) return toast('oze void label.js not loaded', 4000);
     window.OzeVoidLabel.open({
       server: SERVER, worker: (S.workers || []).join(', '), factory: FACTORY, device: 'kensa:' + UNIT,
+      findQuery: function (boxId) {
+        var b = (S.boxes || []).filter(function (x) { return x.boxId === boxId; })[0];
+        return b && b.query ? b.query : null;
+      },
       onVoided: function (doc) {
         var i = -1;
         (S.boxes || []).forEach(function (b, k) { if (b.boxId && b.boxId === doc.boxId) i = k; });

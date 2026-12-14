@@ -6537,6 +6537,12 @@ function ozeOpenVoidLabel() {
     factory: getQueryParam('filter') || '',
     device: 'dcp:' + String(document.getElementById('process')?.value || selectedMachine || ''),
     onVoided: ozeApplyVoid,
+    findQuery: boxId => {   // this tablet's print data of the box -> the pop-up draws exactly what was printed
+      const run = readOzeRun();
+      const ps = (run && Array.isArray(run.prints)) ? run.prints : [];
+      const i = ps.findIndex(p => p && p.boxId === boxId);
+      return i < 0 ? null : (ps[i].query || (i === ps.length - 1 ? run.lastQuery : null) || null);
+    },
   });
 }
 window.ozeOpenVoidLabel = ozeOpenVoidLabel;
@@ -6663,7 +6669,7 @@ async function ozeAddSpare() {
     ozeToast(ozeL(`ボックス ${boxId} が見つかりません。ロットを入力してください。`, `Box ${boxId} not found. Enter the lot manually.`), 5000);
     return ozeAddSpareManual(labelQty);
   }
-  if (window.OzeVoidLabel && window.OzeVoidLabel.isVoided(box)) { await window.OzeVoidLabel.showVoided(box, false); return; }
+  if (window.OzeVoidLabel && window.OzeVoidLabel.isVoided(box)) { await window.OzeVoidLabel.showVoided(box, false, { server: serverURL }); return; }
   // Warn only: this box label was already used as spare (in this run or in an earlier box)
   const run0 = getOzeRun(sebanggo);
   const used = [].concat(

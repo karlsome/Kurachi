@@ -8,8 +8,12 @@
    Only for a box that does not exist. A second copy of the same label (reprint) is the same box: do not void it,
    just throw the copy away (the confirm step says so).
 
-   window.OzeVoidLabel.open({ server, worker, factory, device, onVoided(box) })   scan -> confirm -> void -> pop-up
-   window.OzeVoidLabel.showVoided(box)                                              the "already voided" pop-up only
+   The label picture is the box's real .lbx template drawn by lbx preview.js (same renderer as freyaAdmin2's
+   label template preview), with the printed values: the tablet's own print data when it printed the box
+   (opt.findQuery), else rebuilt from the box + masterDB. Anything missing -> a simple drawn label instead.
+
+   window.OzeVoidLabel.open({ server, worker, factory, device, onVoided(box), findQuery(boxId) })   scan -> confirm -> void -> pop-up
+   window.OzeVoidLabel.showVoided(box, justNow, opt)                                the "already voided" pop-up only
    window.OzeVoidLabel.isVoided(box)
    No emojis (UI rule). Language: localStorage appLanguage ('ja' default) or ?lang=.
    ========================================================================== */
@@ -60,7 +64,7 @@
       '.ozv-meta{font-size:14px;color:#344054;line-height:1.6;margin:10px 0}' +
       '.ozv-meta b{color:#101828}' +
       '.ozv-reasons{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 4px}' +
-      '.ozv-reasons button{flex:1 1 30%;min-height:44px;border-radius:10px;border:1px solid #D0D5DD;background:#fff;font-size:14px;font-weight:700;cursor:pointer}' +
+      '.ozv-reasons button{flex:1 1 45%;min-height:44px;border-radius:10px;border:1px solid #D0D5DD;background:#fff;font-size:14px;font-weight:700;cursor:pointer}' +
       '.ozv-reasons button.on{background:#101828;color:#fff;border-color:#101828}' +
       /* simulated 62 mm roll label */
       '.ozv-label{position:relative;overflow:hidden;background:#fff;border:2px solid #101828;border-radius:6px;padding:10px 12px;display:flex;gap:10px;font-family:"Hiragino Sans","Yu Gothic",sans-serif;color:#000}' +
@@ -80,6 +84,15 @@
       '.ozv-x{position:absolute;inset:0;pointer-events:none}' +
       '.ozv-x:before,.ozv-x:after{content:"";position:absolute;left:-10%;right:-10%;top:50%;border-top:3px solid rgba(220,38,38,.65)}' +
       '.ozv-x:before{transform:rotate(18deg)}.ozv-x:after{transform:rotate(-18deg)}' +
+      '.ozv-tpl{position:relative;overflow:hidden;border:1px solid #E4E7EC;border-radius:8px;background:#fff;padding:6px;min-height:120px;display:flex;align-items:center;justify-content:center}' +
+      '.ozv-tpl img{display:block;width:100%;height:auto}' +
+      '.ozv-tpl.void img{opacity:.5}' +
+      '.ozv-tpl .ozv-wait{color:#98A2B3;font-size:13px}' +
+      '.ozv-tpl .ozv-stamp{font-size:56px;border-width:7px;padding:2px 22px}' +
+      '.ozv-tpl .ozv-stamp small{font-size:18px}' +
+      '.ozv-tpl .ozv-x:before,.ozv-tpl .ozv-x:after{border-top-width:5px}' +
+      '.ozv-tplname{font-size:11px;color:#98A2B3;margin-top:4px;text-align:right}' +
+      '.ozv-other{display:none;margin-top:8px}' +
       '.ozv-trash{display:flex;align-items:center;gap:10px;justify-content:center;font-weight:800;font-size:16px;color:#B91C1C;margin-top:12px}' +
       '.ozv-trash svg{width:28px;height:28px;stroke:#B91C1C;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}';
     document.head.appendChild(st);
@@ -123,6 +136,83 @@
   }
   var TRASH = '<svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
 
+  /* ---------------- real template preview (lbx preview.js) ---------------- */
+  function pad2(n) { return String(n).padStart(2, '0'); }
+  function jstDateT(iso) {   // like the tablets' text_DateT: "YYYY-MM-DD - HH:mm" (JST)
+    var d = new Date(iso); if (isNaN(d)) return '';
+    var j = new Date(d.getTime() + 9 * 3600 * 1000);
+    return j.getUTCFullYear() + '-' + pad2(j.getUTCMonth() + 1) + '-' + pad2(j.getUTCDate()) + ' - ' + pad2(j.getUTCHours()) + ':' + pad2(j.getUTCMinutes());
+  }
+  // print query "filename=..&text_品番=..&barcode_barcode=.." -> { name, values }
+  function fromQuery(q) {
+    var out = { name: '', values: {} };
+    String(q || '').split('&').forEach(function (kv) {
+      var i = kv.indexOf('='); if (i < 0) return;
+      var k, v;
+      try { k = decodeURIComponent(kv.slice(0, i)); v = decodeURIComponent(kv.slice(i + 1)); } catch (e) { return; }
+      if (k === 'filename') out.name = v;
+      else if (k.indexOf('text_') === 0) out.values[k.slice(5)] = v;
+      else if (k.indexOf('barcode_') === 0) out.values[k.slice(8)] = v;
+    });
+    return out;
+  }
+  var MARK_FIELD = ['sample6.lbx', 'SRS3.lbx'];
+  // No print data on this tablet: rebuild what the tablet printed from the box + its masterDB item
+  async function rebuild(box, server) {
+    var m = null;
+    try {
+      var r = await fetch(server + '/queries', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store', signal: AbortSignal.timeout(8000),
+        body: JSON.stringify({ dbName: 'Sasaki_Coating_MasterDB', collectionName: 'masterDB', query: { 背番号: box.背番号 } })
+      });
+      var list = r.ok ? await r.json() : [];
+      m = Array.isArray(list) ? (list.filter(function (x) { return x && x.品番 === box.品番; })[0] || list[0] || null) : null;
+    } catch (e) { m = null; }
+    m = m || {};
+    var byKensa = (box.stages || []).some(function (st) { return st && st.process === 'kensa' && st.kind !== 'dcp'; });
+    var name = /\.lbx$/i.test(String(m.labelTemplate || '').trim()) ? String(m.labelTemplate).trim()
+      : m.SRS === '有り' ? 'SRS3.lbx' : box.背番号 === 'NC2' ? 'NC21.lbx'
+      : (box.背番号 === 'RA01' || box.背番号 === 'RA02') ? (byKensa ? '311BPlr2.lbx' : '311BPlr3.lbx') : 'sample6.lbx';
+    var mark = box.layout === 'final' ? '検査済' : box.layout === 'saiPending' ? '再検査待ち' : box.layout === 'spare' ? '予備' : '';
+    var machines = Array.isArray(box.machines) ? box.machines.join(',') : (box.machines || '');
+    var v = {
+      品番: box.品番 || m.品番 || '', 車型: box.モデル || m.モデル || '', 収容数: box.qtyLabel != null ? String(box.qtyLabel) : '',
+      背番号: box.背番号 || '', RL: m['R/L'] || '', 材料: m.材料 || '', 色: m.色 || '', DateT: jstDateT(box.printedAt || box.createdAt),
+      setsubi: [mark, byKensa ? '' : machines, box.boxId].filter(Boolean).join(' '),
+      barcode: (box.品番 || m.品番 || box.背番号 || '') + ',' + (box.qtyLabel != null ? box.qtyLabel : '') + ',' + box.boxId
+    };
+    if (mark === '再検査待ち' && MARK_FIELD.indexOf(name) >= 0) { v.mark = mark; v.markbox = ' '; v.setsubi = box.boxId; }
+    return { name: name, values: v };
+  }
+  async function previewData(box, opt) {
+    var q = null;
+    try { q = opt && typeof opt.findQuery === 'function' ? opt.findQuery(box.boxId) : null; } catch (e) { q = null; }
+    if (q) { var f = fromQuery(q); if (f.name) return f; }
+    return rebuild(box, opt.server);
+  }
+  // A box for the picture; fills itself with the real template, or the simple drawn label on any failure
+  function previewSlot(box, voided, opt) {
+    var id = 'ozvTpl' + Math.random().toString(36).slice(2, 8);
+    setTimeout(async function () {
+      var el = document.getElementById(id); if (!el) return;
+      try {
+        if (!window.LbxPreview) throw new Error('lbx preview.js not loaded');
+        var d = await previewData(box, opt || {});
+        var buf = await window.LbxPreview.load(opt.server, d.name);
+        var r = await window.LbxPreview.renderLbx(buf, { values: d.values, scale: 3 });
+        el = document.getElementById(id); if (!el) return;
+        el.innerHTML = '<img alt="" src="' + r.canvas.toDataURL('image/png') + '">' +
+          (voided ? '<div class="ozv-x"></div><div class="ozv-stamp">無効<small>VOID</small></div>' : '');
+        var n = el.nextElementSibling; if (n && n.classList.contains('ozv-tplname')) n.textContent = d.name;
+      } catch (e) {
+        console.warn('[OZE void] template preview not drawn, simple label instead:', e && e.message);
+        el = document.getElementById(id); if (!el) return;
+        el.outerHTML = labelHtml(box, voided);
+      }
+    }, 0);
+    return '<div class="ozv-tpl' + (voided ? ' void' : '') + '" id="' + id + '"><span class="ozv-wait">' + esc(L('ラベルを表示中…', 'Drawing the label…')) + '</span></div><div class="ozv-tplname"></div>';
+  }
+
   /* ---------------- dialogs ---------------- */
   function message(title, bodyHtml) {
     return new Promise(function (resolve) {
@@ -133,27 +223,33 @@
   }
 
   // The pop-up after voiding, and when an already voided label is scanned anywhere
-  function showVoided(box, justNow) {
+  function showVoided(box, justNow, opt) {
+    opt = opt || {}; opt.server = String(opt.server || window.serverURL || '').replace(/\/+$/, '');
     return new Promise(function (resolve) {
       var who = box.voidedBy ? esc(box.voidedBy) : '';
       var when = box.voidedAt ? esc(jstText(box.voidedAt)) : '';
       var ov = overlay(
         '<div class="ozv-banner">' + esc(L('このIDは無効になっています', 'This box ID is voided')) +
           '<small>' + esc(L('このラベルは使えません。捨ててください。', 'Do not use this label. Throw it away.')) + '</small></div>' +
-        labelHtml(box, true) +
+        previewSlot(box, true, opt) +
         '<div class="ozv-meta"><b>' + esc(box.boxId || '') + '</b><br>' +
           (when ? esc(L('無効にした日時', 'Voided at')) + ': ' + when + (who ? ' · ' + who : '') + '<br>' : '') +
-          (box.voidReason ? esc(L('理由', 'Reason')) + ': ' + esc(reasonText(box.voidReason)) : '') + '</div>' +
+          (box.voidReason ? esc(L('理由', 'Reason')) + ': ' + esc(reasonText(box.voidReason)) + (box.voidNote ? ' (' + esc(box.voidNote) + ')' : '') : '') + '</div>' +
         '<div class="ozv-trash">' + TRASH + '<span>' + esc(justNow ? L('ラベルを剥がして捨ててください', 'Peel the label off and throw it away') : L('このラベルは使用禁止です', 'This label must not be used')) + '</span></div>' +
         '<button type="button" class="ozv-btn danger" data-v="ok">' + esc(L('捨てました', 'Thrown away')) + '</button>');
       ov.querySelector('[data-v="ok"]').onclick = function () { ov.remove(); resolve(); };
     });
   }
 
+  // quick reasons (one tap); 'other' asks for a short note. Same ids as OZE_VOID_REASONS in server.js.
   var REASONS = [
-    { id: 'extra', ja: '余分に印刷', en: 'Printed too many' },
+    { id: 'accidental', ja: '誤って印刷', en: 'Accidental print' },
+    { id: 'wrongButton', ja: 'ボタンの押し間違い', en: 'Pressed the wrong button' },
+    { id: 'double', ja: '二重印刷 (2回押した)', en: 'Printed twice' },
+    { id: 'tooMany', ja: '箱より多く印刷', en: 'More labels than boxes' },
     { id: 'wrongQty', ja: '数量間違い', en: 'Wrong count' },
-    { id: 'wrongItem', ja: '品番間違い', en: 'Wrong item' },
+    { id: 'wrongItem', ja: '品番・背番号間違い', en: 'Wrong item' },
+    { id: 'test', ja: 'テスト印刷', en: 'Test print' },
     { id: 'other', ja: 'その他', en: 'Other' }
   ];
   function reasonText(id) {
@@ -177,32 +273,39 @@
     return out;
   }
 
-  function confirmVoid(box) {
+  function confirmVoid(box, opt) {
     return new Promise(function (resolve) {
       var warn = warnings(box);
-      var reason = 'extra';
+      var reason = '';
       var ov = overlay(
         '<div class="ozv-title">' + esc(L('このラベルを無効にしますか？', 'Void this label?')) + '</div>' +
         '<div class="ozv-sub">' + esc(L('箱のないラベル (余分に印刷したもの) だけを無効にしてください。', 'Only void a label that has no box (printed one too many).')) + '</div>' +
-        labelHtml(box, false) +
+        previewSlot(box, false, opt) +
         '<div class="ozv-meta"><b>' + esc(box.boxId) + '</b> · ' + esc(box.qtyLabel != null ? box.qtyLabel : '—') + ' ' + esc(L('個', 'pcs')) +
           (box.worker ? ' · ' + esc(box.worker) : '') + '</div>' +
         (warn.length ? '<div class="ozv-warn"><b>' + esc(L('注意', 'Check')) + ':</b> ' + warn.map(esc).join('<br>') + '</div>' : '') +
         '<div class="ozv-note">' + esc(L('同じラベルを再印刷した余りのコピー (同じボックスID) は無効にしないでください。箱は本物なので、余ったコピーだけを捨ててください。',
           'A spare copy of a reprinted label (same box ID) is a real box: do not void it, just throw the extra copy away.')) + '</div>' +
-        '<div style="font-weight:700;font-size:14px;margin-top:8px">' + esc(L('理由', 'Reason')) + '</div>' +
+        '<div style="font-weight:700;font-size:14px;margin-top:8px">' + esc(L('理由を選んでください', 'Choose the reason')) + '</div>' +
         '<div class="ozv-reasons">' + REASONS.map(function (r) {
           return '<button type="button" data-r="' + r.id + '"' + (r.id === reason ? ' class="on"' : '') + '>' + esc(L(r.ja, r.en)) + '</button>';
         }).join('') + '</div>' +
-        '<button type="button" class="ozv-btn danger" data-v="yes">' + esc(L('無効にする', 'Void this label')) + '</button>' +
+        '<div class="ozv-other"><input class="ozv-in" type="text" maxlength="120" placeholder="' + esc(L('理由を入力', 'Type the reason')) + '"></div>' +
+        '<button type="button" class="ozv-btn danger" data-v="yes" disabled>' + esc(L('無効にする', 'Void this label')) + '</button>' +
         '<button type="button" class="ozv-btn" data-v="no">' + esc(L('キャンセル', 'Cancel')) + '</button>');
+      var yes = ov.querySelector('[data-v="yes"]'), other = ov.querySelector('.ozv-other'), note = other.querySelector('input');
+      function sync() { yes.disabled = !reason || (reason === 'other' && !note.value.trim()); }
+      note.oninput = sync;
       ov.querySelectorAll('[data-r]').forEach(function (b) {
         b.onclick = function () {
           reason = b.getAttribute('data-r');
           ov.querySelectorAll('[data-r]').forEach(function (x) { x.classList.toggle('on', x === b); });
+          other.style.display = reason === 'other' ? 'block' : 'none';
+          if (reason === 'other') setTimeout(function () { note.focus(); }, 50);
+          sync();
         };
       });
-      ov.querySelector('[data-v="yes"]').onclick = function () { ov.remove(); resolve({ reason: reason }); };
+      yes.onclick = function () { if (yes.disabled) return; ov.remove(); resolve({ reason: reason, note: reason === 'other' ? note.value.trim() : '' }); };
       ov.querySelector('[data-v="no"]').onclick = function () { ov.remove(); resolve(null); };
     });
   }
@@ -280,16 +383,17 @@
         return null;
       }
       if (!box) { await message(L('ボックスが見つかりません', 'Box not found'), '<b>' + esc(boxId) + '</b>'); return null; }
-      if (isVoided(box)) { await showVoided(box, false); return null; }
+      opt.server = server;
+      if (isVoided(box)) { await showVoided(box, false, opt); return null; }
       if (box.factory === 'SCNA') { await message(L('SCNAのラベルです', 'SCNA label'), esc(L('ここでは無効にできません。', 'It cannot be voided here.'))); return null; }
 
-      var c = await confirmVoid(box);
+      var c = await confirmVoid(box, opt);
       if (!c) return null;
       var res, body;
       try {
         res = await fetch(server + '/api/oze-boxes/' + encodeURIComponent(boxId) + '/void', {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store', signal: AbortSignal.timeout(12000),
-          body: JSON.stringify({ by: opt.worker || '', reason: c.reason, device: opt.device || '', factory: opt.factory || '' })
+          body: JSON.stringify({ by: opt.worker || '', reason: c.reason, note: c.note || '', device: opt.device || '', factory: opt.factory || '' })
         });
         body = await res.json().catch(function () { return {}; });
       } catch (e) {
@@ -300,8 +404,10 @@
         await message(L('無効にできませんでした', 'Could not void the label'), esc((body && body.error) || ('HTTP ' + res.status)));
         return null;
       }
+      // the picture is drawn before onVoided takes the box (and its print data) off this tablet's list
+      var q0 = null; try { q0 = typeof opt.findQuery === 'function' ? opt.findQuery(boxId) : null; } catch (e) { }
       if (typeof opt.onVoided === 'function') { try { opt.onVoided(body); } catch (e) { console.warn('[OZE void] onVoided failed', e); } }
-      await showVoided(body, !body.alreadyVoided);
+      await showVoided(body, !body.alreadyVoided, Object.assign({}, opt, { findQuery: function () { return q0; } }));
       return body;
     } finally { _busy = false; }
   }
