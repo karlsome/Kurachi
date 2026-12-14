@@ -359,7 +359,7 @@
     qtyTitle: ['部分箱の数', 'Partial box quantity'],
     hold: ['保留品（数を入力）', 'On hold (enter qty)'],
     holdSub: ['確認待ちの箱 · 良品にも不良にも入りません', 'box held for a check · not good, not NG'],
-    holdTitle: ['保留品の数と理由', 'On-hold quantity and reason'],
+    holdTitle: ['保留品の数', 'On-hold quantity'],
     holdReason: ['保留の理由', 'Reason for the hold'],
     holdOtherPh: ['理由を入力', 'Type the reason'],
     holdOk: ['保留品ラベルを印刷', 'Print the on-hold label'],
@@ -502,7 +502,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     labels: 'Etiquetas', labelsSub: '{0} caixas · {1} pçs', printLabel: 'Imprimir etiqueta', printing: 'Imprimindo…', printOk: '✓ Impresso',
     printErr: '✕ Erro de impressão', noBoxes: 'Nada impresso ainda', boxTitle: 'Imprimir etiqueta',
     boxInfo: 'Boas ainda fora de caixa: {0} pçs · qtd da caixa {1}', full: 'Caixa cheia', fullSub: '{0} pçs',
-    hold: 'Em espera (digite a qtd)', holdSub: 'caixa retida para verificação · nem boa, nem NG', holdTitle: 'Quantidade e motivo da espera',
+    hold: 'Em espera (digite a qtd)', holdSub: 'caixa retida para verificação · nem boa, nem NG', holdTitle: 'Quantidade em espera',
     holdReason: 'Motivo da espera', holdOtherPh: 'Digite o motivo', holdOk: 'Imprimir etiqueta de espera',
     holdOver: 'Mais que as peças boas fora de caixa ({0})', holdN: 'Em espera {0} pçs', holdRow: 'Em espera', layHold: 'Em espera', stHold: 'Esta caixa está em espera',
     partial: 'Caixa parcial (digite a qtd)', partialSub: 'quando a caixa não está cheia', reprint: 'Reimprimir', reprintSub: 'mesmo ID da caixa',
@@ -2541,21 +2541,23 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         else if (v === 'void') { close(); resolve({ kind: 'cancel' }); setTimeout(openVoidLabel, 0); }
       };
       // 保留品: quantity + quick reason (その他 = typed). No default count: hold pieces are a decision, not the rest.
-      function askHold() {
+      async function askHold() {
         var reason = '';
-        $('mdlTitle').textContent = t('holdTitle');
-        $('mdlBody').innerHTML = '<div class="qtyrow"><input id="phInput" type="number" inputmode="numeric" min="1" value=""></div>' +
-          '<div class="hold-lbl">' + esc(t('holdReason')) + '</div>' +
+        close();
+        var hq = num(await keypadAsk(t('holdTitle')));
+        if (!hq) return resolve({ kind: 'cancel' });
+        $('mdlTitle').textContent = t('holdN', hq) + ' · ' + t('holdReason');
+        $('mdl').classList.add('show');
+        $('mdlBody').innerHTML = '' +
           '<div class="hold-reasons">' + HOLD_REASONS.map(function (r) {
             return '<button type="button" data-h="' + r.id + '">' + esc(holdReasonText(r.id)) + '</button>';
           }).join('') + '</div>' +
           '<div id="phOtherRow" style="display:none;margin-top:8px"><input id="phOther" type="text" maxlength="120" placeholder="' + esc(t('holdOtherPh')) + '"></div>' +
           '<div class="choice" style="margin-top:14px"><button type="button" class="btn primary block" data-q="ok" disabled>' + esc(t('holdOk')) + '</button>' +
           '<button type="button" class="btn ghost block" data-q="cancel">' + esc(t('cancel')) + '</button></div>';
-        var inp = $('phInput'), other = $('phOther'), ok = $('mdlBody').querySelector('[data-q="ok"]');
-        function sync() { ok.disabled = !num(inp.value) || !reason || (reason === 'other' && !other.value.trim()); }
-        inp.oninput = sync; other.oninput = sync;
-        setTimeout(function () { inp.focus(); }, 50);
+        var other = $('phOther'), ok = $('mdlBody').querySelector('[data-q="ok"]');
+        function sync() { ok.disabled = !reason || (reason === 'other' && !other.value.trim()); }
+        other.oninput = sync;
         $('mdlBody').onclick = function (ev) {
           var h = ev.target.closest('button[data-h]');
           if (h) {
@@ -2568,22 +2570,16 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
           var b = ev.target.closest('button[data-q]'); if (!b) return;
           if (b.getAttribute('data-q') === 'cancel') { close(); return resolve({ kind: 'cancel' }); }
           if (ok.disabled) return;
-          close(); resolve({ kind: 'hold', qty: num(inp.value), reason: reason, note: reason === 'other' ? other.value.trim() : '' });
+          close(); resolve({ kind: 'hold', qty: hq, reason: reason, note: reason === 'other' ? other.value.trim() : '' });
         };
       }
       function close() { $('mdl').classList.remove('show'); $('mdlBody').onclick = null; }
-      function askQty(def) {
-        $('mdlTitle').textContent = t('qtyTitle');
-        $('mdlBody').innerHTML = '<div class="qtyrow"><input id="pqInput" type="number" inputmode="numeric" min="1" value="' + esc(def) + '"></div>' +
-          '<div class="choice"><button type="button" class="btn primary block" data-q="ok">' + esc(t('qtyOk')) + '</button>' +
-          '<button type="button" class="btn ghost block" data-q="cancel">' + esc(t('cancel')) + '</button></div>';
-        var inp = $('pqInput'); setTimeout(function () { inp.focus(); inp.select(); }, 50);
-        $('mdlBody').onclick = function (ev) {
-          var b = ev.target.closest('button[data-q]'); if (!b) return;
-          if (b.getAttribute('data-q') === 'cancel') { close(); return resolve({ kind: 'cancel' }); }
-          var q = num(inp.value); if (!q) { inp.focus(); return; }
-          close(); resolve({ kind: cap && q >= cap ? 'full' : 'partial', qty: q });
-        };
+      // the page's number keypad (no tablet keyboard); the unboxed good count is suggested
+      async function askQty(def) {
+        close();
+        var q = num(await keypadAsk(t('qtyTitle'), def));
+        if (!q) return resolve({ kind: 'cancel' });
+        resolve({ kind: cap && q >= cap ? 'full' : 'partial', qty: q });
       }
       function askReprint() {
         $('mdlTitle').textContent = t('reprintPick');
