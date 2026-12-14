@@ -356,6 +356,17 @@
     reprint: ['再印刷', 'Reprint'],
     reprintSub: ['同じボックスIDで', 'same box ID'],
     qtyTitle: ['部分箱の数', 'Partial box quantity'],
+    hold: ['保留品（数を入力）', 'On hold (enter qty)'],
+    holdSub: ['確認待ちの箱 · 良品にも不良にも入りません', 'box held for a check · not good, not NG'],
+    holdTitle: ['保留品の数と理由', 'On-hold quantity and reason'],
+    holdReason: ['保留の理由', 'Reason for the hold'],
+    holdOtherPh: ['理由を入力', 'Type the reason'],
+    holdOk: ['保留品ラベルを印刷', 'Print the on-hold label'],
+    holdOver: ['保留品が箱に入っていない良品 ({0} 個) より多いです', 'More than the good pieces not in a box ({0})'],
+    holdN: ['保留品 {0} 個', 'On hold {0} pcs'],
+    holdRow: ['保留品', 'On hold'],
+    layHold: ['保留品', 'On hold'],
+    stHold: ['この箱は保留品です', 'This box is on hold'],
     qtyOk: ['この数で印刷', 'Print this quantity'],
     overGood: ['箱の合計が良品数より {0} 個多くなります', 'Boxes would hold {0} pcs more than the good count'],
     noCapacity: ['収容数がマスターにありません。部分箱で数を入力してください。', 'No box qty in the master. Use partial and enter the quantity.'],
@@ -490,6 +501,9 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     labels: 'Etiquetas', labelsSub: '{0} caixas · {1} pçs', printLabel: 'Imprimir etiqueta', printing: 'Imprimindo…', printOk: '✓ Impresso',
     printErr: '✕ Erro de impressão', noBoxes: 'Nada impresso ainda', boxTitle: 'Imprimir etiqueta',
     boxInfo: 'Boas ainda fora de caixa: {0} pçs · qtd da caixa {1}', full: 'Caixa cheia', fullSub: '{0} pçs',
+    hold: 'Em espera (digite a qtd)', holdSub: 'caixa retida para verificação · nem boa, nem NG', holdTitle: 'Quantidade e motivo da espera',
+    holdReason: 'Motivo da espera', holdOtherPh: 'Digite o motivo', holdOk: 'Imprimir etiqueta de espera',
+    holdOver: 'Mais que as peças boas fora de caixa ({0})', holdN: 'Em espera {0} pçs', holdRow: 'Em espera', layHold: 'Em espera', stHold: 'Esta caixa está em espera',
     partial: 'Caixa parcial (digite a qtd)', partialSub: 'quando a caixa não está cheia', reprint: 'Reimprimir', reprintSub: 'mesmo ID da caixa',
     qtyTitle: 'Quantidade da caixa parcial', qtyOk: 'Imprimir esta quantidade',
     overGood: 'As caixas teriam {0} pçs a mais que as boas',
@@ -857,7 +871,10 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       if (use !== mc.extra) { mc.extra = use; save(); render(); scheduleHeartbeat(); }
     } finally { mc.busy = false; }
   }
-  function goodQty() { return Math.max(0, receivedInfo().qty - ngTotal()); }
+  // 保留品 (hold): pieces put in a hold box at kensa. Not good and not NG: received = good + NG + hold.
+  function holdBoxes() { return (S.boxes || []).filter(function (b) { return b && b.hold; }); }
+  function holdQty() { return holdBoxes().reduce(function (n, b) { return n + num(b.qty); }, 0); }
+  function goodQty() { return Math.max(0, receivedInfo().qty - ngTotal() - holdQty()); }
   function defectsPayload() {
     var byId = {}; defectList.forEach(function (d) { byId[d.id] = d; });
     return Object.keys(S.defects).filter(function (id) { return num(S.defects[id]) > 0; }).map(function (id) {
@@ -872,7 +889,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
   function snapshot() {
     return {
       runId: S.runId, 背番号: S.背番号, 品番: S.品番, モデル: S.モデル, workers: S.workers, timeStart: S.timeStart, date: S.date,
-      received: receivedInfo().qty, good: goodQty(), ngTotal: ngTotal(), defects: defectsPayload(), corrections: correctionsPayload(),
+      received: receivedInfo().qty, good: goodQty(), hold: holdQty(), ngTotal: ngTotal(), defects: defectsPayload(), corrections: correctionsPayload(),
       boxes: (S.boxes || []).filter(function (b) { return b.boxId; }).map(function (b) { return { boxId: b.boxId, qty: b.qty, partial: !!b.partial, layout: b.layout }; }),
       spare: S.keptStock || 0, carriedUnboxed: num(S.carriedUnboxed),
       lots: lotNumbers(), comment: S.comment,
@@ -2011,9 +2028,10 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       html += row('received', rv.received + ' <small>(' + esc(t(rc.src === 'leader' ? 'srcLeader' : rc.src === 'machine' ? 'srcMachine' : rc.src === 'live' ? 'srcLive' : rc.src === 'dcp' ? 'srcDcp' : rc.src === 'final' ? 'srcFinal' : 'srcWait')) + ')</small>', '') +
         defectsBlock(rv.ng, counted(rv.perDefect), edit('kensa')) +
         row('lblGood', '<span style="color:var(--brand)">' + rv.good + '</span>') +
+        (rv.hold ? row('holdRow', '<span class="lay hold">' + esc(t('holdN', rv.hold)) + '</span> <small>(' + holdBoxes().length + ')</small>', edit('label')) : '') +
         (rv.hasEarlier ? row('sumThisPart', esc(t('thisPartText', rc.qty, ng, goodQty())) + (correctionTotal() ? ' · ' + esc(t('carriedFix', correctionTotal())) : '')) : '') +
         (spareTotal() || num(S.spareUsed) ? row('spareKpi', esc(t('spareUsedN', num(S.spareUsed))) + (spareTotal() ? ' · ' + esc(t('spareWillUse')) + ' ' + spareTotal() : ''), edit('kensa')) : '') +
-        row('sumBoxes', esc(S.boxes.length ? t('labelsSub', S.boxes.length, boxedQty()) : t('noBoxes')), edit('label'));
+        row('sumBoxes', esc(S.boxes.length ? t('labelsSub', goodBoxCount(), boxedQty()) : t('noBoxes')), edit('label'));
       if (!S.背番号) issues.push({ text: t('noProduct'), tab: 'kensa' });
       else if (ngOverInfo()) issues.push({ text: t('ngOver'), tab: 'kensa' });
       if (spareTotal()) issues.push({ text: t('spareNotPrinted', spareTotal()), tab: 'label', warn: true });
@@ -2074,6 +2092,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       renderManualBtn();
       var rv = runView();
       $('vReceived').textContent = rv.received; $('vNg').textContent = rv.ng; $('vGood').textContent = rv.good;
+      if ($('vGoodSub')) $('vGoodSub').textContent = rv.hold ? t('holdN', rv.hold) : '';
       renderInlineSpare();
       $('vSrc').textContent = t(rc.src === 'leader' ? 'srcLeader' : rc.src === 'machine' ? 'srcMachine' : rc.src === 'live' ? 'srcLive' : rc.src === 'dcp' ? 'srcDcp' : rc.src === 'final' ? 'srcFinal' : 'srcWait');
       $('vSrc').classList.toggle('est', rc.src === 'machine');
@@ -2152,7 +2171,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     renderPhotos();
     // labels
     $('bTitle').textContent = t('labels');
-    $('bSub').textContent = S.boxes.length ? t('labelsSub', S.boxes.length, boxedQty()) : '';
+    $('bSub').textContent = S.boxes.length ? t('labelsSub', goodBoxCount(), boxedQty()) : '';
     if (!$('btnPrint').classList.contains('printing') && !$('btnPrint').classList.contains('ok') && !$('btnPrint').classList.contains('err')) $('btnPrintText').textContent = t('printLabel');
     $('btnPrint').disabled = !S.背番号;
     $('btnHandover').textContent = t('handover');
@@ -2177,7 +2196,8 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     }
     $('boxList').innerHTML = S.boxes.map(function (b, i) {
       return '<div class="boxrow"><span class="lay ' + esc(b.layout) + '">' + esc(layoutText(b.layout)) + '</span><span class="bid">' +
-        esc(b.boxId || ('#' + (i + 1))) + (b.partial ? ' · ' + esc(t('partial').replace(/（.*|\s*\(.*/, '')) : '') + '</span><span class="bq">' + esc(b.qty) + '</span></div>';
+        esc(b.boxId || ('#' + (i + 1))) + (b.partial ? ' · ' + esc(t('partial').replace(/（.*|\s*\(.*/, '')) : '') +
+        (b.hold ? '<br><small>' + esc(holdReasonText(b.holdReason)) + (b.holdNote ? ' · ' + esc(b.holdNote) : '') + '</small>' : '') + '</span><span class="bq">' + esc(b.qty) + '</span></div>';
     }).reverse().join('');
   }
 
@@ -2297,7 +2317,9 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
   }
 
   /* ---------------- labels (P5) ---------------- */
-  function boxedQty() { return (S.boxes || []).reduce(function (n, b) { return n + num(b.qty); }, 0); }
+  // good pieces in printed boxes (hold boxes are not good: see holdQty)
+  function boxedQty() { return (S.boxes || []).reduce(function (n, b) { return n + (b.hold ? 0 : num(b.qty)); }, 0); }
+  function goodBoxCount() { return (S.boxes || []).filter(function (b) { return !b.hold; }).length; }
   function spareTotal() { return (S.spare || []).reduce(function (n, x) { return n + num(x.qty); }, 0); }
   // pieces that can still go into boxes: good + spare (used or waiting) - already boxed
   // what the screen shows for an inline run inspected in parts: the WHOLE run (DCP's good so far, every defect tile),
@@ -2310,7 +2332,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     var received = rc.src === 'wait' && !hasEarlier ? 0 : hasEarlier ? Math.max(0, num(rc.whole)) : rc.qty;
     var ng = Object.keys(per).reduce(function (n, id) { return n + num(per[id]); }, 0);
     if (!hasEarlier) { received = rc.qty; ng = ngTotal(); }
-    return { received: received, ng: ng, good: Math.max(0, received - ng), perDefect: per, hasEarlier: hasEarlier, rc: rc };
+    return { received: received, ng: ng, hold: holdQty(), good: Math.max(0, received - ng - holdQty()), perDefect: per, hasEarlier: hasEarlier, rc: rc };
   }
   // NG can never be more than the pieces: whole run, received + spare (used on labels + waiting). null = fine
   function ngOverInfo() {
@@ -2326,9 +2348,9 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
   }
   function boxable() { return goodQty() + num(S.spareUsed) + spareTotal() + num(S.carriedUnboxed) + correctionTotal(); }
   function unboxed() { return Math.max(0, boxable() - boxedQty()); }
-  function layoutText(l) { return t(l === 'final' ? 'layFinal' : l === 'saiPending' ? 'laySai' : l === 'spare' ? 'laySpare' : 'layNone'); }
+  function layoutText(l) { return t(l === 'final' ? 'layFinal' : l === 'saiPending' ? 'laySai' : l === 'spare' ? 'laySpare' : l === 'hold' ? 'layHold' : 'layNone'); }
   // printed on the label: always Japanese, whatever the screen language
-  function labelMark(l) { return TXT[l === 'final' ? 'layFinal' : l === 'saiPending' ? 'laySai' : l === 'spare' ? 'laySpare' : 'layNone'][0]; }
+  function labelMark(l) { return TXT[l === 'final' ? 'layFinal' : l === 'saiPending' ? 'laySai' : l === 'spare' ? 'laySpare' : l === 'hold' ? 'layHold' : 'layNone'][0]; }
   // NG counted since the previous box (per-box defects for the box's kensa stage)
   function defectsSinceLastBox() {
     var out = [], prev = S.ngAtLastBox || {};
@@ -2372,6 +2394,8 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     };
     if (lay === 'saiPending' && MARK_FIELD_TEMPLATES.indexOf(f.filename) >= 0) {   // 再検査待ち: large, in its own field
       f.text_mark = mark; f.text_markbox = ' '; f.text_setsubi = boxId || '';   // markbox: the sign/hanko box
+    } else if (lay === 'hold' && MARK_FIELD_TEMPLATES.indexOf(f.filename) >= 0) {   // 保留品: large, in its own field (no sign box)
+      f.text_mark = mark; f.text_setsubi = boxId || '';
     }
     return Object.keys(f).map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(f[k] == null ? '' : f[k]); }).join('&');
   }
@@ -2476,7 +2500,20 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     return false;
   }
 
-  // the print dialog: full / partial / reprint
+  // 保留品 quick reasons (same ids as OZE_HOLD_REASONS in server.js); label text is stored with the box too
+  var HOLD_REASONS = [
+    { id: 'quality', ja: '品質確認待ち', en: 'Waiting for a quality check', pt: 'Aguardando verificação de qualidade' },
+    { id: 'appearance', ja: '外観の疑い', en: 'Doubtful appearance', pt: 'Aparência duvidosa' },
+    { id: 'dimension', ja: '寸法確認', en: 'Size check', pt: 'Verificação de medida' },
+    { id: 'dirt', ja: '異物・汚れ', en: 'Foreign matter / dirt', pt: 'Corpo estranho / sujeira' },
+    { id: 'leader', ja: '上司の判断待ち', en: 'Waiting for the leader', pt: 'Aguardando o líder' },
+    { id: 'other', ja: 'その他', en: 'Other', pt: 'Outro' }
+  ];
+  function holdReasonText(id, ja) {
+    var r = HOLD_REASONS.filter(function (x) { return x.id === id; })[0]; if (!r) return id || '';
+    var l = ja ? 'ja' : lang(); return l === 'ja' ? r.ja : l === 'pt' ? r.pt : r.en;
+  }
+  // the print dialog: full / partial / 保留品 / reprint
   function askBox() {
     return new Promise(function (resolve) {
       var cap = S.収容数, left = unboxed();
@@ -2486,6 +2523,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         '<div class="choice">' +
         (cap ? '<button type="button" class="btn primary block" data-v="full"><span>' + esc(t('full')) + '</span><small>' + esc(t('fullSub', cap)) + '</small></button>' : '') +
         '<button type="button" class="btn ghost block" data-v="partial"><span>' + esc(t('partial')) + '</span><small>' + esc(t('partialSub')) + '</small></button>' +
+        '<button type="button" class="btn ghost block hold-btn" data-v="hold"><span>' + esc(t('hold')) + '</span><small>' + esc(t('holdSub')) + '</small></button>' +
         (S.boxes.length ? '<button type="button" class="btn ghost block" data-v="reprint"><span>' + esc(t('reprint')) + '</span><small>' + esc(t('reprintSub')) + '</small></button>' : '') +
         '<button type="button" class="btn ghost block" data-v="cancel">' + esc(t('cancel')) + '</button></div>';
       $('mdlTitle').textContent = t('boxTitle'); $('mdlBody').innerHTML = html; $('mdlBtns').innerHTML = '';
@@ -2497,7 +2535,39 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         else if (v === 'cancel') { close(); resolve({ kind: 'cancel' }); }
         else if (v === 'partial') askQty(left > 0 && (!cap || left < cap) ? left : '');
         else if (v === 'reprint') askReprint();
+        else if (v === 'hold') askHold();
       };
+      // 保留品: quantity + quick reason (その他 = typed). No default count: hold pieces are a decision, not the rest.
+      function askHold() {
+        var reason = '';
+        $('mdlTitle').textContent = t('holdTitle');
+        $('mdlBody').innerHTML = '<div class="qtyrow"><input id="phInput" type="number" inputmode="numeric" min="1" value=""></div>' +
+          '<div class="hold-lbl">' + esc(t('holdReason')) + '</div>' +
+          '<div class="hold-reasons">' + HOLD_REASONS.map(function (r) {
+            return '<button type="button" data-h="' + r.id + '">' + esc(holdReasonText(r.id)) + '</button>';
+          }).join('') + '</div>' +
+          '<div id="phOtherRow" style="display:none;margin-top:8px"><input id="phOther" type="text" maxlength="120" placeholder="' + esc(t('holdOtherPh')) + '"></div>' +
+          '<div class="choice" style="margin-top:14px"><button type="button" class="btn primary block" data-q="ok" disabled>' + esc(t('holdOk')) + '</button>' +
+          '<button type="button" class="btn ghost block" data-q="cancel">' + esc(t('cancel')) + '</button></div>';
+        var inp = $('phInput'), other = $('phOther'), ok = $('mdlBody').querySelector('[data-q="ok"]');
+        function sync() { ok.disabled = !num(inp.value) || !reason || (reason === 'other' && !other.value.trim()); }
+        inp.oninput = sync; other.oninput = sync;
+        setTimeout(function () { inp.focus(); }, 50);
+        $('mdlBody').onclick = function (ev) {
+          var h = ev.target.closest('button[data-h]');
+          if (h) {
+            reason = h.getAttribute('data-h');
+            $('mdlBody').querySelectorAll('button[data-h]').forEach(function (x) { x.classList.toggle('on', x === h); });
+            $('phOtherRow').style.display = reason === 'other' ? '' : 'none';
+            if (reason === 'other') setTimeout(function () { other.focus(); }, 50);
+            sync(); return;
+          }
+          var b = ev.target.closest('button[data-q]'); if (!b) return;
+          if (b.getAttribute('data-q') === 'cancel') { close(); return resolve({ kind: 'cancel' }); }
+          if (ok.disabled) return;
+          close(); resolve({ kind: 'hold', qty: num(inp.value), reason: reason, note: reason === 'other' ? other.value.trim() : '' });
+        };
+      }
       function close() { $('mdl').classList.remove('show'); $('mdlBody').onclick = null; }
       function askQty(def) {
         $('mdlTitle').textContent = t('qtyTitle');
@@ -2542,16 +2612,20 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         await sendPrint(old.query);
         return;
       }
-      var qty = num(d.qty), partial = d.kind === 'partial';
-      if (boxedQty() + qty > boxable()) {
+      var qty = num(d.qty), hold = d.kind === 'hold', partial = d.kind === 'partial';
+      if (hold && qty > unboxed()) {
+        var goH = await modal(t('holdOver', unboxed()), '', [{ label: t('holdOk'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
+        if (!goH) return;
+      } else if (!hold && boxedQty() + qty > boxable()) {
         var go = await modal(t('overGood', boxedQty() + qty - boxable()), '', [{ label: t('printLabel'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
         if (!go) return;
       }
       printState('printing');
-      var sinceNg = defectsSinceLastBox(), ngBox = sinceNg.reduce(function (n, x) { return n + x.count; }, 0);
+      // a hold box takes no NG and no spare: those go with the next normal box
+      var sinceNg = hold ? [] : defectsSinceLastBox(), ngBox = sinceNg.reduce(function (n, x) { return n + x.count; }, 0);
       var L = S.lastLive || {};
       // every spare waiting goes into this box (then the spare card shows it as used)
-      var useSpare = (S.spare || []).slice(), usePcs = useSpare.reduce(function (n, x) { return n + num(x.qty); }, 0);
+      var useSpare = hold ? [] : (S.spare || []).slice(), usePcs = useSpare.reduce(function (n, x) { return n + num(x.qty); }, 0);
       var body = {
         boxUid: uid('kbox'), runId: (MULTI ? ((laneList()[0] || {}).l || {}).runId : S.runId) || null, 背番号: S.背番号, 品番: S.品番, モデル: S.モデル,
         machines: UNIT_MACHINES, factory: FACTORY, worker: L.worker || '', printedAt: new Date().toISOString(),
@@ -2562,6 +2636,10 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
           qtyIn: qty + ngBox - usePcs, ngTotal: ngBox, defects: sinceNg, qtyOut: qty,
           spareAdded: useSpare.map(function (x) { return { lotNumber: x.lotNumber || null, sourceBoxId: x.sourceBoxId || null, qty: x.qty }; }) }
       };
+      if (hold) {
+        body.partial = false;
+        body.stage.hold = true; body.stage.holdReason = d.reason; body.stage.holdReasonText = holdReasonText(d.reason, true); body.stage.holdNote = d.note || '';
+      }
       var boxId = null, layout = 'none';
       try {
         var r = await api('POST', '/api/oze-boxes', body, 15000);
@@ -2569,10 +2647,13 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         else console.warn('[OZE kensa] box ID refused', r.status, r.body);
       } catch (e) { console.warn('[OZE kensa] box ID not issued', e); }
       if (!boxId) toast(t('noIdPrinted'), 5000);
+      if (hold) layout = 'hold';   // also without an ID (server down): the paper must say 保留品
       var query = buildQuery(qty, boxId, layout);
-      S.boxes.push({ boxId: boxId, qty: qty, partial: partial, layout: layout, query: query, at: body.printedAt, reprints: 0, spare: useSpare });
+      var nb = { boxId: boxId, qty: qty, partial: partial, layout: layout, query: query, at: body.printedAt, reprints: 0, spare: useSpare };
+      if (hold) { nb.hold = true; nb.holdReason = d.reason; nb.holdNote = d.note || ''; }
+      S.boxes.push(nb);
       S.spareUsed = num(S.spareUsed) + usePcs; S.spare = (S.spare || []).filter(function (x) { return useSpare.indexOf(x) < 0; });
-      S.ngAtLastBox = {}; defectsPayload().forEach(function (x) { S.ngAtLastBox[x.id] = x.count; });
+      if (!hold) { S.ngAtLastBox = {}; defectsPayload().forEach(function (x) { S.ngAtLastBox[x.id] = x.count; }); }
       save(); render(); scheduleHeartbeat();
       await sendPrint(query);
     } finally { _printBusy = false; }
@@ -2678,7 +2759,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       }
     });
   }
-  function statusText(st) { return t(st === 'saiPending' ? 'stSaiPending' : st === 'spare' ? 'stSpare' : st === 'none' ? 'stNone' : 'stDone'); }
+  function statusText(st) { return t(st === 'saiPending' ? 'stSaiPending' : st === 'spare' ? 'stSpare' : st === 'hold' ? 'stHold' : st === 'none' ? 'stNone' : 'stDone'); }
   async function scanBox(text) {
     if (S.box) return toast(t('finishFirst'), 4000);
     var p = parseScan(text);
@@ -3081,8 +3162,9 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       製造ロット: lotNumbers().join(', '), Comment: S.comment || '', Spare: S.keptStock || 0,
       Kensa_Type: 'inline', Session_ID: S.sessionId, Submit_UID: S.submitUid,
       Box_IDs: S.boxes.map(function (b) { return b.boxId; }).filter(Boolean),
-      Printed_Boxes: S.boxes.map(function (b) { return { boxId: b.boxId || null, qty: b.qty, partial: !!b.partial, layout: b.layout, at: b.at, reprints: b.reprints || 0 }; }),
+      Printed_Boxes: S.boxes.map(function (b) { return { boxId: b.boxId || null, qty: b.qty, partial: !!b.partial, hold: b.hold ? true : undefined, layout: b.layout, at: b.at, reprints: b.reprints || 0 }; }),
       Voided_Boxes: S.voidedBoxes || [],
+      Hold_Qty: holdQty(), Hold_Boxes: holdPayload(),
       Source_Run_ID: S.runId || null, Source_Press_ID: (S.finalPress && S.finalPress.id) || null,
       Received_Source: rc.src, Received_Pending: countPending(),
       Received_Manual: rc.src === 'leader' && S.manualRecv ? S.manualRecv : null
@@ -3092,6 +3174,9 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
   }
   // hand-over only while the cutter is still on OUR product: once it started the next one (or ended ours) the DCP tablet
   // would continue the wrong product -> the button is disabled and kensa must submit instead
+  function holdPayload() {
+    return holdBoxes().map(function (b) { return { boxId: b.boxId || null, qty: num(b.qty), reason: b.holdReason || '', reasonText: holdReasonText(b.holdReason, true), note: b.holdNote || '', at: b.at }; });
+  }
   function handoverBlocked() {
     if (BOXMODE || phase !== 'main') return '';
     if (MULTI) return t('hoMulti');
@@ -3161,8 +3246,8 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     }
     var end = jstHM();
     var rows = [[t('sumProduct'), S.背番号 + (S.品番 ? ' / ' + S.品番 : '')], [t('sumInspector'), S.workers.join(', ')],
-      [t('received'), rc.qty], [t('kensaNg'), ng], [t('good'), goodQty()], [t('sumTime'), (S.timeStart || '?') + ' – ' + end],
-      [t('sumBoxes'), t('labelsSub', S.boxes.length, boxedQty()) + (S.keptStock ? ' · 在庫 ' + S.keptStock : '')],
+      [t('received'), rc.qty], [t('kensaNg'), ng], [t('good'), goodQty()], [t('holdRow'), holdQty()], [t('sumTime'), (S.timeStart || '?') + ' – ' + end],
+      [t('sumBoxes'), t('labelsSub', goodBoxCount(), boxedQty()) + (S.keptStock ? ' · 在庫 ' + S.keptStock : '')],
       [t('sumPhoto'), S.photos.length ? t('defPhotoCount', S.photos.length) : t('photoNo')]];
     var html = '<table class="sumtable">' + rows.map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>' +
       (S.needsSai ? '<div>' + esc(t('newbieNote')) + '</div>' : '');
@@ -3213,8 +3298,8 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     var end = jstHM(), ng = ngTotal();
     var rows = [[t('sumProduct'), S.背番号 + (S.品番 ? ' / ' + S.品番 : '')], [t('sumInspector'), S.workers.join(', ')], [t('lblMachine'), UNIT],
       [t('received'), rc.qty + (lanes.length > 1 ? ' (' + lanes.map(function (r) { return r.u + ' ' + r.qty; }).join(' / ') + ')' : '')],
-      [t('kensaNg'), ng], [t('good'), goodQty()], [t('sumTime'), (S.timeStart || '?') + ' – ' + end],
-      [t('sumBoxes'), t('labelsSub', S.boxes.length, boxedQty()) + (S.keptStock ? ' · 在庫 ' + S.keptStock : '')],
+      [t('kensaNg'), ng], [t('good'), goodQty()], [t('holdRow'), holdQty()], [t('sumTime'), (S.timeStart || '?') + ' – ' + end],
+      [t('sumBoxes'), t('labelsSub', goodBoxCount(), boxedQty()) + (S.keptStock ? ' · 在庫 ' + S.keptStock : '')],
       [t('sumPhoto'), S.photos.length ? t('defPhotoCount', S.photos.length) : t('photoNo')]];
     var html = '<table class="sumtable">' + rows.map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>' +
       (S.needsSai ? '<div>' + esc(t('newbieNote')) + '</div>' : '');
@@ -3237,8 +3322,9 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     });
     var start = S.timeStart || end;
     var mins = (function () { var a = start.split(':'), b = end.split(':'); var d = (+b[0] * 60 + +b[1]) - (+a[0] * 60 + +a[1]); return d < 0 ? d + 1440 : d; })();
+    var holdSplit = splitBy(holdQty(), weights);
     var bodies = list.map(function (r, i) {
-      var ngI = split[i].reduce(function (n, d) { return n + d.count; }, 0), goodI = Math.max(0, r.qty - ngI);
+      var ngI = split[i].reduce(function (n, d) { return n + d.count; }, 0), holdI = num(holdSplit[i]), goodI = Math.max(0, r.qty - ngI - holdI);
       var b = Object.assign({}, base, {
         設備: r.u, machines: UNIT, Process_Quantity: r.qty, Total: goodI, Defects: split[i], Total_NG: ngI, Carried_Corrections: corrSplit[i],
         Cycle_Time: goodI > 0 ? Math.round((mins * 60 / goodI) * 100) / 100 : 0,
@@ -3247,6 +3333,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         Received_Source: r.src, Received_Pending: !!(r.l.runId && lanePending(r.u, r.l, r)),
         Received_Manual: r.src === 'leader' && S.manualRecv ? S.manualRecv : null,
         Spare: i === 0 ? (S.keptStock || 0) : 0,
+        Hold_Qty: holdI, Hold_Boxes: i === 0 ? base.Hold_Boxes : [],
         Submit_UID: list.length > 1 ? S.submitUid + '-' + (i + 1) : S.submitUid,
         Kensa_Group: { uid: S.submitUid, part: i + 1, parts: list.length, link: LINK_UNIT, machines: UNIT }
       });

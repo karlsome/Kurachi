@@ -29789,6 +29789,7 @@ app.post("/api/oze-boxes", async (req, res) => {
       kensaStage = _ozeSanitizeStage(body.stage);
       if (!kensaStage) return res.status(400).json({ error: "stage is invalid (needs stageUid, process, worker, sessionId)" });
       if (kensaStage.process !== "kensa") return res.status(400).json({ error: "a new box can only carry a kensa stage" });
+      if (kensaStage.hold && body.legacyStock === true) return res.status(400).json({ error: "a hold box cannot be legacy stock" });
     }
 
     await client.connect();
@@ -29830,6 +29831,10 @@ app.post("/api/oze-boxes", async (req, res) => {
       doc.kensaStatus = kensaStage.kensaStatusAfter;
       doc.layout = kensaStage.layout;
       delete kensaStage.kensaStatusAfter;
+      if (kensaStage.hold) {
+        doc.hold = true; doc.holdReason = kensaStage.holdReason; doc.holdReasonText = kensaStage.holdReasonText || null;
+        doc.holdNote = kensaStage.holdNote || null; doc.heldAt = kensaStage.at; doc.heldBy = (kensaStage.workers || []).join(", ") || null;
+      }
     } else {
       doc.layout = "press";
     }
@@ -30273,12 +30278,23 @@ function _ozeSanitizeStage(raw) {
     spareAdded: (Array.isArray(raw.spareAdded) ? raw.spareAdded : []).slice(0, 20).map(s => ({
       lotNumber: _ozeStr(s && s.lotNumber, 60), sourceBoxId: _ozeStr(s && s.sourceBoxId, 80) || null, qty: _ozeNum(s && s.qty)
     })).filter(s => s.qty > 0 && (s.lotNumber || s.sourceBoxId)),
-    at: raw.at ? _ozeStr(raw.at, 40) : null
+    at: raw.at ? _ozeStr(raw.at, 40) : null,
+    // 保留品: an inline kensa box put on hold (only on a new box, see POST /api/oze-boxes)
+    ...(raw.hold === true && process === "kensa" ? {
+      hold: true, holdReason: OZE_HOLD_REASONS.includes(raw.holdReason) ? raw.holdReason : "other",
+      holdReasonText: _ozeStr(raw.holdReasonText, 40), holdNote: _ozeStr(raw.holdNote, 120)
+    } : {})
   };
 }
+const OZE_HOLD_REASONS = ["quality", "appearance", "dimension", "dirt", "leader", "other"];   // = HOLD_REASONS in Kensa interactive OZE.js
 // Server decides the layout: kensa by new staff -> saiPending; sai kensa short with no spare left -> spare.
 async function _ozeApplyStageRules(stage, box) {
-  if (stage.process === "kensa") {
+  if (stage.process === "kensa" && stage.hold) {
+    // 保留品: recorded only for now (a release flow comes later); no sai kensa, the stage / sai routes refuse 'hold'
+    stage.needsSai = false;
+    stage.layout = "hold";
+    stage.kensaStatusAfter = "hold";
+  } else if (stage.process === "kensa") {
     stage.needsSai = await _ozeNeedsSai(stage.workers);
     stage.layout = stage.needsSai ? "saiPending" : "final";
     stage.kensaStatusAfter = stage.needsSai ? "saiPending" : "done";
@@ -30499,9 +30515,14 @@ async function _ozeInsertKensaRecord(body, extra) {
     Lot_Details: Array.isArray(f.Lot_Details) ? f.Lot_Details.slice(0, 50) : undefined,
     Printed_Boxes: Array.isArray(f.Printed_Boxes) ? f.Printed_Boxes.slice(0, 200).map(b => ({
       boxId: _ozeStr(b && b.boxId, 80) || null, qty: _ozeNum(b && b.qty), partial: !!(b && b.partial),
-      layout: _ozeStr(b && b.layout, 12), at: _ozeStr(b && b.at, 40), reprints: _ozeNum(b && b.reprints),
+      layout: _ozeStr(b && b.layout, 12), at: _ozeStr(b && b.at, 40), reprints: _ozeNum(b && b.reprints), ...(b && b.hold ? { hold: true } : {}),
       ...(b && b.qtyIn !== undefined ? { qtyIn: _ozeNum(b.qtyIn), ng: _ozeNum(b.ng), spareAdded: _ozeNum(b.spareAdded) } : {})
     })) : undefined,
+    // 保留品: pieces in hold boxes, neither good (Total) nor NG: Process_Quantity = Total + Total_NG + Hold_Qty
+    ...(_ozeNum(f.Hold_Qty) > 0 ? { Hold_Qty: _ozeNum(f.Hold_Qty) } : {}),
+    ...(Array.isArray(f.Hold_Boxes) && f.Hold_Boxes.length ? { Hold_Boxes: f.Hold_Boxes.slice(0, 100).map(b => ({
+      boxId: _ozeStr(b && b.boxId, 80) || null, qty: _ozeNum(b && b.qty), reason: _ozeStr(b && b.reason, 20), reasonText: _ozeStr(b && b.reasonText, 40),
+      note: _ozeStr(b && b.note, 120), at: _ozeStr(b && b.at, 40) })) } : {}),
     // labels voided on this tablet during the session (oze void label.js): not in Box_IDs / Printed_Boxes
     ...(Array.isArray(f.Voided_Boxes) && f.Voided_Boxes.length ? { Voided_Boxes: f.Voided_Boxes.slice(0, 100).map(b => ({
       boxId: _ozeStr(b && b.boxId, 80) || null, qty: _ozeNum(b && b.qty), at: _ozeStr(b && b.at, 40), voidedAt: _ozeStr(b && b.voidedAt, 40) })) } : {}),
@@ -30852,6 +30873,7 @@ app.post("/api/oze-boxes/:boxId/stage", async (req, res) => {
     const boxId = String(req.params.boxId || "").trim();
     const stage = _ozeSanitizeStage(req.body && req.body.stage);
     if (!stage) return res.status(400).json({ error: "stage is invalid (needs stageUid, process, workers, sessionId)" });
+    if (stage.hold) return res.status(400).json({ error: "hold is only for a new box" });
     await client.connect();
     await _ensureOzeBoxIndexes();
     await _ensureOzeKensaIndexes();

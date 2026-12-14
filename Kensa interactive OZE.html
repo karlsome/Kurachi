@@ -426,6 +426,14 @@
         .lay.final { background: var(--brand-soft); color: var(--brand); }
         .lay.saiPending { background: var(--amber-soft); color: var(--amber); }
         .lay.spare, .lay.none { background: var(--bg-inset); color: var(--text-muted); }
+        .lay.hold { background: #F3E8FF; color: #6B21A8; }
+        .btn.hold-btn { border-color: #C084FC; color: #6B21A8; }
+        .hold-lbl { font-weight: 700; font-size: .9rem; margin: 12px 0 6px; }
+        .hold-reasons { display: flex; flex-wrap: wrap; gap: 8px; }
+        .hold-reasons button { flex: 1 1 45%; min-height: 44px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-surface); color: var(--text-main); font-weight: 700; font-size: .9rem; }
+        .hold-reasons button.on { background: #6B21A8; border-color: #6B21A8; color: #fff; }
+        #phOther { width: 100%; box-sizing: border-box; min-height: 46px; font-size: 1rem; border: 1px solid var(--border); border-radius: 10px; padding: 0 12px; }
+        .num.good .src { color: #6B21A8; font-weight: 700; }
         .boxrow .rp { border: 1px solid var(--border-strong); background: var(--bg-surface); border-radius: 8px; padding: 6px 10px; font-weight: 800; font-size: 0.8rem; }
         .choice { display: grid; gap: 10px; }
         .choice .btn { justify-content: space-between; text-align: left; }
@@ -585,7 +593,7 @@
                     <div class="nums" id="numsRow">
                         <div class="num"><div class="lbl" id="lReceived">受入数</div><div class="val" id="vReceived">0</div><div class="src" id="vSrc"></div></div>
                         <div class="num ng"><div class="lbl" id="lNg">検査不良</div><div class="val" id="vNg">0</div></div>
-                        <div class="num good"><div class="lbl" id="lGood">良品</div><div class="val" id="vGood">0</div></div>
+                        <div class="num good"><div class="lbl" id="lGood">良品</div><div class="val" id="vGood">0</div><div class="src" id="vGoodSub"></div></div>
                         <div class="num spare" id="numSpare" style="display:none"><div class="lbl" id="lSpare">予備</div><div class="val" id="vSpare">0</div><div class="src" id="vSpareSub"></div></div>
                     </div>
                     <div class="inline-spare">
@@ -732,9 +740,9 @@
     <script src="html5-qrcode.min.js"></script>
     <script src="qrcode.min.js"></script>
     <script src="lbx preview.js?v=p1"></script>
-    <script src="oze void label.js?v=v3"></script>
+    <script src="oze void label.js?v=v4"></script>
     <script src="tablet storage cleanup.js?v=sc1"></script>
-    <script src="Kensa interactive OZE.js?v=26"></script>
+    <script src="Kensa interactive OZE.js?v=27"></script>
 </body>
 
 </html>

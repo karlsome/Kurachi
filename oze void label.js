@@ -111,7 +111,7 @@
     } catch (e) { return ''; }
   }
   function labelHtml(box, voided) {
-    var mark = box.layout === 'saiPending' ? '再検査待ち' : box.layout === 'final' ? '検査済' : '';
+    var mark = box.layout === 'saiPending' ? '再検査待ち' : box.layout === 'final' ? '検査済' : box.layout === 'hold' ? '保留品' : '';
     var qr = (box.品番 || box.背番号 || '') + ',' + (box.qtyLabel != null ? box.qtyLabel : '') + ',' + (box.boxId || '');
     var svg = qrSvg(qr);
     var setsubi = (Array.isArray(box.machines) ? box.machines.join(',') : (box.machines || ''));
@@ -168,7 +168,7 @@
     var name = /\.lbx$/i.test(String(m.labelTemplate || '').trim()) ? String(m.labelTemplate).trim()
       : m.SRS === '有り' ? 'SRS3.lbx' : box.背番号 === 'NC2' ? 'NC21.lbx'
       : (box.背番号 === 'RA01' || box.背番号 === 'RA02') ? (byKensa ? '311BPlr2.lbx' : '311BPlr3.lbx') : 'sample6.lbx';
-    var mark = box.layout === 'final' ? '検査済' : box.layout === 'saiPending' ? '再検査待ち' : box.layout === 'spare' ? '予備' : '';
+    var mark = box.layout === 'final' ? '検査済' : box.layout === 'saiPending' ? '再検査待ち' : box.layout === 'spare' ? '予備' : box.layout === 'hold' ? '保留品' : '';
     var machines = Array.isArray(box.machines) ? box.machines.join(',') : (box.machines || '');
     var v = {
       品番: box.品番 || m.品番 || '', 車型: box.モデル || m.モデル || '', 収容数: box.qtyLabel != null ? String(box.qtyLabel) : '',
@@ -177,6 +177,7 @@
       barcode: (box.品番 || m.品番 || box.背番号 || '') + ',' + (box.qtyLabel != null ? box.qtyLabel : '') + ',' + box.boxId
     };
     if (mark === '再検査待ち' && MARK_FIELD.indexOf(name) >= 0) { v.mark = mark; v.markbox = ' '; v.setsubi = box.boxId; }
+    else if (mark === '保留品' && MARK_FIELD.indexOf(name) >= 0) { v.mark = mark; v.setsubi = box.boxId; }
     return { name: name, values: v };
   }
   async function previewData(box, opt) {
