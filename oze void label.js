@@ -12,7 +12,10 @@
    label template preview), with the printed values: the tablet's own print data when it printed the box
    (opt.findQuery), else rebuilt from the box + masterDB. Anything missing -> a simple drawn label instead.
 
-   window.OzeVoidLabel.open({ server, worker, factory, device, onVoided(box), findQuery(boxId) })   scan -> confirm -> void -> pop-up
+   A leader (班長 / 課長 / 部長 / admin) must scan their QR (camera only) before the void is sent; the server checks
+   the role again and writes every try (void / refused / already voided) to ozeVoidLogDB for the trace.
+
+   window.OzeVoidLabel.open({ server, worker, factory, device, onVoided(box), findQuery(boxId) })   scan -> confirm -> leader scan -> void -> pop-up
    window.OzeVoidLabel.showVoided(box, justNow, opt)                                the "already voided" pop-up only
    window.OzeVoidLabel.isVoided(box)
    No emojis (UI rule). Language: localStorage appLanguage ('ja' default) or ?lang=.
@@ -230,6 +233,7 @@
         previewSlot(box, true, opt) +
         '<div class="ozv-meta"><b>' + esc(box.boxId || '') + '</b><br>' +
           (when ? esc(L('無効にした日時', 'Voided at')) + ': ' + when + (who ? ' · ' + who : '') + '<br>' : '') +
+          (box.voidLeaderName || box.voidLeader ? esc(L('承認リーダー', 'Approved by leader')) + ': ' + esc(box.voidLeaderName || box.voidLeader) + '<br>' : '') +
           (box.voidReason ? esc(L('理由', 'Reason')) + ': ' + esc(reasonText(box.voidReason)) + (box.voidNote ? ' (' + esc(box.voidNote) + ')' : '') : '') + '</div>' +
         '<div class="ozv-trash">' + TRASH + '<span>' + esc(justNow ? L('ラベルを剥がして捨ててください', 'Peel the label off and throw it away') : L('このラベルは使用禁止です', 'This label must not be used')) + '</span></div>' +
         '<button type="button" class="ozv-btn danger" data-v="ok">' + esc(L('捨てました', 'Thrown away')) + '</button>');
@@ -287,7 +291,7 @@
           return '<button type="button" data-r="' + r.id + '"' + (r.id === reason ? ' class="on"' : '') + '>' + esc(L(r.ja, r.en)) + '</button>';
         }).join('') + '</div>' +
         '<div class="ozv-other"><input class="ozv-in" type="text" maxlength="120" placeholder="' + esc(L('理由を入力', 'Type the reason')) + '"></div>' +
-        '<button type="button" class="ozv-btn danger" data-v="yes" disabled>' + esc(L('無効にする', 'Void this label')) + '</button>' +
+        '<button type="button" class="ozv-btn danger" data-v="yes" disabled>' + esc(L('無効にする (次: リーダー確認)', 'Void this label (next: leader scan)')) + '</button>' +
         '<button type="button" class="ozv-btn" data-v="no">' + esc(L('キャンセル', 'Cancel')) + '</button>');
       var yes = ov.querySelector('[data-v="yes"]'), other = ov.querySelector('.ozv-other'), note = other.querySelector('input');
       function sync() { yes.disabled = !reason || (reason === 'other' && !note.value.trim()); }
@@ -306,12 +310,14 @@
     });
   }
 
-  // Camera scanner + manual box ID -> Promise(text | null)
-  function scan() {
+  // Camera scanner + manual box ID -> Promise(text | null). so.leader: the leader's QR, camera only (no typing)
+  function scan(so) {
+    so = so || {};
     return new Promise(function (resolve) {
       var ov = overlay(
-        '<div class="ozv-title">' + esc(L('無効にするラベルをスキャン', 'Scan the label to void')) + '</div>' +
-        '<div class="ozv-sub">' + esc(L('余分に印刷したラベルのQRコードをカメラに向けてください', 'Point the camera at the QR code of the extra label')) + '</div>' +
+        '<div class="ozv-title">' + esc(so.title || L('無効にするラベルをスキャン', 'Scan the label to void')) + '</div>' +
+        '<div class="ozv-sub">' + esc(so.sub || L('余分に印刷したラベルのQRコードをカメラに向けてください', 'Point the camera at the QR code of the extra label')) + '</div>' +
+        (so.note ? '<div class="ozv-note" style="color:#b91c1c;font-weight:700">' + esc(so.note) + '</div>' : '') +
         '<div class="ozv-reader" id="ozvReader"></div>' +
         '<div class="ozv-msg"></div>' +
         '<div class="ozv-manual" style="display:none;margin-top:8px"><input class="ozv-in" type="text" autocapitalize="characters" placeholder="' + esc(L('ボックスID (例 3TD-20261214-B004)', 'Box ID (e.g. 3TD-20261214-B004)')) + '">' +
@@ -320,6 +326,7 @@
         '<button type="button" class="ozv-btn" data-v="cancel">' + esc(L('キャンセル', 'Cancel')) + '</button>');
       var scanner = null, done = false;
       var msg = ov.querySelector('.ozv-msg');
+      if (so.leader) { ov.querySelector('[data-v="manual"]').style.display = 'none'; }
       function finish(v) {
         if (done) return; done = true;
         var stop = scanner ? scanner.stop().then(function () { try { scanner.clear(); } catch (e) { } }).catch(function () { }) : Promise.resolve();
@@ -385,16 +392,29 @@
 
       var c = await confirmVoid(box, opt);
       if (!c) return null;
-      var res, body;
-      try {
-        res = await fetch(server + '/api/oze-boxes/' + encodeURIComponent(boxId) + '/void', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store', signal: AbortSignal.timeout(12000),
-          body: JSON.stringify({ by: opt.worker || '', reason: c.reason, note: c.note || '', device: opt.device || '', factory: opt.factory || '' })
-        });
-        body = await res.json().catch(function () { return {}; });
-      } catch (e) {
-        await message(L('無効にできませんでした', 'Could not void the label'), esc(e.message || e));
-        return null;
+      // leader approval: scan, the server checks the role; a wrong QR -> scan again (or cancel)
+      var res, body, note = '';
+      for (;;) {
+        var code = await scan({ leader: true, note: note,
+          title: L('リーダーのQRコードをスキャン', 'Scan the leader\'s QR code'),
+          sub: L('ラベルを無効にするにはリーダーの承認が必要です', 'A leader must approve voiding this label') + ' · ' + boxId });
+        if (code == null) return null;
+        try {
+          res = await fetch(server + '/api/oze-boxes/' + encodeURIComponent(boxId) + '/void', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store', signal: AbortSignal.timeout(12000),
+            body: JSON.stringify({ by: opt.worker || '', leader: String(code).trim(), reason: c.reason, note: c.note || '', device: opt.device || '', factory: opt.factory || '' })
+          });
+          body = await res.json().catch(function () { return {}; });
+        } catch (e) {
+          await message(L('無効にできませんでした', 'Could not void the label'), esc(e.message || e));
+          return null;
+        }
+        if (res.status === 403 && body && body.leaderRequired) {
+          note = body.error === 'not a leader' ? L('リーダーではありません。リーダーのQRをスキャンしてください。', 'Not a leader. Scan a leader\'s QR code.')
+            : L('リーダーが見つかりません。もう一度スキャンしてください。', 'Leader not found. Scan again.');
+          continue;
+        }
+        break;
       }
       if (!res.ok || !body || !body.boxId) {
         await message(L('無効にできませんでした', 'Could not void the label'), esc((body && body.error) || ('HTTP ' + res.status)));

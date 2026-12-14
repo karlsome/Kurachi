@@ -6669,7 +6669,8 @@ function ozeApplyVoid(doc) {
   const p = run.prints.splice(i, 1)[0];
   const wasLast = i === run.prints.length;
   run.boxIds = (run.boxIds || []).filter(x => x !== doc.boxId);
-  run.voided = (run.voided || []).concat([{ boxId: p.boxId, qty: p.qty, partial: !!p.partial, sparePieces: p.sparePieces || 0, at: p.at, voidedAt: doc.voidedAt || new Date().toISOString(), reason: doc.voidReason || null }]);
+  run.voided = (run.voided || []).concat([{ boxId: p.boxId, qty: p.qty, partial: !!p.partial, sparePieces: p.sparePieces || 0, at: p.at, voidedAt: doc.voidedAt || new Date().toISOString(), reason: doc.voidReason || null,
+    voidedBy: doc.voidedBy || null, leader: doc.voidLeader || null, leaderName: doc.voidLeaderName || null }]);
   (run.spare || []).forEach(s => { if (s && s.used && s.boxId === doc.boxId && !s.toKensa) { s.used = false; s.boxId = null; delete s.usedAt; } });
   if (wasLast) {
     const prev = run.prints[run.prints.length - 1];
@@ -6679,7 +6680,7 @@ function ozeApplyVoid(doc) {
   }
   writeOzeRun(run);
   ozeRefreshSpareField();
-  logTabletAction('Label voided', 'Completed', { boxId: doc.boxId, qty: p.qty, reason: doc.voidReason || null }).catch(() => { });
+  logTabletAction('Label voided', 'Completed', { boxId: doc.boxId, qty: p.qty, reason: doc.voidReason || null, voidedBy: doc.voidedBy || null, leader: doc.voidLeader || null, leaderName: doc.voidLeaderName || null }).catch(() => { });
 }
 // an inline kensa tablet is linked (DCP interactive OZE kensa.js): it prints and voids the labels, DCP shows no void button
 function ozeInlineKensaActive() { return !!(window.DCPOzeKensa && window.DCPOzeKensa.active); }

@@ -29864,6 +29864,24 @@ app.post("/api/oze-boxes", async (req, res) => {
   }
 });
 
+// (before /:boxId, which would take 'void-log' as a box ID) — see _ozeVoidLog below
+app.get("/api/oze-boxes/void-log", async (req, res) => {
+  try {
+    const q = {};
+    if (req.query.factory) q.factory = String(req.query.factory);
+    if (req.query.boxId) q.boxId = String(req.query.boxId);
+    if (req.query.from || req.query.to) {
+      q.at = {};
+      if (req.query.from) q.at.$gte = String(req.query.from);
+      if (req.query.to) q.at.$lte = String(req.query.to);
+    }
+    await client.connect();
+    res.json(await client.db(DB_NAME).collection("ozeVoidLogDB").find(q).sort({ at: -1 }).limit(500).toArray());
+  } catch (error) {
+    res.status(500).json({ error: "Failed to load void log", details: error.message });
+  }
+});
+
 app.get("/api/oze-boxes/:boxId", async (req, res) => {
   try {
     await client.connect();
@@ -29876,7 +29894,29 @@ app.get("/api/oze-boxes/:boxId", async (req, res) => {
 });
 
 // ---- void a label printed by mistake (oze void label.js) ---------------------
-// POST /api/oze-boxes/:boxId/void { by, reason, note, device, factory }   (note: the text of reason "other")
+// Void trace: every void try (done, refused, already voided) and unvoid goes to ozeVoidLogDB, one row each.
+// GET /api/oze-boxes/void-log?factory=&boxId=&from=&to=  (newest first, max 500)
+const OZE_LEADER_ROLES = ["班長", "admin", "課長", "部長"];   // = verifyLeaderHandler
+async function _ozeLeaderFromCode(code) {
+  const username = _ozeStr(code, 80);
+  if (!username) return { ok: false, error: "leader scan required" };
+  const user = await client.db("Sasaki_Coating_MasterDB").collection("users").findOne({ username });
+  if (!user) return { ok: false, error: "leader not found", username };
+  if (!OZE_LEADER_ROLES.includes(user.role)) return { ok: false, error: "not a leader", username, role: user.role || null };
+  return { ok: true, leader: { username: user.username, name: `${user.lastName || ""} ${user.firstName || ""}`.trim() || user.username, role: user.role } };
+}
+async function _ozeVoidLog(entry) {
+  try {
+    await client.db(DB_NAME).collection("ozeVoidLogDB").insertOne({ at: new Date().toISOString(), ...entry });
+  } catch (e) { console.warn("OZE void log failed", e.message); }
+}
+function _ozeVoidLogBox(box) {
+  return box ? { boxId: box.boxId, 背番号: box.背番号 || null, 品番: box.品番 || null, qtyLabel: box.qtyLabel ?? null,
+    printedAt: box.printedAt || null, machine: box.machine || box.machines || null, boxFactory: box.factory || null, kensaStatus: box.kensaStatus || null } : {};
+}
+
+// POST /api/oze-boxes/:boxId/void { by, leader (scanned leader QR = username), reason, note, device, factory }
+// A leader (班長 / 課長 / 部長 / admin) must scan: checked here, so an old tablet cannot skip it (403 otherwise).
 // The box stays in ozeBoxDB for the record, marked voided: kensaStatus 'voided' (the stage route and the sai list
 // then refuse it), voided* fields, a 'void' stage. Spare it took from other boxes is given back to them (their
 // usedAsSpare entry for this box is removed). Already voided -> 200 with alreadyVoided:true (nothing changes).
@@ -29887,23 +29927,39 @@ app.post("/api/oze-boxes/:boxId/void", async (req, res) => {
     const body = req.body || {};
     const by = _ozeStr(body.by, 80);
     const reason = OZE_VOID_REASONS.includes(body.reason) ? body.reason : "other";
+    const note = _ozeStr(body.note, 120) || null;
+    const device = _ozeStr(body.device, 80) || null;
+    const factory = _ozeStr(body.factory, 40) || null;
     await client.connect();
     const col = client.db(DB_NAME).collection("ozeBoxDB");
     const box = await col.findOne({ boxId });
     if (!box) return res.status(404).json({ error: "Box not found" });
     if (box.factory === "SCNA") return res.status(400).json({ error: "not for SCNA" });
-    if (box.voided === true) return res.json({ ...box, alreadyVoided: true });
+    const logBase = { ..._ozeVoidLogBox(box), by: by || null, reason, note, device, factory };
+    if (box.voided === true) {
+      await _ozeVoidLog({ ...logBase, action: "alreadyVoided", leaderCode: _ozeStr(body.leader, 80) || null });
+      return res.json({ ...box, alreadyVoided: true });
+    }
+    const lv = await _ozeLeaderFromCode(body.leader);
+    if (!lv.ok) {
+      await _ozeVoidLog({ ...logBase, action: "refused", error: lv.error, leaderCode: lv.username || null, leaderRole: lv.role || null });
+      return res.status(403).json({ error: lv.error, leaderRequired: true });
+    }
+    const leader = lv.leader;
     const at = new Date().toISOString();
     const set = {
-      voided: true, voidedAt: at, voidedBy: by || null, voidReason: reason, voidNote: _ozeStr(body.note, 120) || null, voidDevice: _ozeStr(body.device, 80) || null,
+      voided: true, voidedAt: at, voidedBy: by || null, voidReason: reason, voidNote: note, voidDevice: device,
+      voidLeader: leader.username, voidLeaderName: leader.name, voidLeaderRole: leader.role,
       kensaStatusBeforeVoid: box.kensaStatus || "none", kensaStatus: "voided"
     };
     const r = await col.updateOne({ boxId, voided: { $ne: true } },
-      { $set: set, $push: { stages: { process: "void", worker: by || null, reason, at } } });
+      { $set: set, $push: { stages: { process: "void", worker: by || null, leader: leader.username, leaderName: leader.name, reason, note, device, at } } });
     if (!r.matchedCount) {
       const now = await col.findOne({ boxId });
+      await _ozeVoidLog({ ...logBase, action: "alreadyVoided", leader });
       return res.json({ ...now, alreadyVoided: true });
     }
+    await _ozeVoidLog({ ...logBase, action: "void", leader });
     const sources = new Set();
     (box.lots || []).forEach(l => { if (l && l.source === "spare" && l.sourceBoxId) sources.add(String(l.sourceBoxId)); });
     (box.stages || []).forEach(s => (s && Array.isArray(s.spareAdded) ? s.spareAdded : []).forEach(x => { if (x && x.sourceBoxId) sources.add(String(x.sourceBoxId)); }));
@@ -29913,7 +29969,7 @@ app.post("/api/oze-boxes/:boxId/void", async (req, res) => {
         await col.updateMany({ boxId: { $in: Array.from(sources) } }, { $pull: { usedAsSpare: { intoBoxId: boxId } } });
       } catch (e) { console.warn("OZE void: could not free spare sources", e.message); }
     }
-    console.log(`🗑️ OZE box voided: ${boxId} by ${by || "?"} (${reason})`);
+    console.log(`OZE box voided: ${boxId} by ${by || "?"}, leader ${leader.username} (${reason})`);
     res.json(await col.findOne({ boxId }));
   } catch (error) {
     console.error("❌ OZE box void:", error);
@@ -29936,6 +29992,7 @@ app.post("/api/oze-boxes/:boxId/unvoid", async (req, res) => {
       $set: { voided: false, kensaStatus: box.kensaStatusBeforeVoid || "none", unvoidedAt: new Date().toISOString(), unvoidedBy: by || null },
       $push: { stages: { process: "unvoid", worker: by || null, at: new Date().toISOString() } }
     });
+    await _ozeVoidLog({ ..._ozeVoidLogBox(box), action: "unvoid", by: by || null, device: _ozeStr((req.body || {}).device, 80) || null });
     res.json(await col.findOne({ boxId }));
   } catch (error) {
     res.status(500).json({ error: "Failed to unvoid box", details: error.message });
@@ -30527,7 +30584,9 @@ async function _ozeInsertKensaRecord(body, extra) {
       note: _ozeStr(b && b.note, 120), at: _ozeStr(b && b.at, 40) })) } : {}),
     // labels voided on this tablet during the session (oze void label.js): not in Box_IDs / Printed_Boxes
     ...(Array.isArray(f.Voided_Boxes) && f.Voided_Boxes.length ? { Voided_Boxes: f.Voided_Boxes.slice(0, 100).map(b => ({
-      boxId: _ozeStr(b && b.boxId, 80) || null, qty: _ozeNum(b && b.qty), at: _ozeStr(b && b.at, 40), voidedAt: _ozeStr(b && b.voidedAt, 40) })) } : {}),
+      boxId: _ozeStr(b && b.boxId, 80) || null, qty: _ozeNum(b && b.qty), at: _ozeStr(b && b.at, 40), voidedAt: _ozeStr(b && b.voidedAt, 40),
+      reason: _ozeStr(b && b.reason, 20) || null, voidedBy: _ozeStr(b && b.voidedBy, 80) || null, leader: _ozeStr(b && b.leader, 80) || null,
+      leaderName: _ozeStr(b && b.leaderName, 80) || null })) } : {}),
     createdAt: new Date().toISOString()
   };
   if (rec.Spare_Added === undefined) delete rec.Spare_Added;

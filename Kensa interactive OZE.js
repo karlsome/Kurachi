@@ -2755,7 +2755,8 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         (S.boxes || []).forEach(function (b, k) { if (b.boxId && b.boxId === doc.boxId) i = k; });
         if (i < 0) return;
         var b = S.boxes.splice(i, 1)[0];
-        S.voidedBoxes = (S.voidedBoxes || []).concat([{ boxId: b.boxId, qty: b.qty, at: b.at, voidedAt: doc.voidedAt || new Date().toISOString() }]);
+        S.voidedBoxes = (S.voidedBoxes || []).concat([{ boxId: b.boxId, qty: b.qty, at: b.at, voidedAt: doc.voidedAt || new Date().toISOString(),
+          reason: doc.voidReason || null, voidedBy: doc.voidedBy || null, leader: doc.voidLeader || null, leaderName: doc.voidLeaderName || null }]);
         if (!BOXMODE && b.spare && b.spare.length) {
           S.spare = (S.spare || []).concat(b.spare);
           S.spareUsed = Math.max(0, num(S.spareUsed) - b.spare.reduce(function (n, x) { return n + num(x.qty); }, 0));
