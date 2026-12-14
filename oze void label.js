@@ -3,7 +3,7 @@
    A label printed by mistake (one box too many) is tied to its box ID in ozeBoxDB. Scanning the label here voids
    that box ID on the server (POST /api/oze-boxes/:boxId/void): the box is kept for the record, but marked
    voided (kensaStatus 'voided'), so kensa, sai kensa and spare scans refuse it. The worker then sees a pop-up with
-   a picture of the label stamped 無効 and is told to throw it away.
+   a picture of the label (crossed out, box ID readable) and is told to throw it away.
 
    Only for a box that does not exist. A second copy of the same label (reprint) is the same box: do not void it,
    just throw the copy away (the confirm step says so).
@@ -77,19 +77,14 @@
       '.ozv-label .mk{display:inline-block;border:2px solid #000;padding:0 6px;font-weight:900;font-size:13px;margin-bottom:4px}' +
       '.ozv-label .qr{width:96px;height:96px;flex:0 0 96px;display:flex;align-items:center;justify-content:center}' +
       '.ozv-label .qr svg,.ozv-label .qr img{width:96px;height:96px}' +
-      '.ozv-label.void .lt,.ozv-label.void .qr{opacity:.45}' +
-      '.ozv-stamp{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) rotate(-14deg);border:5px solid #DC2626;color:#DC2626;' +
-        'border-radius:8px;padding:2px 14px;font-weight:900;font-size:40px;letter-spacing:6px;background:rgba(255,255,255,.75);white-space:nowrap;text-align:center;line-height:1.1}' +
-      '.ozv-stamp small{display:block;font-size:14px;letter-spacing:3px}' +
+      '.ozv-label.void .lt,.ozv-label.void .qr{opacity:.7}' +
       '.ozv-x{position:absolute;inset:0;pointer-events:none}' +
       '.ozv-x:before,.ozv-x:after{content:"";position:absolute;left:-10%;right:-10%;top:50%;border-top:3px solid rgba(220,38,38,.65)}' +
       '.ozv-x:before{transform:rotate(18deg)}.ozv-x:after{transform:rotate(-18deg)}' +
       '.ozv-tpl{position:relative;overflow:hidden;border:1px solid #E4E7EC;border-radius:8px;background:#fff;padding:6px;min-height:120px;display:flex;align-items:center;justify-content:center}' +
       '.ozv-tpl img{display:block;width:100%;height:auto}' +
-      '.ozv-tpl.void img{opacity:.5}' +
+      '.ozv-tpl.void img{opacity:.7}' +
       '.ozv-tpl .ozv-wait{color:#98A2B3;font-size:13px}' +
-      '.ozv-tpl .ozv-stamp{font-size:56px;border-width:7px;padding:2px 22px}' +
-      '.ozv-tpl .ozv-stamp small{font-size:18px}' +
       '.ozv-tpl .ozv-x:before,.ozv-tpl .ozv-x:after{border-top-width:5px}' +
       '.ozv-tplname{font-size:11px;color:#98A2B3;margin-top:4px;text-align:right}' +
       '.ozv-other{display:none;margin-top:8px}' +
@@ -131,7 +126,7 @@
         '<div class="id">' + esc((setsubi ? setsubi + ' ' : '') + (box.boxId || '')) + '</div>' +
       '</div>' +
       '<div class="qr">' + (svg || '<div style="width:96px;height:96px;border:2px dashed #98A2B3"></div>') + '</div>' +
-      (voided ? '<div class="ozv-x"></div><div class="ozv-stamp">無効<small>VOID</small></div>' : '') +
+      (voided ? '<div class="ozv-x"></div>' : '') +
       '</div>';
   }
   var TRASH = '<svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
@@ -202,7 +197,7 @@
         var r = await window.LbxPreview.renderLbx(buf, { values: d.values, scale: 3 });
         el = document.getElementById(id); if (!el) return;
         el.innerHTML = '<img alt="" src="' + r.canvas.toDataURL('image/png') + '">' +
-          (voided ? '<div class="ozv-x"></div><div class="ozv-stamp">無効<small>VOID</small></div>' : '');
+          (voided ? '<div class="ozv-x"></div>' : '');
         var n = el.nextElementSibling; if (n && n.classList.contains('ozv-tplname')) n.textContent = d.name;
       } catch (e) {
         console.warn('[OZE void] template preview not drawn, simple label instead:', e && e.message);
