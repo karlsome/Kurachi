@@ -50901,19 +50901,7 @@ app.post('/api/production/sync-excel-save', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid payload.' });
     }
 
-    const db = client.db('Sasaki_Coating_MasterDB');
-    const collection = db.collection('firstFactoryProduction');
-    
-    await collection.deleteMany({ month });
-    if (data.length > 0) {
-      const formattedData = data.map(item => ({
-        ...item,
-        id: item.id || new ObjectId().toString(),
-        syncedAt: new Date()
-      }));
-      await collection.insertMany(formattedData);
-    }
-    
+    await excelSync.saveFirstFactory(client, month, data);
     res.json({ success: true, message: `Successfully synced ${data.length} hinbans`, data });
   } catch (error) {
     console.error('Error saving Excel data:', error);
@@ -50929,68 +50917,49 @@ app.post('/api/production/sync-excel-save', async (req, res) => {
 // row, a 生産 row and an optional code row (品番 or 背番号). freyaAdmin2 parses them
 // in the browser during "Sync from Excel" and posts them here. They are matched to
 // masterDB parts once, at save time, so the Space view only sums numbers.
-const planNorm = (v) => String(v ?? '').normalize('NFKC').trim().toUpperCase();
-function excelPlanKeys(title, code) {
-  const out = new Set();
-  [title, code].forEach((raw) => {
-    let s = planNorm(raw);
-    if (!s) return;
-    s = s.replace(/^[A-Z*]{1,3}\//, ''); // B<customer>/ prefix
-    out.add(s);
-    s.split(/[\s/]+/).forEach((t) => { if (t) out.add(t); });
-  });
-  return out;
-}
-// Order: 品番 exact (also without a leading "9-"), 品番 inside a longer code, 背番号.
-function matchExcelPlanBlock(keys, master) {
-  let hits = master.filter((m) => m.H && (keys.has(m.H) || keys.has(m.H.replace(/^\d-/, ''))));
-  if (!hits.length) hits = master.filter((m) => m.H.length >= 8 && [...keys].some((k) => k.includes(m.H)));
-  if (!hits.length) hits = master.filter((m) => m.S.length >= 2 && keys.has(m.S));
-  const seen = new Set();
-  return hits.filter((m) => {
-    if (!m.factory) return false; // masterDB record without a 工場
-    const k = `${m.factory}|${m.seban}|${m.hinban}`;
-    if (seen.has(k)) return false;
-    seen.add(k);
-    return true;
-  }).map((m) => ({ factory: m.factory, sebanggo: m.seban, hinban: m.hinban, by: keys.has(m.H) ? 'hinban' : (m.S && keys.has(m.S) ? 'sebanggo' : 'hinban-in-code') }));
-}
+// Parsing / matching / saving live in lib/excelSync.js (also used by the nightly Render Cron Job)
+const excelSync = require('./excelSync');
+const { planNorm, excelPlanKeys, matchExcelPlanBlock } = excelSync;
 
-// POST { month: 'YYYY-MM', blocks: [{ row, group, title, code, ship[31], prod[31] }] }
-// Replaces that month's product plan.
+// Nightly Excel sync (scripts/nightly-excel-sync.js): last run + schedule changes not yet dismissed
+app.get('/api/production/excel-sync-status', async (req, res) => {
+  try {
+    const col = client.db('Sasaki_Coating_MasterDB').collection('excelSyncLog');
+    const last = await col.find({}).sort({ startedAt: -1 }).limit(1).next();
+    const pending = await col.find({ impactCount: { $gt: 0 }, dismissedAt: null }).sort({ startedAt: -1 }).limit(1).next();
+    res.json({ success: true, last, pending });
+  } catch (error) {
+    console.error('Error in GET /api/production/excel-sync-status:', error);
+    res.status(500).json({ success: false, error: 'Failed to read Excel sync status' });
+  }
+});
+app.post('/api/production/excel-sync-status/dismiss', async (req, res) => {
+  try {
+    const { id, by } = req.body || {};
+    if (!id || !ObjectId.isValid(id)) return res.status(400).json({ success: false, message: 'id is required' });
+    const col = client.db('Sasaki_Coating_MasterDB').collection('excelSyncLog');
+    // older reports are covered by this one (each run checks the whole month again)
+    const doc = await col.findOne({ _id: new ObjectId(id) });
+    if (!doc) return res.status(404).json({ success: false, message: 'not found' });
+    const r = await col.updateMany(
+      { dismissedAt: null, startedAt: { $lte: doc.startedAt } },
+      { $set: { dismissedAt: new Date(), dismissedBy: String(by || '').slice(0, 80) } }
+    );
+    res.json({ success: true, dismissed: r.modifiedCount });
+  } catch (error) {
+    console.error('Error in POST /api/production/excel-sync-status/dismiss:', error);
+    res.status(500).json({ success: false, error: 'Failed to dismiss' });
+  }
+});
+
 app.post('/api/production/sync-excel-products', async (req, res) => {
   try {
     const { month, blocks } = req.body || {};
     if (!/^\d{4}-\d{2}$/.test(String(month || '')) || !Array.isArray(blocks)) {
       return res.status(400).json({ success: false, message: 'month (YYYY-MM) and blocks are required' });
     }
-    const masterDocs = await client.db('Sasaki_Coating_MasterDB').collection('masterDB')
-      .find({}, { projection: { 品番: 1, 背番号: 1, 工場: 1 } }).toArray();
-    const master = masterDocs
-      .filter((m) => m['品番'] || m['背番号'])
-      .map((m) => ({ hinban: String(m['品番'] || '').trim(), seban: String(m['背番号'] || '').trim(), factory: String(m['工場'] || '').trim(), H: planNorm(m['品番']), S: planNorm(m['背番号']) }));
-    const nums = (arr) => Array.from({ length: 31 }, (_, i) => Number(Number((arr || [])[i] || 0).toFixed(3)) || 0);
-    const syncedAt = new Date();
-    const docs = blocks.map((b) => {
-      const keys = excelPlanKeys(b.title, b.code);
-      return {
-        month,
-        row: Number(b.row) || 0,
-        group: String(b.group || '').slice(0, 80),
-        title: String(b.title || '').slice(0, 200),
-        code: String(b.code || '').slice(0, 120),
-        ship: nums(b.ship),
-        prod: nums(b.prod),
-        keys: [...keys],
-        matches: matchExcelPlanBlock(keys, master),
-        syncedAt,
-      };
-    });
-    const col = client.db('Sasaki_Coating_MasterDB').collection('excelProductPlan');
-    await col.deleteMany({ month });
-    if (docs.length) await col.insertMany(docs);
-    const matched = docs.filter((d) => d.matches.length).length;
-    res.json({ success: true, month, blocks: docs.length, matched, unmatched: docs.length - matched });
+    const out = await excelSync.saveProductPlan(client, month, blocks);
+    res.json({ success: true, month, ...out });
   } catch (error) {
     console.error('Error saving Excel product plan:', error);
     res.status(500).json({ success: false, error: 'Failed to save Excel product plan', details: error.message });
