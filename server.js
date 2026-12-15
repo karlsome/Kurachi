@@ -3642,7 +3642,8 @@ app.get("/masterUsers", async (req, res) => {
   try {
     await client.connect();
     const db = client.db(DB_NAME);
-    const users = await db.collection("masterUsers").find().toArray();
+    // Never send password hashes to the browser
+    const users = await db.collection("masterUsers").find({}, { projection: { password: 0 } }).toArray();
     res.json(users);
   } catch (error) {
     console.error("Error fetching master users:", error);
@@ -3653,7 +3654,7 @@ app.get("/masterUsers", async (req, res) => {
 
 // Create master user
 app.post("/createMasterUser", async (req, res) => {
-  const { username, password, company, email, validUntil, dbName } = req.body;
+  const { username, password, company, email, validUntil, dbName, devices } = req.body;
 
   if (!username || !password || !company || !email || !validUntil || !dbName) {
     return res.status(400).json({ error: "All fields are required" });
@@ -3704,6 +3705,8 @@ app.post("/createMasterUser", async (req, res) => {
       dbName,
       role: "masterUser",
       subUsernames: [],
+      // Devices typed in the create form (used to be dropped)
+      devices: Array.isArray(devices) ? devices : [],
       createdAt: new Date()
     });
 
@@ -3753,8 +3756,9 @@ app.post("/updateMasterUser", async (req, res) => {
       { $set: updateData }
     );
 
-    if (result.modifiedCount === 0) {
-      return res.status(404).json({ error: "User not updated" });
+    // Saving without changes is fine; only a missing user is an error
+    if (result.matchedCount === 0) {
+      return res.status(404).json({ error: "User not found" });
     }
 
     res.status(200).json({ message: "Master user updated" });
