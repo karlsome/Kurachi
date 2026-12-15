@@ -3654,7 +3654,7 @@ app.get("/masterUsers", async (req, res) => {
 
 // Create master user
 app.post("/createMasterUser", async (req, res) => {
-  const { username, password, company, email, validUntil, dbName, devices } = req.body;
+  const { username, password, company, email, validUntil, dbName, devices, by } = req.body;
 
   if (!username || !password || !company || !email || !validUntil || !dbName) {
     return res.status(400).json({ error: "All fields are required" });
@@ -3722,6 +3722,24 @@ app.post("/createMasterUser", async (req, res) => {
       timestamp: new Date(),
     });
 
+    // History entry for freyaAdmin2 Customer Management
+    await customerDB.collection("freya_changeLog").insertOne({
+      type: "change",
+      source: "admin",
+      target: { kind: "account" },
+      summary: "Customer created",
+      changes: [
+        { field: "username", from: null, to: normalizedUsername },
+        { field: "company", from: null, to: company },
+        { field: "email", from: null, to: email },
+        { field: "dbName", from: null, to: dbName },
+        { field: "devices", from: null, to: Array.isArray(devices) ? devices : [] },
+      ],
+      by: { username: String(by?.username || "unknown").slice(0, 80), role: String(by?.role || "").slice(0, 40) },
+      at: new Date(),
+      comments: [],
+    });
+
     res.status(201).json({ message: "Master user and customer DB created successfully" });
   } catch (err) {
     console.error("Error creating master user:", err);
@@ -3777,7 +3795,22 @@ app.post("/deleteMasterUser", async (req, res) => {
     await client.connect();
     const db = client.db(DB_NAME);
     const coll = db.collection("masterUsers");
+    const existing = await coll.findOne({ _id: new ObjectId(id) }, { projection: { username: 1, dbName: 1 } });
     const result = await coll.deleteOne({ _id: new ObjectId(id) });
+    // The customer database is kept; note the deletion in its history
+    if (result.deletedCount && existing?.dbName && !["admin", "local", "config", DB_NAME].includes(existing.dbName)) {
+      const by = req.body?.by || {};
+      await client.db(existing.dbName).collection("freya_changeLog").insertOne({
+        type: "change",
+        source: "admin",
+        target: { kind: "account" },
+        summary: "Customer login deleted (database kept)",
+        changes: [{ field: "username", from: existing.username, to: null }],
+        by: { username: String(by.username || "unknown").slice(0, 80), role: String(by.role || "").slice(0, 40) },
+        at: new Date(),
+        comments: [],
+      }).catch((logErr) => console.error("deleteMasterUser history log failed:", logErr));
+    }
     res.json({ deleted: result.deletedCount });
   } catch (err) {
     console.error("Delete error:", err);
@@ -47796,6 +47829,7 @@ app.post("/api/analytics/stop-calls", async (req, res) => {
 
 // Daily Reports (freyaAdmin2 › Factories › Reports): per-day findings vs 30-day normal
 require("./dailyReports").registerDailyReportRoutes(app, client);
+require("./customerAdmin").registerCustomerAdminRoutes(app, client);
 require("./chatwork").registerChatworkRoutes(app, client);
 
 // ---------------------------------------------------------------------------
