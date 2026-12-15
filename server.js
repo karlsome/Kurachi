@@ -7651,7 +7651,8 @@ app.get('/api/factory/production/:factoryName/:date', async (req, res) => {
 });
 
 // Factory List "Space view": per factory, per process, per 背番号/品番 totals over a date range.
-// GET /api/factory/space-summary?from=YYYY-MM-DD&to=YYYY-MM-DD
+// GET /api/factory/space-summary?from=YYYY-MM-DD&to=YYYY-MM-DD[&byDay=1]
+// byDay=1 adds the date to every group (one row per factory/process/part/day).
 app.get('/api/factory/space-summary', async (req, res) => {
   try {
     const isDay = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
@@ -7661,6 +7662,7 @@ app.get('/api/factory/space-summary', async (req, res) => {
       return res.status(400).json({ error: "from and to must be YYYY-MM-DD and from <= to" });
     }
 
+    const byDay = req.query.byDay === "1" || req.query.byDay === "true";
     const database = client.db("submittedDB");
     const PROCESS_COLLECTIONS = ["pressDB", "SRSDB", "slitDB", "kensaDB"];
     const num = (field) => ({ $convert: { input: field, to: "double", onError: 0, onNull: 0 } });
@@ -7671,7 +7673,9 @@ app.get('/api/factory/space-summary', async (req, res) => {
           { $match: { Date: { $gte: from, $lte: to } } },
           {
             $group: {
-              _id: { factory: "$工場", sebanggo: "$背番号", hinban: "$品番" },
+              _id: byDay
+                ? { factory: "$工場", sebanggo: "$背番号", hinban: "$品番", date: "$Date" }
+                : { factory: "$工場", sebanggo: "$背番号", hinban: "$品番" },
               total: { $sum: num("$Total") },
               processQuantity: { $sum: num("$Process_Quantity") },
               ng: {
@@ -7704,6 +7708,7 @@ app.get('/api/factory/space-summary', async (req, res) => {
           ng: g.ng,
           records: g.records,
           lastDate: g.lastDate,
+          ...(byDay ? { date: g._id.date } : {}),
         });
       });
     });
@@ -7715,7 +7720,7 @@ app.get('/api/factory/space-summary', async (req, res) => {
         { $match: { date: { $gte: from, $lte: to } } },
         {
           $group: {
-            _id: { hinban: "$hinban" },
+            _id: byDay ? { hinban: "$hinban", date: "$date" } : { hinban: "$hinban" },
             labelHinban: { $first: "$labelHinban" },
             hinmei: { $first: "$hinmei" },
             rolls: { $sum: 1 },
@@ -7735,12 +7740,13 @@ app.get('/api/factory/space-summary', async (req, res) => {
         completed: g.completed,
         meters: Math.round(g.meters * 10) / 10,
         lastDate: g.lastDate,
+        ...(byDay ? { date: g._id.date } : {}),
       }));
     } catch (err) {
       console.error("space-summary firstFactoryProduction failed:", err);
     }
 
-    res.json({ from, to, rows, firstFactory });
+    res.json({ from, to, byDay, rows, firstFactory });
   } catch (error) {
     console.error("❌ Error building space summary:", error);
     res.status(500).json({ error: "Failed to build space summary" });
