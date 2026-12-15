@@ -193,6 +193,10 @@
   var readyAt = 0;      // the backend restores the dropdown / step ~2 s after load: decide nothing before that
   function tick() {
     if (sending || !readyAt || Date.now() < readyAt) return;
+    // a new scan has started (Step 0-3 not done): the "do not re-create" block from the last submit / reset is over,
+    // so finishing Step 3 again for the SAME 背番号 starts a new run (2026-12-15: OZNC10 reset 4PM, rescanned 4PM ->
+    // no run ever, kensa stuck on "waiting for the cutter")
+    if (!scanDone()) { try { localStorage.removeItem(SUPPRESS_KEY()); } catch (e) { } }
     var live = buildLive();
     if (!live) {
       // also right after a load (lastSent ''): the server may still hold a run this page no longer has
