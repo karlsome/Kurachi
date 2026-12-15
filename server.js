@@ -7650,6 +7650,103 @@ app.get('/api/factory/production/:factoryName/:date', async (req, res) => {
   }
 });
 
+// Factory List "Space view": per factory, per process, per 背番号/品番 totals over a date range.
+// GET /api/factory/space-summary?from=YYYY-MM-DD&to=YYYY-MM-DD
+app.get('/api/factory/space-summary', async (req, res) => {
+  try {
+    const isDay = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+    const from = isDay(req.query.from) ? req.query.from : null;
+    const to = isDay(req.query.to) ? req.query.to : from;
+    if (!from || !to || from > to) {
+      return res.status(400).json({ error: "from and to must be YYYY-MM-DD and from <= to" });
+    }
+
+    const database = client.db("submittedDB");
+    const PROCESS_COLLECTIONS = ["pressDB", "SRSDB", "slitDB", "kensaDB"];
+    const num = (field) => ({ $convert: { input: field, to: "double", onError: 0, onNull: 0 } });
+
+    const settled = await Promise.allSettled(
+      PROCESS_COLLECTIONS.map((col) =>
+        database.collection(col).aggregate([
+          { $match: { Date: { $gte: from, $lte: to } } },
+          {
+            $group: {
+              _id: { factory: "$工場", sebanggo: "$背番号", hinban: "$品番" },
+              total: { $sum: num("$Total") },
+              processQuantity: { $sum: num("$Process_Quantity") },
+              ng: {
+                $sum: col === "SRSDB"
+                  ? { $max: [num("$SRS_Total_NG"), num("$Total_NG")] }
+                  : num("$Total_NG"),
+              },
+              records: { $sum: 1 },
+              lastDate: { $max: "$Date" },
+            },
+          },
+        ]).toArray()
+      )
+    );
+
+    const rows = [];
+    settled.forEach((r, i) => {
+      if (r.status !== "fulfilled") {
+        console.error(`space-summary ${PROCESS_COLLECTIONS[i]} failed:`, r.reason);
+        return;
+      }
+      r.value.forEach((g) => {
+        rows.push({
+          process: PROCESS_COLLECTIONS[i],
+          factory: g._id.factory || "",
+          sebanggo: g._id.sebanggo || "",
+          hinban: g._id.hinban || "",
+          total: g.total,
+          processQuantity: g.processQuantity,
+          ng: g.ng,
+          records: g.records,
+          lastDate: g.lastDate,
+        });
+      });
+    });
+
+    // 第一工場 PSA rolls (one record per roll, lower-case `date`)
+    let firstFactory = [];
+    try {
+      const groups = await database.collection("firstFactoryProduction").aggregate([
+        { $match: { date: { $gte: from, $lte: to } } },
+        {
+          $group: {
+            _id: { hinban: "$hinban" },
+            labelHinban: { $first: "$labelHinban" },
+            hinmei: { $first: "$hinmei" },
+            rolls: { $sum: 1 },
+            completed: { $sum: { $cond: [{ $eq: ["$status", "completed"] }, 1, 0] } },
+            meters: { $sum: { $convert: { input: { $ifNull: ["$meters", "$rollMeters"] }, to: "double", onError: 0, onNull: 0 } } },
+            lastDate: { $max: "$date" },
+          },
+        },
+      ]).toArray();
+      firstFactory = groups.map((g) => ({
+        process: "firstFactoryProduction",
+        factory: "第一工場",
+        hinban: g._id.hinban || "",
+        labelHinban: g.labelHinban || "",
+        hinmei: g.hinmei || "",
+        rolls: g.rolls,
+        completed: g.completed,
+        meters: Math.round(g.meters * 10) / 10,
+        lastDate: g.lastDate,
+      }));
+    } catch (err) {
+      console.error("space-summary firstFactoryProduction failed:", err);
+    }
+
+    res.json({ from, to, rows, firstFactory });
+  } catch (error) {
+    console.error("❌ Error building space summary:", error);
+    res.status(500).json({ error: "Failed to build space summary" });
+  }
+});
+
 app.get('/api/factory/sensors/:factoryName/:date', async (req, res) => {
   try {
     const { factoryName, date } = req.params;
