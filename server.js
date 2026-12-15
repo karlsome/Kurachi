@@ -51000,7 +51000,7 @@ app.post('/api/production/sync-excel-products', async (req, res) => {
 // masterDB 品番 / 背番号 -> 工場, cached (Noda line items carry no factory)
 let planMasterCache = { at: 0, byHinban: null, byPair: null };
 async function getPlanMasterFactories() {
-  if (planMasterCache.byHinban && Date.now() - planMasterCache.at < 10 * 60 * 1000) return planMasterCache;
+  if (planMasterCache.byHinban && Date.now() - planMasterCache.at < 60 * 1000) return planMasterCache;
   const docs = await client.db('Sasaki_Coating_MasterDB').collection('masterDB')
     .find({}, { projection: { 品番: 1, 背番号: 1, 工場: 1 } }).toArray();
   const byHinban = new Map();
@@ -51021,7 +51021,9 @@ async function getPlanMasterFactories() {
 // - Noda (submittedDB.nodaRequestDB): customer orders from Gen, by 納入指示日 (小瀬 parts);
 // - the Excel product plan (生産 row) for every other part. A part with Noda orders
 //   in the range uses Noda only. Several Excel blocks for the same part add up.
+// The factory always comes from masterDB as it is now (not as it was at sync time).
 // months: which months of the range have the Excel plan synced.
+// partFactory: masterDB "背番号|品番" -> 工場, so the page can put made parts in the same factory.
 app.get('/api/factory/required-plan', async (req, res) => {
   try {
     const { from, to } = req.query;
@@ -51075,16 +51077,17 @@ app.get('/api/factory/required-plan', async (req, res) => {
         const qty = Number(d.prod?.[day - 1]) || 0;
         if (!qty || !d.matches?.length) return;
         d.matches.forEach((m) => {
-          const k = `${m.factory}|${m.sebanggo}|${m.hinban}`;
+          const factory = byPair.get(`${m.sebanggo}|${m.hinban}`) || m.factory;
+          const k = `${factory}|${m.sebanggo}|${m.hinban}`;
           if (noda.has(k)) return; // Noda first
-          if (!parts.has(k)) parts.set(k, { factory: m.factory, sebanggo: m.sebanggo, hinban: m.hinban, source: 'excel', total: 0, days: {} });
+          if (!parts.has(k)) parts.set(k, { factory, sebanggo: m.sebanggo, hinban: m.hinban, source: 'excel', total: 0, days: {} });
           const p = parts.get(k);
           p.total += qty;
           p.days[date] = (p.days[date] || 0) + qty;
         });
       });
     });
-    res.json({ from, to, months, rows: [...noda.values(), ...parts.values()] });
+    res.json({ from, to, months, rows: [...noda.values(), ...parts.values()], partFactory: Object.fromEntries(byPair) });
   } catch (error) {
     console.error('Error in GET /api/factory/required-plan:', error);
     res.status(500).json({ error: 'Failed to load required plan', details: error.message });
