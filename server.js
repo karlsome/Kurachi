@@ -51005,6 +51005,9 @@ async function getPlanMasterFactories() {
     .find({}, { projection: { 品番: 1, 背番号: 1, 工場: 1 } }).toArray();
   const byHinban = new Map();
   const byPair = new Map();
+  const master = docs
+    .filter((m) => m['品番'] || m['背番号'])
+    .map((m) => ({ hinban: String(m['品番'] || '').trim(), seban: String(m['背番号'] || '').trim(), factory: String(m['工場'] || '').trim(), H: planNorm(m['品番']), S: planNorm(m['背番号']) }));
   docs.forEach((m) => {
     const h = String(m['品番'] || '').trim();
     const sb = String(m['背番号'] || '').trim();
@@ -51012,7 +51015,7 @@ async function getPlanMasterFactories() {
     if (h && !byHinban.has(h)) byHinban.set(h, f);
     if (h || sb) byPair.set(`${sb}|${h}`, f);
   });
-  planMasterCache = { at: Date.now(), byHinban, byPair };
+  planMasterCache = { at: Date.now(), byHinban, byPair, master, matchMemo: new Map() };
   return planMasterCache;
 }
 
@@ -51021,7 +51024,8 @@ async function getPlanMasterFactories() {
 // - Noda (submittedDB.nodaRequestDB): customer orders from Gen, by 納入指示日 (小瀬 parts);
 // - the Excel product plan (生産 row) for every other part. A part with Noda orders
 //   in the range uses Noda only. Several Excel blocks for the same part add up.
-// The factory always comes from masterDB as it is now (not as it was at sync time).
+// Blocks are matched to masterDB parts here, on every read (memoised for a minute),
+// so masterDB edits (new parts, 品番/背番号, 工場) show without syncing the Excel again.
 // months: which months of the range have the Excel plan synced.
 // partFactory: masterDB "背番号|品番" -> 工場, so the page can put made parts in the same factory.
 app.get('/api/factory/required-plan', async (req, res) => {
@@ -51035,7 +51039,7 @@ app.get('/api/factory/required-plan', async (req, res) => {
     }
     const monthsWanted = [...new Set(dates.map((d) => d.slice(0, 7)))];
     const docs = await client.db('Sasaki_Coating_MasterDB').collection('excelProductPlan')
-      .find({ month: { $in: monthsWanted } }, { projection: { month: 1, prod: 1, matches: 1, syncedAt: 1 } }).toArray();
+      .find({ month: { $in: monthsWanted } }, { projection: { month: 1, prod: 1, keys: 1, title: 1, code: 1, syncedAt: 1 } }).toArray();
     const months = Object.fromEntries(monthsWanted.map((m) => [m, { synced: false, syncedAt: null, blocks: 0 }]));
     const byMonth = new Map();
     docs.forEach((d) => {
@@ -51048,7 +51052,15 @@ app.get('/api/factory/required-plan', async (req, res) => {
     });
     // Noda orders (customer delivery date = 納入指示日)
     const noda = new Map();
-    const { byHinban, byPair } = await getPlanMasterFactories();
+    const { byHinban, byPair, master, matchMemo } = await getPlanMasterFactories();
+    const blockMatches = (d) => {
+      const memoKey = `${d._id}|${d.syncedAt?.getTime?.() ?? d.syncedAt}`;
+      if (!matchMemo.has(memoKey)) {
+        const keys = Array.isArray(d.keys) && d.keys.length ? new Set(d.keys) : excelPlanKeys(d.title, d.code);
+        matchMemo.set(memoKey, matchExcelPlanBlock(keys, master));
+      }
+      return matchMemo.get(memoKey);
+    };
     const nodaDocs = await client.db('submittedDB').collection('nodaRequestDB')
       .find({ '納入指示日': { $gte: from, $lte: to } }, { projection: { 納入指示日: 1, status: 1, lineItems: 1 } }).toArray();
     const dropped = (st) => /cancel|delet/i.test(String(st || ''));
@@ -51075,9 +51087,9 @@ app.get('/api/factory/required-plan', async (req, res) => {
       const day = Number(date.slice(8, 10));
       (byMonth.get(date.slice(0, 7)) || []).forEach((d) => {
         const qty = Number(d.prod?.[day - 1]) || 0;
-        if (!qty || !d.matches?.length) return;
-        d.matches.forEach((m) => {
-          const factory = byPair.get(`${m.sebanggo}|${m.hinban}`) || m.factory;
+        if (!qty) return;
+        blockMatches(d).forEach((m) => {
+          const factory = m.factory;
           const k = `${factory}|${m.sebanggo}|${m.hinban}`;
           if (noda.has(k)) return; // Noda first
           if (!parts.has(k)) parts.set(k, { factory, sebanggo: m.sebanggo, hinban: m.hinban, source: 'excel', total: 0, days: {} });
