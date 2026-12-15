@@ -11,7 +11,8 @@
    - Live count (OZE add-on, window.DCPNC.runCycles): a running machine that reaches 3 cycles in this run
      without its 初物 photo gets a pop-up (with a "take it now" button) and is paused through the listener's
      pause-only command  /request?checkPause=1&reason=first_check  (no leader call, no TV alert).
-     The pause is released only when that machine's 初物 photo is taken (never by a reload or reset).
+     The pause is released when that machine's 初物 photo is taken, or after a reset / submit (no job open and nothing
+     counting any more); never by a reload while the job is still open.
    - A photo that is already taken opens read-only (photo + machine / cycle / time). Retaking it needs the
      leader QR (window.verifyLeaderUI); the leader is stored on the record as editedBy. This also covers the
      normal buttons and the 画像 tab's 編集 on every DCP tablet (not only 小瀬 / CNC).
@@ -488,11 +489,13 @@
       var st = nc.cycleStatus[m];
       if (!paused[m] || !pausedThisLoad[m] || (st && st.reachable && !st.checkPaused)) setPause(m, true, 'first');
     });
-    // release ONLY when that machine's 初物 photo exists. Never because the page is still loading, a reload,
-    // a reset or the checklist: a reload must not resume a machine that is waiting (e.g. for the leader).
-    // A failed release stays in 'paused' and is retried on the next poll.
+    // release when that machine's 初物 photo exists, or after a reset / submit (no job open, nothing counting).
+    // Never because the page is still loading, a reload with the job still open, or the checklist: a reload must
+    // not resume a machine that is waiting (e.g. for the leader). A failed release stays in 'paused' and is
+    // retried on the next poll.
+    var noJob = !jobOpen() && !counting() && Date.now() - LOADED_AT > 15000;
     Object.keys(paused).forEach(function (m) {
-      if (done('first', m)) setPause(m, false, 'first');
+      if (done('first', m) || noJob) setPause(m, false, 'first');
     });
     // pop-up: shown when a machine becomes due; after "close" again 2 minutes later while still due
     var key = list.join(',');
