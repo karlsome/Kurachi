@@ -50922,6 +50922,176 @@ app.post('/api/production/sync-excel-save', async (req, res) => {
 });
 
 // ==========================================
+// Excel product plan (加工品 blocks of the 第一工場 master Excel)
+// ==========================================
+// Besides the 第一工場 material blocks (受注 / 生産), each month sheet has product
+// blocks: a name row (usually B<customer>/<品番>, e.g. BHW/1H243-001G-C0), an 出荷
+// row, a 生産 row and an optional code row (品番 or 背番号). freyaAdmin2 parses them
+// in the browser during "Sync from Excel" and posts them here. They are matched to
+// masterDB parts once, at save time, so the Space view only sums numbers.
+const planNorm = (v) => String(v ?? '').normalize('NFKC').trim().toUpperCase();
+function excelPlanKeys(title, code) {
+  const out = new Set();
+  [title, code].forEach((raw) => {
+    let s = planNorm(raw);
+    if (!s) return;
+    s = s.replace(/^[A-Z*]{1,3}\//, ''); // B<customer>/ prefix
+    out.add(s);
+    s.split(/[\s/]+/).forEach((t) => { if (t) out.add(t); });
+  });
+  return out;
+}
+// Order: 品番 exact (also without a leading "9-"), 品番 inside a longer code, 背番号.
+function matchExcelPlanBlock(keys, master) {
+  let hits = master.filter((m) => m.H && (keys.has(m.H) || keys.has(m.H.replace(/^\d-/, ''))));
+  if (!hits.length) hits = master.filter((m) => m.H.length >= 8 && [...keys].some((k) => k.includes(m.H)));
+  if (!hits.length) hits = master.filter((m) => m.S.length >= 2 && keys.has(m.S));
+  const seen = new Set();
+  return hits.filter((m) => {
+    if (!m.factory) return false; // masterDB record without a 工場
+    const k = `${m.factory}|${m.seban}|${m.hinban}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  }).map((m) => ({ factory: m.factory, sebanggo: m.seban, hinban: m.hinban, by: keys.has(m.H) ? 'hinban' : (m.S && keys.has(m.S) ? 'sebanggo' : 'hinban-in-code') }));
+}
+
+// POST { month: 'YYYY-MM', blocks: [{ row, group, title, code, ship[31], prod[31] }] }
+// Replaces that month's product plan.
+app.post('/api/production/sync-excel-products', async (req, res) => {
+  try {
+    const { month, blocks } = req.body || {};
+    if (!/^\d{4}-\d{2}$/.test(String(month || '')) || !Array.isArray(blocks)) {
+      return res.status(400).json({ success: false, message: 'month (YYYY-MM) and blocks are required' });
+    }
+    const masterDocs = await client.db('Sasaki_Coating_MasterDB').collection('masterDB')
+      .find({}, { projection: { 品番: 1, 背番号: 1, 工場: 1 } }).toArray();
+    const master = masterDocs
+      .filter((m) => m['品番'] || m['背番号'])
+      .map((m) => ({ hinban: String(m['品番'] || '').trim(), seban: String(m['背番号'] || '').trim(), factory: String(m['工場'] || '').trim(), H: planNorm(m['品番']), S: planNorm(m['背番号']) }));
+    const nums = (arr) => Array.from({ length: 31 }, (_, i) => Number(Number((arr || [])[i] || 0).toFixed(3)) || 0);
+    const syncedAt = new Date();
+    const docs = blocks.map((b) => {
+      const keys = excelPlanKeys(b.title, b.code);
+      return {
+        month,
+        row: Number(b.row) || 0,
+        group: String(b.group || '').slice(0, 80),
+        title: String(b.title || '').slice(0, 200),
+        code: String(b.code || '').slice(0, 120),
+        ship: nums(b.ship),
+        prod: nums(b.prod),
+        keys: [...keys],
+        matches: matchExcelPlanBlock(keys, master),
+        syncedAt,
+      };
+    });
+    const col = client.db('Sasaki_Coating_MasterDB').collection('excelProductPlan');
+    await col.deleteMany({ month });
+    if (docs.length) await col.insertMany(docs);
+    const matched = docs.filter((d) => d.matches.length).length;
+    res.json({ success: true, month, blocks: docs.length, matched, unmatched: docs.length - matched });
+  } catch (error) {
+    console.error('Error saving Excel product plan:', error);
+    res.status(500).json({ success: false, error: 'Failed to save Excel product plan', details: error.message });
+  }
+});
+
+// masterDB 品番 / 背番号 -> 工場, cached (Noda line items carry no factory)
+let planMasterCache = { at: 0, byHinban: null, byPair: null };
+async function getPlanMasterFactories() {
+  if (planMasterCache.byHinban && Date.now() - planMasterCache.at < 10 * 60 * 1000) return planMasterCache;
+  const docs = await client.db('Sasaki_Coating_MasterDB').collection('masterDB')
+    .find({}, { projection: { 品番: 1, 背番号: 1, 工場: 1 } }).toArray();
+  const byHinban = new Map();
+  const byPair = new Map();
+  docs.forEach((m) => {
+    const h = String(m['品番'] || '').trim();
+    const sb = String(m['背番号'] || '').trim();
+    const f = String(m['工場'] || '').trim();
+    if (h && !byHinban.has(h)) byHinban.set(h, f);
+    if (h || sb) byPair.set(`${sb}|${h}`, f);
+  });
+  planMasterCache = { at: Date.now(), byHinban, byPair };
+  return planMasterCache;
+}
+
+// GET /api/factory/required-plan?from=YYYY-MM-DD&to=YYYY-MM-DD
+// Required quantity per part per day, two sources:
+// - Noda (submittedDB.nodaRequestDB): customer orders from Gen, by 納入指示日 (小瀬 parts);
+// - the Excel product plan (生産 row) for every other part. A part with Noda orders
+//   in the range uses Noda only. Several Excel blocks for the same part add up.
+// months: which months of the range have the Excel plan synced.
+app.get('/api/factory/required-plan', async (req, res) => {
+  try {
+    const { from, to } = req.query;
+    const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+    if (!isDate(from) || !isDate(to) || from > to) return res.status(400).json({ error: 'from and to (YYYY-MM-DD, from <= to) are required' });
+    const dates = [];
+    for (let d = new Date(`${from}T00:00:00Z`); d <= new Date(`${to}T00:00:00Z`) && dates.length < 400; d.setUTCDate(d.getUTCDate() + 1)) {
+      dates.push(d.toISOString().slice(0, 10));
+    }
+    const monthsWanted = [...new Set(dates.map((d) => d.slice(0, 7)))];
+    const docs = await client.db('Sasaki_Coating_MasterDB').collection('excelProductPlan')
+      .find({ month: { $in: monthsWanted } }, { projection: { month: 1, prod: 1, matches: 1, syncedAt: 1 } }).toArray();
+    const months = Object.fromEntries(monthsWanted.map((m) => [m, { synced: false, syncedAt: null, blocks: 0 }]));
+    const byMonth = new Map();
+    docs.forEach((d) => {
+      const m = months[d.month];
+      m.synced = true;
+      m.blocks += 1;
+      if (!m.syncedAt || d.syncedAt > m.syncedAt) m.syncedAt = d.syncedAt;
+      if (!byMonth.has(d.month)) byMonth.set(d.month, []);
+      byMonth.get(d.month).push(d);
+    });
+    // Noda orders (customer delivery date = 納入指示日)
+    const noda = new Map();
+    const { byHinban, byPair } = await getPlanMasterFactories();
+    const nodaDocs = await client.db('submittedDB').collection('nodaRequestDB')
+      .find({ '納入指示日': { $gte: from, $lte: to } }, { projection: { 納入指示日: 1, status: 1, lineItems: 1 } }).toArray();
+    const dropped = (st) => /cancel|delet/i.test(String(st || ''));
+    nodaDocs.forEach((d) => {
+      if (dropped(d.status)) return;
+      const date = String(d['納入指示日']).slice(0, 10);
+      (d.lineItems || []).forEach((li) => {
+        if (dropped(li.status)) return;
+        const qty = Number(li.quantity) || 0;
+        if (!qty) return;
+        const sebanggo = String(li['背番号'] || '').trim();
+        const hinban = String(li['品番'] || '').trim();
+        const factory = byPair.get(`${sebanggo}|${hinban}`) || byHinban.get(hinban) || '小瀬';
+        const k = `${factory}|${sebanggo}|${hinban}`;
+        if (!noda.has(k)) noda.set(k, { factory, sebanggo, hinban, source: 'noda', total: 0, days: {} });
+        const p = noda.get(k);
+        p.total += qty;
+        p.days[date] = (p.days[date] || 0) + qty;
+      });
+    });
+
+    const parts = new Map();
+    dates.forEach((date) => {
+      const day = Number(date.slice(8, 10));
+      (byMonth.get(date.slice(0, 7)) || []).forEach((d) => {
+        const qty = Number(d.prod?.[day - 1]) || 0;
+        if (!qty || !d.matches?.length) return;
+        d.matches.forEach((m) => {
+          const k = `${m.factory}|${m.sebanggo}|${m.hinban}`;
+          if (noda.has(k)) return; // Noda first
+          if (!parts.has(k)) parts.set(k, { factory: m.factory, sebanggo: m.sebanggo, hinban: m.hinban, source: 'excel', total: 0, days: {} });
+          const p = parts.get(k);
+          p.total += qty;
+          p.days[date] = (p.days[date] || 0) + qty;
+        });
+      });
+    });
+    res.json({ from, to, months, rows: [...noda.values(), ...parts.values()] });
+  } catch (error) {
+    console.error('Error in GET /api/factory/required-plan:', error);
+    res.status(500).json({ error: 'Failed to load required plan', details: error.message });
+  }
+});
+
+// ==========================================
 // Analytics: Material Lots (材料ロット) Usage, Meters, Shots & Traceability
 // ==========================================
 // MasterDB In-Memory Cache for Material Analytics
