@@ -12274,6 +12274,144 @@ app.post('/api/analytics-defect-records', async (req, res) => {
 });
 
 /**
+ * QC photos behind the analytics page, gathered from every record in the filter.
+ * POST /api/analytics-qc-photos
+ * Body: the /api/analytics-data filter (fromDate, toDate, collectionName, factoryFilter, bans,
+ * partNumbers, models, advancedFilters, userRole, factoryAccess) plus countOnly (just the number).
+ * pressDB: DCP QC photos per lot (Lot_Details[].defectImage, a link or a list).
+ * kensaDB: defectImages[] (interactive inspection) and 不良写真画像[] (inline inspection tablet).
+ * Each photo says where it came from (record id + source for /api/financials/breakdown/record).
+ */
+const ANALYTICS_PHOTO_LIMIT = 3000;
+app.post('/api/analytics-qc-photos', async (req, res) => {
+  const { collectionName = 'kensaDB', countOnly = false } = req.body || {};
+  try {
+    if (!req.body?.fromDate || !req.body?.toDate) {
+      return res.status(400).json({ success: false, error: 'fromDate and toDate are required' });
+    }
+    if (collectionName !== 'pressDB' && collectionName !== 'kensaDB') {
+      return res.json({ success: true, collectionName, count: 0, records: 0, photos: [], truncated: false });
+    }
+    const baseQuery = await buildAnalyticsBaseQuery(req.body);
+    const collection = client.db('submittedDB').collection(collectionName);
+    const list = (v) => (Array.isArray(v) ? v : v ? [v] : []).filter((u) => typeof u === 'string' && u.trim());
+    const nonEmpty = { $exists: true, $nin: [null, '', []] };
+
+    if (collectionName === 'pressDB') {
+      const photoQuery = { $and: [baseQuery, { 'Lot_Details.defectImage': nonEmpty }] };
+      if (countOnly) {
+        const [c] = await collection.aggregate([
+          { $match: photoQuery },
+          { $unwind: '$Lot_Details' },
+          { $project: { d: '$Lot_Details.defectImage', id: '$_id' } },
+          { $project: { id: 1, n: { $cond: [{ $isArray: '$d' }, { $size: '$d' }, { $cond: [{ $and: [{ $eq: [{ $type: '$d' }, 'string'] }, { $gt: [{ $strLenCP: '$d' }, 0] }] }, 1, 0] }] } } },
+          { $match: { n: { $gt: 0 } } },
+          { $group: { _id: null, count: { $sum: '$n' }, ids: { $addToSet: '$id' } } },
+          { $project: { count: 1, records: { $size: '$ids' } } },
+        ]).toArray();
+        return res.json({ success: true, collectionName, count: c?.count || 0, records: c?.records || 0 });
+      }
+      const docs = await collection.find(photoQuery, {
+        projection: { Date: 1, 品番: 1, 背番号: 1, 工場: 1, 設備: 1, Worker_Name: 1, Time_start: 1, 'Lot_Details.lotNumber': 1, 'Lot_Details.machine': 1, 'Lot_Details.defectImage': 1, 'Lot_Details.timestamp': 1, 'Lot_Details.materialSeiban': 1 },
+      }).toArray();
+      const photos = [];
+      docs.forEach((doc) => {
+        (doc.Lot_Details || []).forEach((lot, li) => {
+          list(lot?.defectImage).forEach((url, i) => {
+            photos.push({
+              url,
+              source: 'press',
+              recordId: String(doc._id),
+              date: doc.Date || '',
+              time: String(lot.timestamp || doc.Time_start || ''),
+              hinban: doc.品番 || '',
+              ban: doc.背番号 || '',
+              factory: doc.工場 || '',
+              machine: lot.machine || doc.設備 || '',
+              lot: String(lot.lotNumber || '').trim(),
+              scannedMaterialSeiban: String(lot.materialSeiban || '').trim(),
+              worker: doc.Worker_Name || '',
+              key: `${doc._id}:${li}:${i}`,
+            });
+          });
+        });
+      });
+      await addMaterialInfo(photos);
+      return sendPhotos(res, collectionName, photos, docs.length);
+    }
+
+    // kensaDB
+    const photoQuery = { $and: [baseQuery, { $or: [{ defectImages: nonEmpty }, { 不良写真画像: nonEmpty }] }] };
+    const docs = await collection.find(photoQuery, {
+      projection: { Date: 1, 品番: 1, 背番号: 1, 工場: 1, 設備: 1, Worker_Name: 1, Time_start: 1, 製造ロット: 1, defectImages: 1, 不良写真画像: 1 },
+    }).toArray();
+    const photos = [];
+    docs.forEach((doc) => {
+      [...new Set([...list(doc.不良写真画像), ...list(doc.defectImages)])].forEach((url, i) => {
+        photos.push({
+          url,
+          source: 'kensa',
+          recordId: String(doc._id),
+          date: doc.Date || '',
+          time: String(doc.Time_start || ''),
+          hinban: doc.品番 || '',
+          ban: doc.背番号 || '',
+          factory: doc.工場 || '',
+          machine: doc.設備 || '',
+          lot: String(doc.製造ロット || '').trim(),
+          worker: doc.Worker_Name || '',
+          key: `${doc._id}:${i}`,
+        });
+      });
+    });
+    if (countOnly) return res.json({ success: true, collectionName, count: photos.length, records: docs.length });
+    await addMaterialInfo(photos);
+    return sendPhotos(res, collectionName, photos, docs.length);
+  } catch (error) {
+    console.error('Error in /api/analytics-qc-photos:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+
+  // Material of each photo, same rule as the Material tab: 材料背番号 scanned on the lot
+  // (QR), else masterDB 材料背番号 of the part (by 品番, then 背番号); 材料 / 材料品番 from masterDB.
+  async function addMaterialInfo(photos) {
+    const hinbans = [...new Set(photos.map((p) => p.hinban).filter(Boolean))];
+    const bans = [...new Set(photos.map((p) => p.ban).filter(Boolean))];
+    if (!hinbans.length && !bans.length) return;
+    const master = await client.db('Sasaki_Coating_MasterDB').collection('masterDB').find(
+      { $or: [{ 品番: { $in: hinbans } }, { 背番号: { $in: bans } }] },
+      { projection: { 品番: 1, 背番号: 1, 材料背番号: 1, 材料品番: 1, 材料: 1 } }
+    ).toArray();
+    const byHinban = new Map(master.filter((m) => m.品番).map((m) => [m.品番, m]));
+    const byBan = new Map(master.filter((m) => m.背番号).map((m) => [m.背番号, m]));
+    const clean = (v) => {
+      const t = String(v ?? '').trim();
+      return t && t !== '—' ? t : '';
+    };
+    photos.forEach((p) => {
+      const m = byHinban.get(p.hinban) || byBan.get(p.ban) || {};
+      p.materialSeiban = clean(p.scannedMaterialSeiban) || clean(m['材料背番号']);
+      p.materialHinban = clean(m['材料品番']);
+      p.materialName = clean(m['材料']);
+      delete p.scannedMaterialSeiban;
+    });
+  }
+
+  function sendPhotos(res, coll, photos, records) {
+    // newest first
+    photos.sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.time).localeCompare(String(a.time)));
+    res.json({
+      success: true,
+      collectionName: coll,
+      count: photos.length,
+      records,
+      truncated: photos.length > ANALYTICS_PHOTO_LIMIT,
+      photos: photos.slice(0, ANALYTICS_PHOTO_LIMIT),
+    });
+  }
+});
+
+/**
  * Get comprehensive analytics data from kensaDB
  * POST /api/analytics-data
  */
