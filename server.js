@@ -11123,10 +11123,14 @@ app.post('/api/financials', async (req, res) => {
       }
     });
 
-    // Merge rows where created=0 into the matching ban row with the highest created,
-    // then drop them. Their NG values are real but have no cost basis on their own.
+    // Merge rows where created=0 into the matching ban row with the highest created.
+    // Their NG values are real but have no cost basis on their own. When the 背番号 has no
+    // production row in the range (e.g. inspection NG whose lot date has no press record for
+    // that 背番号/factory) the row is KEPT with noProduction: true, so the table, summary and
+    // the trend chart (which always counted this NG) add up to the same scrap loss.
     const zeroCreatedRows = rows.filter(r => r.created === 0);
     const nonZeroRows = rows.filter(r => r.created > 0);
+    const keptNoProductionRows = [];
 
     zeroCreatedRows.forEach(zRow => {
       // Find the best target: same ban, created > 0, highest created
@@ -11149,12 +11153,16 @@ app.post('/api/financials', async (req, res) => {
         target.value     = Number((target.cost - target.scrapLoss).toFixed(2));
         target.yieldPercent = Number((target.created > 0 ? (target.finalGood / target.created) * 100 : 0).toFixed(2));
       }
-      // If no matching non-zero row exists for this ban, the row is simply dropped
+      else {
+        zRow.noProduction = true;
+        keptNoProductionRows.push(zRow);
+      }
     });
 
-    // Replace rows array with only non-zero-created rows (already mutated above)
+    // Rows with production, plus the no-production rows that had nowhere to merge
     rows.length = 0;
     nonZeroRows.forEach(r => rows.push(r));
+    keptNoProductionRows.forEach(r => rows.push(r));
 
     // Rebuild factoryTotalsMap from merged rows so chart data is also consistent
     factoryTotalsMap.clear();
@@ -11594,7 +11602,8 @@ app.post('/api/financials/breakdown', async (req, res) => {
     const masterMap = new Map(masterDocs.map(d => [d.品番, d]));
 
     // Same rules as /api/financials: rows without a price are skipped, rows with created=0
-    // fold their NG into the highest-created row of the same 背番号.
+    // fold their NG into the highest-created row of the same 背番号, or stay as their own
+    // row (noProduction: true) when the 背番号 has no production row in the range.
     const skippedNoPrice = [];
     const priced = [];
     byKey.forEach(e => {
@@ -11608,9 +11617,13 @@ app.post('/api/financials/breakdown', async (req, res) => {
       priced.push({ ...e, model: master?.モデル || '', pricePerPc, mergedZeroCreatedNg: 0 });
     });
     const rows = priced.filter(r => r.created > 0);
+    const withProduction = rows.length;
     priced.filter(r => r.created === 0).forEach(z => {
-      const target = rows.reduce((best, r) => (!best || r.created > best.created ? r : best), null);
-      if (!target) return;
+      const target = rows.slice(0, withProduction).reduce((best, r) => (!best || r.created > best.created ? r : best), null);
+      if (!target) {
+        rows.push({ ...z, noProduction: true });
+        return;
+      }
       target.pressNg += z.pressNg; target.slitNg += z.slitNg; target.srsNg += z.srsNg; target.kensaNg += z.kensaNg;
       target.mergedZeroCreatedNg += z.pressNg + z.slitNg + z.srsNg + z.kensaNg;
       Object.keys(z.defects).forEach(src => Object.keys(z.defects[src]).forEach(k => {
@@ -11640,6 +11653,7 @@ app.post('/api/financials/breakdown', async (req, res) => {
         hinban: r.hinban, factory: r.factory, model: r.model,
         created: r.created, pressNg: r.pressNg, slitNg: r.slitNg, srsNg: r.srsNg, kensaNg: r.kensaNg,
         mergedZeroCreatedNg: r.mergedZeroCreatedNg,
+        noProduction: Boolean(r.noProduction),
         // Per-process defect quantities; `unclassified` = process NG not explained by the defect fields
         defectsByProcess: ['press', 'slit', 'srs', 'kensa'].map(src => {
           const processNg = r[`${src}Ng`];
