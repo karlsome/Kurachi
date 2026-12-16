@@ -114,7 +114,7 @@
     lockProduct: ['切断機の製品を待っています', 'Waiting for the cutter\'s product'],
     toKensa: ['検査へ →', 'Inspect →'],
     scanBox: ['箱のQRをスキャン', 'Scan the box QR'],
-    scanPh: ['QR / ボックスID', 'QR / box ID'],
+    scanPh: ['QR / ボックスID / 背番号', 'QR / box ID / 背番号'],
     scanTitle: ['箱ラベルのQRをスキャン', 'Scan the box label QR'],
     scanSpareTitle: ['予備箱のラベルをスキャン', 'Scan the spare box label'],
     scanManualPh: ['手入力: 品番,数量,ボックスID', 'Type: part no.,qty,box ID'],
@@ -360,6 +360,7 @@
     reprint: ['再印刷', 'Reprint'],
     reprintSub: ['同じボックスIDで', 'same box ID'],
     qtyTitle: ['部分箱の数', 'Partial box quantity'],
+    sebQty: ['{0} の箱の数量', 'Quantity in the box ({0})'],
     hold: ['保留品（数を入力）', 'On hold (enter qty)'],
     holdSub: ['確認待ちの箱 · 良品にも不良にも入りません', 'box held for a check · not good, not NG'],
     holdTitle: ['保留品の数', 'On-hold quantity'],
@@ -414,7 +415,7 @@
     tabWorker: 'Inspetor', tabBox: 'Caixa', tabKensa: 'Inspeção', tabLabel: 'Etiquetas', tabSubmit: 'Enviar',
     lockWorker: 'Escolha o inspetor e toque em Próximo primeiro', lockBox: 'Leia uma caixa primeiro', lockProduct: 'Aguardando o produto do cortador',
     toKensa: 'Inspecionar →',
-    scanBox: 'Ler o QR da caixa', scanPh: 'QR / ID da caixa', scanTitle: 'Leia o QR da etiqueta da caixa', scanSpareTitle: 'Leia a etiqueta da caixa reserva',
+    scanBox: 'Ler o QR da caixa', scanPh: 'QR / ID da caixa / 背番号', scanTitle: 'Leia o QR da etiqueta da caixa', scanSpareTitle: 'Leia a etiqueta da caixa reserva',
     scanManualPh: 'Digite: nº da peça,qtd,ID da caixa', scanNoCam: 'Não foi possível usar a câmera. Digite o código.',
     noBox: 'Leia uma caixa', dropBox: 'Devolver esta caixa', dropAsk: 'Apagar os defeitos / reservas desta caixa?',
     finishBox: 'Concluir · imprimir etiqueta', finishSai: 'Concluir · imprimir etiqueta',
@@ -510,7 +511,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     holdReason: 'Motivo da espera', holdOtherPh: 'Digite o motivo', holdOk: 'Imprimir etiqueta de espera',
     holdOver: 'Mais que as peças boas fora de caixa ({0})', holdN: 'Em espera {0} pçs', holdRow: 'Em espera', layHold: 'Em espera', stHold: 'Esta caixa está em espera',
     partial: 'Caixa parcial (digite a qtd)', partialSub: 'quando a caixa não está cheia', reprint: 'Reimprimir', reprintSub: 'mesmo ID da caixa',
-    qtyTitle: 'Quantidade da caixa parcial', qtyOk: 'Imprimir esta quantidade',
+    qtyTitle: 'Quantidade da caixa parcial', sebQty: 'Quantidade na caixa ({0})', qtyOk: 'Imprimir esta quantidade',
     overGood: 'As caixas teriam {0} pçs a mais que as boas',
     noCapacity: 'Sem quantidade por caixa no cadastro. Use parcial e digite a quantidade.',
     noIdPrinted: 'Impresso sem ID da caixa (servidor inacessível)', printerError: 'Erro da impressora: {0}',
@@ -2666,13 +2667,14 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
 
   /* ---------------- solo / sai: box modes (P7) ---------------- */
   var pend = [], pendLoaded = false, scanner = null;
-  // QR "品番,qty,boxId" | old label "品番,収容数" | a typed box ID
+  // QR "品番,qty,boxId" | old label "品番,収容数" | a typed box ID | a 背番号 alone (kanban QR, e.g. "1TD")
   function parseScan(text) {
     var tx = String(text || '').trim(); if (!tx) return null;
     var parts = tx.split(',').map(function (x) { return x.trim(); });
     if (parts.length >= 3 && parts[2]) return { boxId: parts[2], hinban: parts[0], qty: num(parts[1]) };
     if (parts.length === 2 && num(parts[1])) return { legacy: true, hinban: parts[0], qty: num(parts[1]) };
     if (parts.length === 1 && /-B\d+$/i.test(parts[0])) return { boxId: parts[0] };
+    if (parts.length === 1 && parts[0].length <= 30 && !/\s/.test(parts[0])) return { sebOnly: true, seb: parts[0] };
     return null;
   }
   // opts.sub: line under the title; opts.manual: label of a big button that resolves { manual: true } (no typed field then, like DCP)
@@ -2717,6 +2719,15 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
   async function masterByHinban(hinban) {
     var r = await api('POST', '/queries', { dbName: 'Sasaki_Coating_MasterDB', collectionName: 'masterDB', query: { 品番: hinban } });
     return Array.isArray(r.body) ? r.body[0] || null : null;
+  }
+  // 背番号 as scanned, else in capitals (a typed "1td")
+  async function masterBySeb(seb) {
+    var tries = [seb, seb.toUpperCase()].filter(function (v, i, a) { return a.indexOf(v) === i; });
+    for (var i = 0; i < tries.length; i++) {
+      var r = await api('POST', '/queries', { dbName: 'Sasaki_Coating_MasterDB', collectionName: 'masterDB', query: { 背番号: tries[i] } });
+      if (Array.isArray(r.body) && r.body[0]) return r.body[0];
+    }
+    return null;
   }
   function jstShort(iso) {
     var d = new Date(iso); if (isNaN(d)) return '';
@@ -2773,7 +2784,19 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     var box;
     busy(true, '…');
     try {
-      if (p.legacy) {
+      if (p.sebOnly) {
+        // kanban: only the 背番号, no quantity and no box ID -> quantity on the keypad (収容数 suggested), new box ID at print
+        if (MODE === 'sai') { busy(false); return toast(t('saiNeedsId'), 5000); }
+        var md = await masterBySeb(p.seb);
+        busy(false);
+        if (!md) return toast(t('manualSebNo', p.seb), 5000);
+        if (!sameProductOk(md.背番号)) return;
+        var kq = num(await keypadAsk(t('sebQty', md.背番号), num(md.収容数) || null));
+        if (!kq) return;
+        if (S.box) return toast(t('finishFirst'), 4000);
+        box = { boxId: null, legacy: true, 背番号: md.背番号, 品番: md.品番 || '', qtyIn: kq, qtyFull: num(md.収容数), lots: [], hist: [],
+          boxUid: uid('kbox'), productionLot: '' };
+      } else if (p.legacy) {
         if (MODE === 'sai') { busy(false); return toast(t('saiNeedsId'), 5000); }
         var doc = await masterByHinban(p.hinban);
         busy(false);
@@ -2879,7 +2902,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
   // one spare entry from a scanned label: new QR "品番,qty,boxID" (lots come from that box) or old QR "品番,qty" (lot typed)
   async function spareFromScan(txt, prod, need) {
     var p = parseScan(txt);
-    if (!p) { toast(t('notQr'), 4000); return null; }
+    if (!p || p.sebOnly) { toast(t('notQr'), 4000); return null; }
     if (p.hinban && prod.品番 && !sameHinban(p.hinban, prod.品番)) { toast(t('spareOtherProduct', p.hinban), 5000); return null; }
     if (!p.boxId) {
       var lv = await askQty(t('spareLegacyTitle', p.qty || '?'), (need ? Math.min(p.qty || need, need) : p.qty) || '', true);
