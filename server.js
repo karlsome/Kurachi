@@ -20619,7 +20619,8 @@ app.get('/api/masterdb/products', async (req, res) => {
 
       const rawRequests = await requestsCollection
         .find({
-          status: { $nin: ['completed', 'Completed', 'cancelled', 'Cancelled', '完了', 'キャンセル'] }
+          status: { $nin: ['completed', 'Completed', 'cancelled', 'Cancelled', '完了', 'キャンセル'] },
+          isDeleted: { $ne: true } // trashed requests are not demand
         })
         .sort({ createdAt: 1, requestNumber: 1, _id: 1 })
         .toArray();
