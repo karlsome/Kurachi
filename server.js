@@ -51271,7 +51271,7 @@ app.get('/api/factory/required-plan', async (req, res) => {
       return matchMemo.get(memoKey);
     };
     const nodaDocs = await client.db('submittedDB').collection('nodaRequestDB')
-      .find({ '納入指示日': { $gte: from, $lte: to } }, { projection: { 納入指示日: 1, status: 1, lineItems: 1 } }).toArray();
+      .find({ '納入指示日': { $gte: from, $lte: to }, isDeleted: { $ne: true } }, { projection: { 納入指示日: 1, status: 1, lineItems: 1 } }).toArray(); // trashed requests (isDeleted) are not orders
     const dropped = (st) => /cancel|delet/i.test(String(st || ''));
     nodaDocs.forEach((d) => {
       if (dropped(d.status)) return;
