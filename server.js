@@ -11923,6 +11923,343 @@ app.post('/api/financials/export', async (req, res) => {
 });
 
 /**
+ * Record filter shared by /api/analytics-data and /api/analytics-defect-records:
+ * date range, factory (or role-based factory access), 背番号 / 品番 / モデル, advanced clauses.
+ * Both routes must build the same filter so a drill-down adds up to the chart it came from.
+ */
+async function buildAnalyticsBaseQuery({
+  fromDate,
+  toDate,
+  userRole = 'member',
+  factoryAccess = [],
+  factoryFilter,
+  bans,
+  partNumbers,
+  hinbans,
+  models,
+  advancedFilters,
+} = {}) {
+  let baseQuery = {
+    Date: {
+      $gte: fromDate,
+      $lte: toDate
+    }
+  };
+
+  // CRITICAL FIX: Apply factory filter if specified
+  if (factoryFilter) {
+    baseQuery['工場'] = factoryFilter;
+    console.log(`🏭 Applied factory filter: ${factoryFilter}`);
+  } else if (userRole !== 'admin' && userRole !== '部長' && factoryAccess && factoryAccess.length > 0) {
+    // Apply user role restrictions if no specific factory filter is provided
+    baseQuery['工場'] = { $in: factoryAccess };
+    console.log(`🔐 Applied role-based factory restriction: ${factoryAccess.join(', ')}`);
+  }
+
+  // Apply 背番号 (serial number) filter when user has selected specific products
+  if (Array.isArray(bans) && bans.length > 0) {
+    baseQuery['背番号'] = { $in: bans };
+    console.log(`🔖 Applied 背番号 filter: ${bans.length} products`);
+  }
+
+  // Apply 品番 (part number) filter
+  const resolvedPartNumbers = partNumbers || hinbans;
+  if (Array.isArray(resolvedPartNumbers) && resolvedPartNumbers.length > 0) {
+    baseQuery['品番'] = { $in: resolvedPartNumbers };
+    console.log(`🔖 Applied 品番 filter: ${resolvedPartNumbers.length} part numbers`);
+  }
+
+  // Apply モデル (model) filter - resolved via masterDB (submittedDB records don't store モデル directly)
+  if (Array.isArray(models) && models.length > 0) {
+    try {
+      const masterDb = client.db('Sasaki_Coating_MasterDB');
+      const masterDocs = await masterDb.collection('masterDB').find(
+        { モデル: { $in: models } },
+        { projection: { 背番号: 1, 品番: 1, _id: 0 } }
+      ).toArray();
+      const modelBans = [...new Set(masterDocs.map(d => d.背番号).filter(Boolean))];
+      const modelHinbans = [...new Set(masterDocs.map(d => d.品番).filter(Boolean))];
+      console.log(`🔖 Resolved ${models.length} models to ${modelBans.length} 背番号 and ${modelHinbans.length} 品番`);
+      if (modelBans.length > 0) {
+        if (baseQuery['背番号'] && baseQuery['背番号'].$in) {
+          baseQuery['背番号'].$in = baseQuery['背番号'].$in.filter(b => modelBans.includes(b));
+        } else {
+          baseQuery['背番号'] = { $in: modelBans };
+        }
+      } else if (modelHinbans.length > 0) {
+        if (baseQuery['品番'] && baseQuery['品番'].$in) {
+          baseQuery['品番'].$in = baseQuery['品番'].$in.filter(p => modelHinbans.includes(p));
+        } else {
+          baseQuery['品番'] = { $in: modelHinbans };
+        }
+      } else {
+        baseQuery['背番号'] = { $in: ['__NO_MATCH__'] };
+      }
+    } catch (err) {
+      console.error('Failed to resolve models in masterDB:', err);
+    }
+  }
+
+  // Apply advanced filter clauses if provided
+  if (Array.isArray(advancedFilters) && advancedFilters.length > 0) {
+    if (!baseQuery.$and) {
+      baseQuery = { $and: [baseQuery] };
+    }
+    for (const clause of advancedFilters) {
+      if (!clause || typeof clause !== 'object' || Object.keys(clause).length === 0) continue;
+
+      let normalizedClause = { ...clause };
+
+      // 1. Resolve モデル if queried (submittedDB records don't store モデル directly)
+      if ('モデル' in normalizedClause) {
+        try {
+          const masterDb = client.db('Sasaki_Coating_MasterDB');
+          const modelCond = normalizedClause['モデル'];
+          const resolvedModelCond = Array.isArray(modelCond) ? { $in: modelCond } : modelCond;
+          const masterDocs = await masterDb.collection('masterDB').find(
+            { モデル: resolvedModelCond },
+            { projection: { 背番号: 1, 品番: 1, _id: 0 } }
+          ).toArray();
+          const modelBans = [...new Set(masterDocs.map(d => d.背番号).filter(Boolean))];
+          const modelHinbans = [...new Set(masterDocs.map(d => d.品番).filter(Boolean))];
+          if (modelBans.length > 0) {
+            normalizedClause = { 背番号: { $in: modelBans } };
+          } else if (modelHinbans.length > 0) {
+            normalizedClause = { 品番: { $in: modelHinbans } };
+          } else {
+            normalizedClause = { 背番号: '__NO_MATCH__' };
+          }
+        } catch (err) {
+          console.error('Failed to resolve モデル in advanced filter clause:', err);
+        }
+      } else {
+        // 2. Normalize array values for scalar fields: { field: [val] } -> unwrap or { $in: val }
+        for (const key of Object.keys(normalizedClause)) {
+          if (key.startsWith('$')) continue;
+          const val = normalizedClause[key];
+          if (Array.isArray(val)) {
+            if (val.length === 1) {
+              normalizedClause[key] = val[0];
+            } else if (val.length > 1) {
+              normalizedClause[key] = { $in: val };
+            }
+          }
+        }
+      }
+
+      baseQuery.$and.push(normalizedClause);
+    }
+    console.log(`🔍 Applied ${advancedFilters.length} advanced filter clauses. Query:`, JSON.stringify(baseQuery));
+  }
+  return baseQuery;
+}
+
+// Raw record field behind each fixed defect slot of /api/analytics-data's defectAnalysis
+// (counter1Total = slot 0, ...). Keep in step with that pipeline.
+const ANALYTICS_FIXED_DEFECT_FIELDS = {
+  kensaDB: Array.from({ length: 12 }, (_, i) => `Counters.counter-${i + 1}`),
+  pressDB: ['疵引不良', '加工不良', 'その他'],
+  slitDB: ['疵引不良', '加工不良', 'その他'],
+  SRSDB: ['くっつき・めくれ', 'シワ', '転写位置ズレ', '転写不良', '文字欠け', 'その他'],
+};
+const ANALYTICS_DRILL_COLLECTIONS = new Set(Object.keys(ANALYTICS_FIXED_DEFECT_FIELDS));
+
+/**
+ * Drill-down behind one bar / slice of the analytics defect charts.
+ * POST /api/analytics-defect-records
+ * Body: the /api/analytics-data filter (fromDate, toDate, collectionName, factoryFilter, bans,
+ * partNumbers, models, advancedFilters, userRole, factoryAccess) plus
+ *   sources: [{ index }] fixed defect slots and/or [{ id }] dynamic Defects[] ids
+ *   limit:   max records returned (groups and totals always cover every record)
+ * Money follows /api/financials: loss = pieces x masterDB.pricePerPc (by 品番).
+ * The loss is gross; recovery (recoveryDB) is not known per defect type, so it comes back
+ * as one figure for the products involved.
+ */
+app.post('/api/analytics-defect-records', async (req, res) => {
+  const { collectionName = 'kensaDB', sources = [], limit } = req.body || {};
+  try {
+    if (!req.body?.fromDate || !req.body?.toDate) {
+      return res.status(400).json({ success: false, error: 'fromDate and toDate are required' });
+    }
+    if (!ANALYTICS_DRILL_COLLECTIONS.has(collectionName)) {
+      return res.status(400).json({ success: false, error: `Unsupported collection: ${collectionName}` });
+    }
+    const slotFields = ANALYTICS_FIXED_DEFECT_FIELDS[collectionName];
+    const fields = [...new Set((Array.isArray(sources) ? sources : [])
+      .filter((s) => Number.isInteger(s?.index) && s.index >= 0 && s.index < slotFields.length)
+      .map((s) => slotFields[s.index]))];
+    const dynIds = [...new Set((Array.isArray(sources) ? sources : [])
+      .filter((s) => s && s.id != null && s.id !== '')
+      .map((s) => s.id))];
+    if (!fields.length && !dynIds.length) {
+      return res.status(400).json({ success: false, error: 'sources is empty' });
+    }
+    const maxRows = Math.min(Math.max(parseInt(limit, 10) || 300, 1), 1000);
+
+    const baseQuery = await buildAnalyticsBaseQuery(req.body);
+    const collection = client.db('submittedDB').collection(collectionName);
+
+    // Same counting rules as the charts: fixed fields count only when numeric ($sum skips
+    // the rest); Defects[].count is converted like the dynamicDefects pipeline.
+    const num = (f) => ({ $cond: [{ $isNumber: `$${f}` }, `$${f}`, 0] });
+    const dynCount = {
+      $sum: {
+        $map: {
+          input: {
+            $filter: {
+              input: { $cond: [{ $isArray: '$Defects' }, '$Defects', []] },
+              as: 'd',
+              cond: { $in: ['$$d.id', dynIds] },
+            },
+          },
+          as: 'd',
+          in: { $convert: { input: '$$d.count', to: 'double', onError: 0, onNull: 0 } },
+        },
+      },
+    };
+    const countExpr = { $add: [...fields.map(num), ...(dynIds.length ? [dynCount] : [])] };
+    const anyOf = [
+      ...fields.map((f) => ({ [f]: { $gt: 0 } })),
+      ...(dynIds.length ? [{ Defects: { $elemMatch: { id: { $in: dynIds } } } }] : []),
+    ];
+    const qty = { $cond: [{ $isNumber: '$Process_Quantity' }, '$Process_Quantity', 0] };
+    const groupBy = (key) => [
+      { $group: { _id: { k: key, h: '$品番', b: '$背番号' }, pieces: { $sum: '$__count' }, production: { $sum: qty }, records: { $sum: 1 } } },
+    ];
+    const ngField = collectionName === 'SRSDB' ? 'SRS_Total_NG' : 'Total_NG';
+
+    const [facet] = await collection.aggregate([
+      { $match: { $and: [baseQuery, { $or: anyOf }] } },
+      { $addFields: { __count: countExpr } },
+      { $match: { __count: { $gt: 0 } } },
+      {
+        $facet: {
+          rows: [{ $sort: { __count: -1, Date: -1, _id: -1 } }, { $limit: maxRows }],
+          product: groupBy(null),
+          day: groupBy('$Date'),
+          worker: groupBy('$Worker_Name'),
+          machine: groupBy('$設備'),
+          factory: groupBy('$工場'),
+        },
+      },
+    ], { allowDiskUse: true }).toArray();
+
+    // All defects in the same filter, for "share of all defect loss"
+    const allNg = await collection.aggregate([
+      { $match: baseQuery },
+      { $group: { _id: '$品番', ng: { $sum: { $ifNull: [`$${ngField}`, 0] } } } },
+    ], { allowDiskUse: true }).toArray();
+
+    const product = facet?.product || [];
+    const bansInvolved = [...new Set(product.map((g) => g._id.b).filter(Boolean))];
+    const hinbans = [...new Set([...product.map((g) => g._id.h), ...allNg.map((g) => g._id)].filter(Boolean))];
+
+    const masterDocs = await client.db('Sasaki_Coating_MasterDB').collection('masterDB').find(
+      { $or: [{ 品番: { $in: hinbans } }, { 背番号: { $in: bansInvolved } }] },
+      { projection: { 品番: 1, 背番号: 1, モデル: 1, 品名: 1, pricePerPc: 1 } }
+    ).toArray();
+    const priceOf = (doc) => {
+      const p = parseFloat(doc?.pricePerPc);
+      return Number.isFinite(p) && p > 0 ? p : 0;
+    };
+    const byHinban = new Map(masterDocs.filter((d) => d.品番).map((d) => [d.品番, d]));
+    const byBan = new Map(masterDocs.filter((d) => d.背番号).map((d) => [d.背番号, d]));
+    const priceForHinban = (h) => priceOf(byHinban.get(h));
+
+    const round = (v) => Math.round(v * 100) / 100;
+    // Fold the per-(key, 品番) groups into per-key rows with yen
+    const fold = (list, keyName) => {
+      const out = new Map();
+      for (const g of list || []) {
+        const key = keyName === 'product' ? `${g._id.h ?? ''}__${g._id.b ?? ''}` : (g._id.k ?? '');
+        let row = out.get(key);
+        if (!row) {
+          row = keyName === 'product'
+            ? { key, hinban: g._id.h ?? '', ban: g._id.b ?? '', model: byHinban.get(g._id.h)?.モデル || byBan.get(g._id.b)?.モデル || '', pricePerPc: priceForHinban(g._id.h) }
+            : { key };
+          row.pieces = 0; row.production = 0; row.records = 0; row.loss = 0; row.unpricedPieces = 0;
+          out.set(key, row);
+        }
+        const price = priceForHinban(g._id.h);
+        row.pieces += g.pieces;
+        row.production += g.production;
+        row.records += g.records;
+        if (price > 0) row.loss += g.pieces * price;
+        else row.unpricedPieces += g.pieces;
+      }
+      return [...out.values()]
+        .map((r) => ({ ...r, loss: round(r.loss), rate: r.production > 0 ? round((r.pieces / r.production) * 100) : null }))
+        .sort((a, b) => b.pieces - a.pieces || String(a.key).localeCompare(String(b.key)));
+    };
+
+    const groups = {
+      product: fold(product, 'product'),
+      day: fold(facet?.day, 'day').sort((a, b) => String(a.key).localeCompare(String(b.key))),
+      worker: fold(facet?.worker, 'worker'),
+      machine: fold(facet?.machine, 'machine'),
+      factory: fold(facet?.factory, 'factory'),
+    };
+
+    const pieces = groups.product.reduce((s, r) => s + r.pieces, 0);
+    const records = groups.product.reduce((s, r) => s + r.records, 0);
+    const production = groups.product.reduce((s, r) => s + r.production, 0);
+    const loss = round(groups.product.reduce((s, r) => s + r.loss, 0));
+    const unpricedPieces = groups.product.reduce((s, r) => s + r.unpricedPieces, 0);
+    const allDefectLoss = round(allNg.reduce((s, g) => s + (Number(g.ng) || 0) * priceForHinban(g._id), 0));
+
+    // Recovery: one figure for the products involved (all defect types), same rules as Financials
+    let recovery = { pieces: 0, yen: 0 };
+    try {
+      const factory = req.body.factoryFilter || undefined;
+      const recDocs = await client.db('submittedDB').collection('recoveryDB')
+        .find(_buildRecoveryQuery({ fromDate: req.body.fromDate, toDate: req.body.toDate, factory })).toArray();
+      const banSet = new Set(bansInvolved);
+      for (const doc of recDocs) {
+        if (!banSet.has(doc.背番号)) continue;
+        const q = _recoveryDocQty(doc);
+        recovery.pieces += q;
+        recovery.yen += q * priceOf(byBan.get(doc.背番号));
+      }
+      recovery.yen = round(recovery.yen);
+    } catch (err) {
+      console.error('analytics-defect-records: recovery lookup failed:', err.message);
+      recovery = null;
+    }
+
+    const rows = (facet?.rows || []).map((doc) => {
+      const price = priceForHinban(doc.品番);
+      const { __count, ...record } = doc;
+      return {
+        record,
+        count: __count,
+        pricePerPc: price,
+        loss: price > 0 ? round(__count * price) : null,
+      };
+    });
+
+    res.json({
+      success: true,
+      collectionName,
+      fields,
+      dynIds,
+      pieces,
+      records,
+      production,
+      loss,
+      unpricedPieces,
+      allDefectLoss,
+      recovery,
+      truncated: records > rows.length,
+      rows,
+      groups,
+    });
+  } catch (error) {
+    console.error('Error in /api/analytics-defect-records:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
  * Get comprehensive analytics data from kensaDB
  * POST /api/analytics-data
  */
@@ -11959,118 +12296,7 @@ app.post('/api/analytics-data', async (req, res) => {
     console.log(`📊 Computing analytics data for: ${collectionName} from ${fromDate} to ${toDate}, Role: ${userRole}`, req.body.factoryFilter ? `Factory: ${req.body.factoryFilter}` : 'All factories');
 
     // Build base query based on user access and date range
-    let baseQuery = {
-      Date: {
-        $gte: fromDate,
-        $lte: toDate
-      }
-    };
-
-    // CRITICAL FIX: Apply factory filter if specified
-    if (req.body.factoryFilter) {
-      baseQuery['工場'] = req.body.factoryFilter;
-      console.log(`🏭 Applied factory filter: ${req.body.factoryFilter}`);
-    } else if (userRole !== 'admin' && userRole !== '部長' && factoryAccess && factoryAccess.length > 0) {
-      // Apply user role restrictions if no specific factory filter is provided
-      baseQuery['工場'] = { $in: factoryAccess };
-      console.log(`🔐 Applied role-based factory restriction: ${factoryAccess.join(', ')}`);
-    }
-
-    // Apply 背番号 (serial number) filter when user has selected specific products
-    if (Array.isArray(bans) && bans.length > 0) {
-      baseQuery['背番号'] = { $in: bans };
-      console.log(`🔖 Applied 背番号 filter: ${bans.length} products`);
-    }
-
-    // Apply 品番 (part number) filter
-    const resolvedPartNumbers = partNumbers || hinbans;
-    if (Array.isArray(resolvedPartNumbers) && resolvedPartNumbers.length > 0) {
-      baseQuery['品番'] = { $in: resolvedPartNumbers };
-      console.log(`🔖 Applied 品番 filter: ${resolvedPartNumbers.length} part numbers`);
-    }
-
-    // Apply モデル (model) filter - resolved via masterDB (submittedDB records don't store モデル directly)
-    if (Array.isArray(models) && models.length > 0) {
-      try {
-        const masterDb = client.db('Sasaki_Coating_MasterDB');
-        const masterDocs = await masterDb.collection('masterDB').find(
-          { モデル: { $in: models } },
-          { projection: { 背番号: 1, 品番: 1, _id: 0 } }
-        ).toArray();
-        const modelBans = [...new Set(masterDocs.map(d => d.背番号).filter(Boolean))];
-        const modelHinbans = [...new Set(masterDocs.map(d => d.品番).filter(Boolean))];
-        console.log(`🔖 Resolved ${models.length} models to ${modelBans.length} 背番号 and ${modelHinbans.length} 品番`);
-        if (modelBans.length > 0) {
-          if (baseQuery['背番号'] && baseQuery['背番号'].$in) {
-            baseQuery['背番号'].$in = baseQuery['背番号'].$in.filter(b => modelBans.includes(b));
-          } else {
-            baseQuery['背番号'] = { $in: modelBans };
-          }
-        } else if (modelHinbans.length > 0) {
-          if (baseQuery['品番'] && baseQuery['品番'].$in) {
-            baseQuery['品番'].$in = baseQuery['品番'].$in.filter(p => modelHinbans.includes(p));
-          } else {
-            baseQuery['品番'] = { $in: modelHinbans };
-          }
-        } else {
-          baseQuery['背番号'] = { $in: ['__NO_MATCH__'] };
-        }
-      } catch (err) {
-        console.error('Failed to resolve models in masterDB:', err);
-      }
-    }
-
-    // Apply advanced filter clauses if provided
-    if (Array.isArray(advancedFilters) && advancedFilters.length > 0) {
-      if (!baseQuery.$and) {
-        baseQuery = { $and: [baseQuery] };
-      }
-      for (const clause of advancedFilters) {
-        if (!clause || typeof clause !== 'object' || Object.keys(clause).length === 0) continue;
-
-        let normalizedClause = { ...clause };
-
-        // 1. Resolve モデル if queried (submittedDB records don't store モデル directly)
-        if ('モデル' in normalizedClause) {
-          try {
-            const masterDb = client.db('Sasaki_Coating_MasterDB');
-            const modelCond = normalizedClause['モデル'];
-            const resolvedModelCond = Array.isArray(modelCond) ? { $in: modelCond } : modelCond;
-            const masterDocs = await masterDb.collection('masterDB').find(
-              { モデル: resolvedModelCond },
-              { projection: { 背番号: 1, 品番: 1, _id: 0 } }
-            ).toArray();
-            const modelBans = [...new Set(masterDocs.map(d => d.背番号).filter(Boolean))];
-            const modelHinbans = [...new Set(masterDocs.map(d => d.品番).filter(Boolean))];
-            if (modelBans.length > 0) {
-              normalizedClause = { 背番号: { $in: modelBans } };
-            } else if (modelHinbans.length > 0) {
-              normalizedClause = { 品番: { $in: modelHinbans } };
-            } else {
-              normalizedClause = { 背番号: '__NO_MATCH__' };
-            }
-          } catch (err) {
-            console.error('Failed to resolve モデル in advanced filter clause:', err);
-          }
-        } else {
-          // 2. Normalize array values for scalar fields: { field: [val] } -> unwrap or { $in: val }
-          for (const key of Object.keys(normalizedClause)) {
-            if (key.startsWith('$')) continue;
-            const val = normalizedClause[key];
-            if (Array.isArray(val)) {
-              if (val.length === 1) {
-                normalizedClause[key] = val[0];
-              } else if (val.length > 1) {
-                normalizedClause[key] = { $in: val };
-              }
-            }
-          }
-        }
-
-        baseQuery.$and.push(normalizedClause);
-      }
-      console.log(`🔍 Applied ${advancedFilters.length} advanced filter clauses. Query:`, JSON.stringify(baseQuery));
-    }
+    let baseQuery = await buildAnalyticsBaseQuery(req.body);
 
     // Build climate data query (for temperature/humidity)
     let climateQuery = {
