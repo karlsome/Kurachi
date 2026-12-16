@@ -30255,6 +30255,7 @@ const _OZE_BOX_FIELDS = [
   "runId", "背番号", "品番", "モデル", "machines", "factory", "worker", "printedAt", "qtyLabel", "lots", "productionLot",
   "qtyFull", "partial", "sparePieces"
 ];
+const _ozeBoxIdList = (v, n = 100) => Array.from(new Set((Array.isArray(v) ? v : []).map(x => _ozeStr(x && typeof x === "object" ? x.boxId : x, 80)).filter(Boolean))).slice(0, n);
 
 app.post("/api/oze-boxes", async (req, res) => {
   try {
@@ -30293,6 +30294,8 @@ app.post("/api/oze-boxes", async (req, res) => {
     const doc = { boxId: `${key}-B${String(seq).padStart(3, "0")}`, boxUid, seq };
     for (const f of _OZE_BOX_FIELDS) if (body[f] !== undefined) doc[f] = body[f];
     doc.lots = Array.isArray(doc.lots) ? doc.lots : [];
+    // continuous solo kensa: the cutting-label boxes scanned so far, whose pieces went into this new box
+    if (Array.isArray(body.sourceBoxIds) && body.sourceBoxIds.length) doc.sourceBoxIds = _ozeBoxIdList(body.sourceBoxIds);
     doc.createdAt = new Date().toISOString();
     // Traceability chain (additive): what happened to this box, process by process
     doc.stages = [{
@@ -31120,6 +31123,9 @@ async function _ozeInsertKensaRecord(body, extra) {
       uid: _ozeStr(f.Kensa_Group.uid, 80), part: _ozeNum(f.Kensa_Group.part), parts: _ozeNum(f.Kensa_Group.parts),
       link: _ozeStr(f.Kensa_Group.link, 120), machines: _ozeStr(f.Kensa_Group.machines, 120) } } : {}),
     ...(f.Kensa_Handover_From ? { Kensa_Handover_From: f.Kensa_Handover_From } : {}),
+    // continuous solo kensa: the cutting-label boxes (box IDs) this inspection took its pieces from
+    ...(type === "solo" && Array.isArray(f.Source_Boxes) && f.Source_Boxes.length ? { Source_Boxes: f.Source_Boxes.slice(0, 100).map(b => ({
+      boxId: _ozeStr(b && b.boxId, 80), qty: _ozeNum(b && b.qty) })).filter(b => b.boxId) } : {}),
     Lot_Details: Array.isArray(f.Lot_Details) ? f.Lot_Details.slice(0, 50) : undefined,
     Printed_Boxes: Array.isArray(f.Printed_Boxes) ? f.Printed_Boxes.slice(0, 200).map(b => ({
       boxId: _ozeStr(b && b.boxId, 80) || null, qty: _ozeNum(b && b.qty), partial: !!(b && b.partial),
@@ -31221,6 +31227,13 @@ async function _ozeInsertKensaRecord(body, extra) {
         { $set: { "stages.$[s].kensaRecordId": String(result.insertedId) }, $addToSet: { kensaRecordIds: String(result.insertedId) } },
         { arrayFilters: [{ "s.sessionId": sessionId, "s.process": { $in: ["kensa", "saiKensa"] } }] });
     } catch (e) { console.warn("OZE kensa: box link failed", e.message); }
+  }
+  // solo: note on each source box that this inspection used it (the tablet warns when it is scanned again). Best effort.
+  if (Array.isArray(rec.Source_Boxes) && rec.Source_Boxes.length) {
+    try {
+      await boxCol.updateMany({ boxId: { $in: rec.Source_Boxes.map(b => b.boxId) } },
+        { $push: { usedInKensa: { kensaRecordId: String(result.insertedId), sessionId, workers: rec.Worker_Name, at: rec.createdAt, intoBoxIds: boxIds } } });
+    } catch (e) { console.warn("OZE kensa: source box mark failed", e.message); }
   }
   // carried defects taken back on this tablet: lower them in the earlier records of the run (best effort, logged on both)
   if (Array.isArray(f.Carried_Corrections) && f.Carried_Corrections.length && rec.Source_Run_ID && ["inline", "teleport", "dcp"].includes(type)) {

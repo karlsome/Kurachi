@@ -395,6 +395,17 @@
         .boxmode-only, .sai-only { display: none; }
         body.mode-box .boxmode-only { display: block; }
         body.mode-sai .sai-only { display: block; }
+        /* solo (continuous, no cutter): no hand-over, no cutter banners; the total is typed by tapping the first number */
+        body.mode-solo #btnHandover, body.mode-solo #hoNote, body.mode-solo #bnRun, body.mode-solo #bnInfo, body.mode-solo #waitCard { display: none !important; }
+        .num.tap { cursor: pointer; border: 2px dashed var(--brand); }
+        .num.tap:active { transform: scale(0.98); }
+        .solo-prod { display: flex; gap: 14px; align-items: flex-start; }
+        .solo-prod-rows { display: grid; gap: 6px; flex: 1; min-width: 0; }
+        .solo-prod-rows div { display: flex; gap: 12px; align-items: baseline; }
+        .solo-prod-rows .k { color: var(--text-soft); font-weight: 700; font-size: 0.85rem; min-width: 5.5em; }
+        .solo-prod-rows b { font-size: 1.1rem; word-break: break-all; }
+        .solo-src { margin-top: 14px; display: grid; gap: 6px; }
+        .solo-src-head { font-weight: 800; font-size: 0.9rem; } .solo-src-head small { color: var(--text-soft); font-weight: 700; margin-left: 6px; }
         body.mode-box #btnHandover, body.mode-box .inline-spare, body.mode-box #numSpare, body.mode-box #bnRun, body.mode-box #bnInfo { display: none !important; }
         .scanrow { display: flex; gap: 10px; align-items: stretch; }
         .scanrow .btn { flex: 0 0 auto; }
@@ -743,7 +754,7 @@
     <script src="lbx preview.js?v=p1"></script>
     <script src="oze void label.js?v=v5"></script>
     <script src="tablet storage cleanup.js?v=sc1"></script>
-    <script src="Kensa interactive OZE.js?v=33"></script>
+    <script src="Kensa interactive OZE.js?v=34"></script>
 </body>
 
 </html>
