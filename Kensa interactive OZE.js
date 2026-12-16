@@ -124,8 +124,10 @@
     srcTyped: ['検査者入力（タップで変更）', 'typed by the inspector (tap to change)'], srcTap: ['タップして総数を入力', 'tap to type the total'],
     needTotal: ['検査した総数を入力してください', 'Type the total inspected'],
     lblCap: ['収容数', 'Box quantity'],
+    srcSum: ['スキャンしたラベルの合計（タップで変更）', 'sum of the scanned labels (tap to change)'],
+    srcAdded: ['+{0} → 検査総数 {1}', '+{0} → total inspected {1}'], srcOldLabel: ['旧ラベル（ボックスIDなし）', 'Old label (no box ID)'],
     srcBoxes: ['スキャンした切断ラベルの箱', 'Scanned cutting-label boxes'], srcBoxesSum: ['{0}箱 · ラベル合計 {1}', '{0} boxes · label total {1}'],
-    srcNone: ['なし（ボックスID付きの切断ラベルをスキャンすると記録されます）', 'None (scan a cutting label with a box ID to record it)'],
+    srcNone: ['なし（切断ラベルをスキャンすると、箱が記録され検査総数に加算されます）', 'None (each cutting label scanned is recorded and added to the total inspected)'],
     srcDup: ['この箱はスキャン済みです', 'This box is already scanned'],
     srcUsedTitle: ['この箱は別の検査で使用済みです', 'This box was already used in another inspection'],
     srcUsed: ['前回: {0}', 'Last time: {0}'], srcUseAnyway: ['それでも追加', 'Add anyway'],
@@ -435,7 +437,8 @@
     lockScan: 'Leia o produto primeiro', tabProduct: 'Produto', scanProduct: 'Ler o produto', scanProductTitle: 'Leia um 背番号 ou o QR da etiqueta de corte',
     soloHint: 'Leia um 背番号 (kanban) ou o QR da etiqueta de corte', soloLbl: 'Total inspecionado', soloTotalTitle: 'Total inspecionado',
     srcTyped: 'digitado pelo inspetor (toque para mudar)', srcTap: 'toque para digitar o total', needTotal: 'Digite o total inspecionado', lblCap: 'Qtd por caixa',
-    srcBoxes: 'Caixas de corte lidas', srcBoxesSum: '{0} caixas · total das etiquetas {1}', srcNone: 'Nenhuma (leia uma etiqueta de corte com ID de caixa para registrar)',
+    srcSum: 'soma das etiquetas lidas (toque para mudar)', srcAdded: '+{0} → total inspecionado {1}', srcOldLabel: 'Etiqueta antiga (sem ID de caixa)',
+    srcBoxes: 'Caixas de corte lidas', srcBoxesSum: '{0} caixas · total das etiquetas {1}', srcNone: 'Nenhuma (cada etiqueta de corte lida é registrada e somada ao total inspecionado)',
     srcDup: 'Esta caixa já foi lida', srcUsedTitle: 'Esta caixa já foi usada em outra inspeção', srcUsed: 'Última vez: {0}', srcUseAnyway: 'Adicionar assim mesmo',
     changeProduct: 'Trocar produto', changeProductAsk: 'Os defeitos, o total e as caixas lidas serão apagados.',
     lockWorker: 'Escolha o inspetor e toque em Próximo primeiro', lockBox: 'Leia uma caixa primeiro', lockProduct: 'Aguardando o produto do cortador',
@@ -843,9 +846,9 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       return { id: id, jp: d.jp || nm.jp || id, en: d.en || nm.en || '', count: -raw(S.defects[id]) };
     });
   }
-  function srcKey(src) { return src === 'solo' ? 'srcTyped' : src === 'soloWait' ? 'srcTap' : src === 'leader' ? 'srcLeader' : src === 'machine' ? 'srcMachine' : src === 'live' ? 'srcLive' : src === 'dcp' ? 'srcDcp' : src === 'final' ? 'srcFinal' : 'srcWait'; }
+  function srcKey(src) { return src === 'solo' ? 'srcTyped' : src === 'soloSum' ? 'srcSum' : src === 'soloWait' ? 'srcTap' : src === 'leader' ? 'srcLeader' : src === 'machine' ? 'srcMachine' : src === 'live' ? 'srcLive' : src === 'dcp' ? 'srcDcp' : src === 'final' ? 'srcFinal' : 'srcWait'; }
   function receivedInfo() {
-    if (SOLO) return { qty: num(S.soloTotal), whole: num(S.soloTotal), src: num(S.soloTotal) ? 'solo' : 'soloWait' };
+    if (SOLO) return { qty: num(S.soloTotal), whole: num(S.soloTotal), src: !num(S.soloTotal) ? 'soloWait' : (S.sources || []).length && num(S.soloTotal) === sourcesQty() ? 'soloSum' : 'solo' };
     if (MULTI) return multiReceived();
     var off = runOffset();
     // whole = the run's good count from the cutter (DCP), before what earlier parts already took (off).
@@ -2683,8 +2686,8 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       if (SOLO) {
         // no cutter run behind it: the chain starts with 'stock', the cutting-label boxes scanned so far are its sources
         var srcs = S.sources || [];
-        body.sourceBoxIds = srcs.map(function (x) { return x.boxId; });
-        body.lots = srcs.reduce(function (a, x) { return a.concat((x.lots || []).map(function (l) { return { source: 'box', lotNumber: l, sourceBoxId: x.boxId }; })); }, []).concat(body.lots);
+        body.sourceBoxIds = srcs.map(function (x) { return x.boxId; }).filter(Boolean);
+        body.lots = srcs.reduce(function (a, x) { return a.concat((x.lots || []).map(function (l) { return { source: 'box', lotNumber: l, sourceBoxId: x.boxId || null }; })); }, []).concat(body.lots);
         if (!hold) body.legacyStock = true;
       }
       if (hold) {
@@ -2891,6 +2894,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         var doc = await masterByHinban(p.hinban); busy(false);
         if (!doc) return toast(t('unknownPart', p.hinban), 5000);
         seb = doc.背番号; hinban = doc.品番 || p.hinban;
+        src = { boxId: null, qty: num(p.qty), lots: [] };      // old cutting label: no box ID, its quantity still counts
       } else {
         var b = await fetchBox(p.boxId); busy(false);
         if (!b) return toast(t('notFound', p.boxId), 5000);
@@ -2916,7 +2920,14 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       S.背番号 = '';                                   // nothing done yet: the new scan replaces the product
     }
     setProduct(seb, hinban);
-    if (src) S.sources = (S.sources || []).concat([src]);
+    // every cutting label scanned counts up the total inspected (still editable by tapping it)
+    if (src) { S.sources = (S.sources || []).concat([src]); S.soloTotal = num(S.soloTotal) + num(src.qty); toast(t('srcAdded', num(src.qty), num(S.soloTotal)), 2500); }
+    save(); render(); scheduleHeartbeat();
+  }
+  function soloRemoveSource(i) {
+    var x = (S.sources || [])[i]; if (!x) return;
+    S.sources.splice(i, 1);
+    S.soloTotal = Math.max(0, num(S.soloTotal) - num(x.qty));
     save(); render(); scheduleHeartbeat();
   }
   async function soloChangeProduct() {
@@ -2930,7 +2941,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
   }
   async function askSoloTotal() {
     if (!SOLO || !S.背番号) return;
-    var cur = num(S.soloTotal) || sourcesQty() || null;
+    var cur = num(S.soloTotal) || null;
     var v = await keypadAsk(t('soloTotalTitle'), cur);
     if (v == null || v === '') return;
     S.soloTotal = num(v); save(); render(); scheduleHeartbeat();
@@ -2950,7 +2961,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       line('lblCap', S.収容数 ? String(S.収容数) : '') + '</div></div>' +
       '<div class="solo-src"><div class="solo-src-head">' + esc(t('srcBoxes')) + (srcs.length ? ' <small>' + esc(t('srcBoxesSum', srcs.length, sourcesQty())) + '</small>' : '') + '</div>' +
       (srcs.length ? srcs.map(function (x, i) {
-        return '<div class="sprow"><span>' + esc(x.boxId) + '</span><b>' + esc(x.qty) + '</b><button type="button" class="x" data-src="' + i + '" aria-label="remove">✕</button></div>';
+        return '<div class="sprow"><span>' + esc(x.boxId || t('srcOldLabel')) + '</span><b>' + esc(x.qty) + '</b><button type="button" class="x" data-src="' + i + '" aria-label="remove">✕</button></div>';
       }).join('') : '<div class="muted-note">' + esc(t('srcNone')) + '</div>') + '</div>';
   }
   async function dropBox() {
@@ -3352,7 +3363,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       Cycle_Time: good > 0 ? Math.round((mins * 60 / good) * 100) / 100 : 0,
       製造ロット: lotNumbers().join(', '), Comment: S.comment || '', Spare: S.keptStock || 0,
       Kensa_Type: SOLO ? 'solo' : 'inline', Session_ID: S.sessionId, Submit_UID: S.submitUid,
-      Source_Boxes: SOLO ? (S.sources || []).map(function (x) { return { boxId: x.boxId, qty: num(x.qty) }; }) : undefined,
+      Source_Boxes: SOLO ? (S.sources || []).map(function (x) { return { boxId: x.boxId || null, qty: num(x.qty) }; }) : undefined,
       Box_IDs: S.boxes.map(function (b) { return b.boxId; }).filter(Boolean),
       Printed_Boxes: S.boxes.map(function (b) { return { boxId: b.boxId || null, qty: b.qty, partial: !!b.partial, hold: b.hold ? true : undefined, layout: b.layout, at: b.at, reprints: b.reprints || 0 }; }),
       Voided_Boxes: S.voidedBoxes || [],
@@ -3625,7 +3636,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     $('btnBackInline').onclick = backToInline;
     $('btnScan').onclick = async function () { var v = await scanDialog(t(SOLO ? 'scanProductTitle' : 'scanTitle')); if (v) (SOLO ? soloScan : scanBox)(v); };
     $('scanInput').onkeydown = function (e) { if (e.key === 'Enter') { var v = this.value.trim(); this.value = ''; if (v) (SOLO ? soloScan : scanBox)(v); } };
-    $('boxInfo').onclick = function (ev) { var x = ev.target.closest('[data-src]'); if (!x || !SOLO) return; S.sources.splice(+x.getAttribute('data-src'), 1); save(); render(); scheduleHeartbeat(); };
+    $('boxInfo').onclick = function (ev) { var x = ev.target.closest('[data-src]'); if (!x || !SOLO) return; soloRemoveSource(+x.getAttribute('data-src')); };
     $('vReceived').parentNode.onclick = function () { if (SOLO) askSoloTotal(); };
     $('btnDropBox').onclick = dropBox;
     $('btnSpareLot').onclick = function () { addSpareLot(); };

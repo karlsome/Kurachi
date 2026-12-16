@@ -31125,7 +31125,7 @@ async function _ozeInsertKensaRecord(body, extra) {
     ...(f.Kensa_Handover_From ? { Kensa_Handover_From: f.Kensa_Handover_From } : {}),
     // continuous solo kensa: the cutting-label boxes (box IDs) this inspection took its pieces from
     ...(type === "solo" && Array.isArray(f.Source_Boxes) && f.Source_Boxes.length ? { Source_Boxes: f.Source_Boxes.slice(0, 100).map(b => ({
-      boxId: _ozeStr(b && b.boxId, 80), qty: _ozeNum(b && b.qty) })).filter(b => b.boxId) } : {}),
+      boxId: _ozeStr(b && b.boxId, 80) || null, qty: _ozeNum(b && b.qty) })).filter(b => b.boxId || b.qty) } : {}),   // boxId null = old label without a box ID
     Lot_Details: Array.isArray(f.Lot_Details) ? f.Lot_Details.slice(0, 50) : undefined,
     Printed_Boxes: Array.isArray(f.Printed_Boxes) ? f.Printed_Boxes.slice(0, 200).map(b => ({
       boxId: _ozeStr(b && b.boxId, 80) || null, qty: _ozeNum(b && b.qty), partial: !!(b && b.partial),
@@ -31231,7 +31231,7 @@ async function _ozeInsertKensaRecord(body, extra) {
   // solo: note on each source box that this inspection used it (the tablet warns when it is scanned again). Best effort.
   if (Array.isArray(rec.Source_Boxes) && rec.Source_Boxes.length) {
     try {
-      await boxCol.updateMany({ boxId: { $in: rec.Source_Boxes.map(b => b.boxId) } },
+      await boxCol.updateMany({ boxId: { $in: rec.Source_Boxes.map(b => b.boxId).filter(Boolean) } },
         { $push: { usedInKensa: { kensaRecordId: String(result.insertedId), sessionId, workers: rec.Worker_Name, at: rec.createdAt, intoBoxIds: boxIds } } });
     } catch (e) { console.warn("OZE kensa: source box mark failed", e.message); }
   }
