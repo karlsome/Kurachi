@@ -30621,6 +30621,24 @@ function _ozeCover(factory, unit) {
 }
 // open sessions of other units that overlap this one (a 2-machine kensa vs a 4-machine kensa on the same machines)
 const _ozeBoxKind = (k) => k === "solo" || k === "sai";   // box-scanning sessions: no cutter link
+// Solo / sai sessions live here, by session id, NOT in the unit's kensa slot: they have no cutter link, so any number of
+// them may be open on the same machine name (also next to an inline session) and none of them ever blocks another tablet
+// or makes the cutter's tablet think a kensa tablet is linked.
+const _ozeBoxSess = new Map();                 // sessionId -> { sessionId, factory, unit, workers, needsSai, status, kind, startedAt, lastSeen, snapshot }
+const OZE_BOX_SESS_KEEP_MS = 24 * 3600 * 1000; // memory only: a silent session is dropped from the map (Mongo keeps it; it reloads on its next call)
+function _ozeBoxSessFromDoc(doc) {
+  const k = {
+    sessionId: doc.sessionId, factory: doc.factory, unit: doc.unit, workers: doc.workers || [], needsSai: !!doc.needsSai, status: "open",
+    startedAt: doc.startedAt, lastSeen: Date.now(), snapshot: doc.snapshot || null, _persistedAt: Date.now(), kind: doc.kind
+  };
+  _ozeBoxSess.set(k.sessionId, k);
+  return k;
+}
+function _ozeBoxSessPrune(now) {
+  for (const [id, k] of _ozeBoxSess) if (now - (k.lastSeen || 0) > OZE_BOX_SESS_KEEP_MS) _ozeBoxSess.delete(id);
+}
+// what a solo / sai tablet gets back: the unit view (cutter fields unused there) with ITS OWN session as kensa
+const _ozeBoxView = (factory, unit, k) => ({ ..._ozeUnitView(factory, unit), kensa: _ozeKensaView(k), inlineActive: false });
 function _ozeOverlapping(factory, unit) {
   const mine = new Set(_ozeMachinesOf(unit)), out = [];
   for (const [u, x] of (_ozeInline.get(factory) || new Map())) {
@@ -30781,7 +30799,7 @@ async function _ozeLoadKensa(factory, unit) {
   const e = _ozeUnitEntry(factory, unit);
   if (e.kensa && e.kensa.status === "open") return e.kensa;
   if (e._loadedFromDb) return null;
-  const doc = await client.db(DB_NAME).collection("ozeKensaSessionDB").findOne({ factory, unit, status: "open" }, { sort: { startedAt: -1 } });
+  const doc = await client.db(DB_NAME).collection("ozeKensaSessionDB").findOne({ factory, unit, status: "open", kind: { $nin: ["solo", "sai"] } }, { sort: { startedAt: -1 } });
   e._loadedFromDb = true;
   if (!doc) return null;
   e.kensa = {
@@ -30920,8 +30938,56 @@ app.post("/api/oze-kensa/session", async (req, res) => {
     await _ensureOzeKensaIndexes();
     const col = client.db(DB_NAME).collection("ozeKensaSessionDB");
     const e = _ozeUnitEntry(factory, unit);
-    const cur = await _ozeLoadKensa(factory, unit);
     const now = Date.now();
+
+    // ---- solo / sai: own session per tablet, never the unit's slot (no "another tablet is in use", no take-over) ----
+    let box = _ozeBoxSess.get(sessionId) || null;
+    if (!box && (action !== "start" || _ozeBoxKind(b.kind))) {
+      const d = await col.findOne({ sessionId });
+      if (d && _ozeBoxKind(d.kind)) {
+        if (d.status !== "open") return res.status(409).json({ error: "session is closed", closed: true, status: d.status, handover: null });
+        box = _ozeBoxSessFromDoc(d);
+      } else if (d && action === "start" && _ozeBoxKind(b.kind)) {
+        return res.status(409).json({ error: "this session is already closed", closed: true, status: d.status, handover: d.handover || null });
+      }
+    }
+    if (box || (action === "start" && _ozeBoxKind(b.kind))) {
+      if (action === "start") {
+        if (box) {                                         // the same tablet again (reload)
+          box.lastSeen = now;
+          if (snapshot) box.snapshot = snapshot;
+          return res.json(_ozeBoxView(factory, unit, box));
+        }
+        const workers = _ozeWorkers(b.workers);
+        if (!workers.length) return res.status(400).json({ error: "workers is required to start" });
+        const needsSai = await _ozeNeedsSai(workers);
+        const doc = {
+          sessionId, factory, unit, machines: unit.split(","), workers, needsSai, status: "open", kind: b.kind,
+          startedAt: now, lastSeenAt: now, snapshot: snapshot || null, createdAt: new Date(now).toISOString()
+        };
+        await col.insertOne(doc);
+        _ozeBoxSessPrune(now);
+        box = _ozeBoxSessFromDoc(doc);
+        return res.status(201).json(_ozeBoxView(factory, unit, box));
+      }
+      if (action === "heartbeat") {
+        const changed = snapshot !== undefined && JSON.stringify(snapshot) !== JSON.stringify(box.snapshot);
+        box.lastSeen = now;
+        if (changed) box.snapshot = snapshot;
+        if (changed || now - (box._persistedAt || 0) >= OZE_KENSA_PERSIST_MS) {
+          box._persistedAt = now;
+          await col.updateOne({ sessionId, status: "open" }, { $set: changed ? { lastSeenAt: now, snapshot } : { lastSeenAt: now } });
+        }
+        return res.json(_ozeBoxView(factory, unit, box));
+      }
+      // end (reset without submit)
+      _ozeBoxSess.delete(sessionId);
+      const r = await col.updateOne({ sessionId, status: "open" }, { $set: { status: "ended", endedAt: now, endReason: _ozeStr(b.reason, 120) } });
+      if (!r.matchedCount) return res.status(409).json({ error: "session is closed", closed: true });
+      return res.json(_ozeUnitView(factory, unit));
+    }
+
+    const cur = await _ozeLoadKensa(factory, unit);
 
     if (action === "start") {
       if (cur && cur.sessionId !== sessionId) {
@@ -31181,6 +31247,12 @@ app.post("/api/oze-kensa/submit", async (req, res) => {
     await client.connect();
     const b = req.body || {};
     const out = await _ozeInsertKensaRecord(b, { 工場: b.工場 || b.factory });
+    if (out.status === 201 && _ozeBoxKind(b.Kensa_Type)) {
+      // solo / sai: the tablet starts a new session for its next product
+      _ozeBoxSess.delete(String(b.Session_ID || ""));
+      await client.db(DB_NAME).collection("ozeKensaSessionDB").updateOne({ sessionId: b.Session_ID, status: "open", kind: { $in: ["solo", "sai"] } },
+        { $set: { status: "submitted", endedAt: Date.now(), kensaRecordId: String(out.body.insertedId) } });
+    }
     if (out.status === 201 && b.Kensa_Type === "inline") {
       const factory = _ozeStr(b.工場 || b.factory, 40), unit = _ozeUnit(b.machines || b.設備);
       await client.db(DB_NAME).collection("ozeKensaSessionDB").updateOne({ sessionId: b.Session_ID, status: "open" },
