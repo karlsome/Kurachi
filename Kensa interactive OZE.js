@@ -41,11 +41,14 @@
   var MODE_PARAM = (qs.get('mode') || '').trim().toLowerCase();
   var MODE = MODE_PARAM === 'sai' ? 'sai' : MODE_PARAM === 'solo' ? 'solo' : MODE_PARAM === 'inline' ? 'inline'
     : (/検査/.test(MACHINE_PARAM) ? 'solo' : 'inline');
-  // sai = box by box (scan a waiting box, restore it, print its final label).
-  // solo = continuous, like inline but without a cutter: a scan only picks the product, the inspector counts defects,
-  //        types the total inspected, prints labels (new box IDs) like inline and submits once.
-  var SOLO = MODE === 'solo';
-  var BOXMODE = MODE === 'sai';
+  // solo and sai = CONTINUOUS kensa without a cutter: the inspector scans cutting labels (solo) / 再検査待ち labels (sai),
+  //   each label counts up the total inspected under its production lot, defects are counted for the whole inspection,
+  //   labels print like inline (new box IDs) and there is one submit.
+  // SOLO = that continuous flow (both modes); SAI = the sai variant of it.
+  // BOXMODE = the old box-by-box flow (one box at a time, same box ID): no longer used by any mode, its code is kept below.
+  var SAI = MODE === 'sai';
+  var SOLO = MODE === 'solo' || SAI;
+  var BOXMODE = false;
   var NOLINK = MODE !== 'inline';      // solo / sai: no cutter link
   // a kensa link of 3+ cutter machines (e.g. OZNC04,OZNC06,OZNC07,OZNC08 = two DCP tablets): at session start the inspector
   // ticks the machines that are running; the kensa follows every DCP tablet inside them (one lane per tablet) and writes
@@ -60,7 +63,7 @@
     return sel;
   }
   var FROM_INLINE = qs.get('from') === 'inline';   // solo opened with 検査のみで使う on the inline page
-  var LS_KEY = (MODE === 'sai' ? 'ozeKensaSai:' : SOLO ? 'ozeKensaSolo:' : 'ozeKensaInline:') + FACTORY + ':' + UNIT;
+  var LS_KEY = (SAI ? 'ozeKensaSai:' : SOLO ? 'ozeKensaSolo:' : 'ozeKensaInline:') + FACTORY + ':' + UNIT;
   var RECENT_KEY = 'ozeKensaRecentWorkers:' + FACTORY;
   var HEARTBEAT_MS = 20000, POLL_MS = 15000, MAX_WORKERS = 2;
   // no count from the DCP tablet for this long -> a leader may enter received by hand, and a submit is "count pending"
@@ -121,12 +124,23 @@
     scanProductTitle: ['背番号 または 切断ラベルのQRをスキャン', 'Scan a 背番号 or a cutting label QR'],
     soloHint: ['背番号（かんばん）または切断ラベルのQRをスキャンしてください', 'Scan a 背番号 (kanban) or a cutting label QR'],
     soloLbl: ['検査総数', 'Total inspected'], soloTotalTitle: ['検査した総数', 'Total inspected'],
-    srcTyped: ['検査者入力（タップで変更）', 'typed by the inspector (tap to change)'], srcTap: ['タップして総数を入力', 'tap to type the total'],
-    needTotal: ['検査した総数を入力してください', 'Type the total inspected'],
+    srcTap: ['タップしてラベルをスキャン', 'tap to scan labels'],
+    needTotal: ['ラベルをスキャンして検査総数を入れてください', 'Scan labels to count the total inspected'],
     lblCap: ['収容数', 'Box quantity'],
-    srcSum: ['スキャンしたラベルの合計（タップで変更）', 'sum of the scanned labels (tap to change)'],
+    srcSum: ['ロットの合計（タップでスキャン・修正）', 'sum of the lots (tap to scan / edit)'],
+    scanSaiLabel: ['再検査待ちラベルをスキャン', 'Scan a 再検査待ち label'], saiHint: ['再検査待ちの箱ラベルをスキャンしてください', 'Scan the label of a box waiting for re-inspection'],
+    scanCountTitle: ['切断ラベルをスキャン（検査総数に加算）', 'Scan cutting labels (adds to the total)'], scanCountSai: ['再検査待ちラベルをスキャン（検査総数に加算）', 'Scan 再検査待ち labels (adds to the total)'],
+    lotRow: ['ロット別の数', 'Count by lot'], lotUnknown: ['ロット不明', 'no lot'], lotBoxes: ['{0}箱', '{0} boxes'],
+    lotAdded: ['+{0} → ロット {1}: {2} · 検査総数 {3}', '+{0} → lot {1}: {2} · total {3}'],
+    lotAsk: ['ロット（加工日）を入力', 'Type the lot (production date)'], lotNeeded: ['ロットがないため加算していません', 'Not counted: a lot is needed'],
+    lotQtyTitle: ['ロット {0} の数量', 'Quantity for lot {0}'],
+    lotEditBtn: ['ロットを修正・手入力', 'Edit lots / add by hand'], lotEditTitle: ['ロット別の数', 'Count by lot'], lotNone: ['まだ加算されていません', 'Nothing counted yet'],
+    lotAddBtn: ['＋ 手入力で追加', '+ Add by hand'], lotAddSub: ['ロットと数量を入力します', 'Asks the lot, then the quantity'], lotScanBtn: ['ラベルをスキャン', 'Scan labels'],
+    lotMinusTitle: ['ロット {0} から減らす数（現在 {1}）', 'Take off lot {0} (now {1})'], lotMinusOver: ['このロットは {0} しかありません', 'This lot only has {0}'],
+    srcManual: ['手入力', 'Added by hand'], srcMinus: ['修正（マイナス）', 'Correction (minus)'],
+    srcNoneSai: ['なし（再検査待ちラベルをスキャンすると加算されます）', 'None (each 再検査待ち label scanned is added)'],
     srcAdded: ['+{0} → 検査総数 {1}', '+{0} → total inspected {1}'], srcOldLabel: ['旧ラベル（ボックスIDなし）', 'Old label (no box ID)'],
-    srcBoxes: ['スキャンした切断ラベルの箱', 'Scanned cutting-label boxes'], srcBoxesSum: ['{0}箱 · ラベル合計 {1}', '{0} boxes · label total {1}'],
+    srcBoxes: ['加算の履歴', 'What was counted'], srcBoxesSum: ['{0}箱 · ラベル合計 {1}', '{0} boxes · label total {1}'],
     srcNone: ['なし（切断ラベルをスキャンすると、箱が記録され検査総数に加算されます）', 'None (each cutting label scanned is recorded and added to the total inspected)'],
     srcDup: ['この箱はスキャン済みです', 'This box is already scanned'],
     srcUsedTitle: ['この箱は別の検査で使用済みです', 'This box was already used in another inspection'],
@@ -436,9 +450,16 @@
     tabWorker: 'Inspetor', tabBox: 'Caixa', tabKensa: 'Inspeção', tabLabel: 'Etiquetas', tabSubmit: 'Enviar',
     lockScan: 'Leia o produto primeiro', tabProduct: 'Produto', scanProduct: 'Ler o produto', scanProductTitle: 'Leia um 背番号 ou o QR da etiqueta de corte',
     soloHint: 'Leia um 背番号 (kanban) ou o QR da etiqueta de corte', soloLbl: 'Total inspecionado', soloTotalTitle: 'Total inspecionado',
-    srcTyped: 'digitado pelo inspetor (toque para mudar)', srcTap: 'toque para digitar o total', needTotal: 'Digite o total inspecionado', lblCap: 'Qtd por caixa',
-    srcSum: 'soma das etiquetas lidas (toque para mudar)', srcAdded: '+{0} → total inspecionado {1}', srcOldLabel: 'Etiqueta antiga (sem ID de caixa)',
-    srcBoxes: 'Caixas de corte lidas', srcBoxesSum: '{0} caixas · total das etiquetas {1}', srcNone: 'Nenhuma (cada etiqueta de corte lida é registrada e somada ao total inspecionado)',
+    srcTap: 'toque para ler etiquetas', needTotal: 'Leia etiquetas para contar o total inspecionado', lblCap: 'Qtd por caixa',
+    srcSum: 'soma dos lotes (toque para ler / corrigir)', scanSaiLabel: 'Ler etiqueta 再検査待ち', saiHint: 'Leia a etiqueta de uma caixa aguardando reinspeção',
+    scanCountTitle: 'Leia etiquetas de corte (soma ao total)', scanCountSai: 'Leia etiquetas 再検査待ち (soma ao total)',
+    lotRow: 'Contagem por lote', lotUnknown: 'sem lote', lotBoxes: '{0} caixas', lotAdded: '+{0} → lote {1}: {2} · total {3}',
+    lotAsk: 'Digite o lote (data de produção)', lotNeeded: 'Não contado: é preciso um lote', lotQtyTitle: 'Quantidade do lote {0}',
+    lotEditBtn: 'Corrigir lotes / adicionar à mão', lotEditTitle: 'Contagem por lote', lotNone: 'Nada contado ainda',
+    lotAddBtn: '+ Adicionar à mão', lotAddSub: 'Pede o lote e depois a quantidade', lotScanBtn: 'Ler etiquetas',
+    lotMinusTitle: 'Tirar do lote {0} (agora {1})', lotMinusOver: 'Este lote só tem {0}', srcManual: 'Adicionado à mão', srcMinus: 'Correção (menos)',
+    srcNoneSai: 'Nenhuma (cada etiqueta 再検査待ち lida é somada)', srcAdded: '+{0} → total inspecionado {1}', srcOldLabel: 'Etiqueta antiga (sem ID de caixa)',
+    srcBoxes: 'O que foi contado', srcBoxesSum: '{0} caixas · total das etiquetas {1}', srcNone: 'Nenhuma (cada etiqueta de corte lida é registrada e somada ao total inspecionado)',
     srcDup: 'Esta caixa já foi lida', srcUsedTitle: 'Esta caixa já foi usada em outra inspeção', srcUsed: 'Última vez: {0}', srcUseAnyway: 'Adicionar assim mesmo',
     changeProduct: 'Trocar produto', changeProductAsk: 'Os defeitos, o total e as caixas lidas serão apagados.',
     lockWorker: 'Escolha o inspetor e toque em Próximo primeiro', lockBox: 'Leia uma caixa primeiro', lockProduct: 'Aguardando o produto do cortador',
@@ -846,9 +867,9 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       return { id: id, jp: d.jp || nm.jp || id, en: d.en || nm.en || '', count: -raw(S.defects[id]) };
     });
   }
-  function srcKey(src) { return src === 'solo' ? 'srcTyped' : src === 'soloSum' ? 'srcSum' : src === 'soloWait' ? 'srcTap' : src === 'leader' ? 'srcLeader' : src === 'machine' ? 'srcMachine' : src === 'live' ? 'srcLive' : src === 'dcp' ? 'srcDcp' : src === 'final' ? 'srcFinal' : 'srcWait'; }
+  function srcKey(src) { return src === 'soloSum' ? 'srcSum' : src === 'soloWait' ? 'srcTap' : src === 'leader' ? 'srcLeader' : src === 'machine' ? 'srcMachine' : src === 'live' ? 'srcLive' : src === 'dcp' ? 'srcDcp' : src === 'final' ? 'srcFinal' : 'srcWait'; }
   function receivedInfo() {
-    if (SOLO) return { qty: num(S.soloTotal), whole: num(S.soloTotal), src: !num(S.soloTotal) ? 'soloWait' : (S.sources || []).length && num(S.soloTotal) === sourcesQty() ? 'soloSum' : 'solo' };
+    if (SOLO) return { qty: soloTotal(), whole: soloTotal(), src: soloTotal() ? 'soloSum' : 'soloWait' };
     if (MULTI) return multiReceived();
     var off = runOffset();
     // whole = the run's good count from the cutter (DCP), before what earlier parts already took (off).
@@ -922,7 +943,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     });
   }
   function lotNumbers(onlyLane) {
-    if (SOLO) { var sl = []; (S.sources || []).forEach(function (x) { sl = sl.concat(x.lots || []); }); return sl.filter(function (v, i, a) { return v && a.indexOf(v) === i; }); }
+    if (SOLO) return lotGroups().map(function (g) { return g.lot; }).filter(Boolean);     // production lots of the counted labels
     var lots = (S.lastLive && S.lastLive.lots) || [];
     if (MULTI) { lots = []; laneList().forEach(function (x) { if ((!onlyLane || onlyLane === x.u) && x.l.lastLive) lots = lots.concat(x.l.lastLive.lots || []); }); }
     return lots.map(function (l) { return l.lotNumber; }).filter(function (v, i, a) { return v && a.indexOf(v) === i; });
@@ -1364,7 +1385,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         if (!S.sessionAt) S.sessionAt = Date.now();
         if (r.body.adoptedSessionId) adoptSession(r.body);
         if (r.body.handbackForYou) applyHandback(r.body.handbackForYou);
-        if (r.body.kensa) S.needsSai = !!r.body.kensa.needsSai;
+        if (r.body.kensa) S.needsSai = !SAI && !!r.body.kensa.needsSai;   // sai always prints the final label
         save(); showMain(); applyView(r.body); startHeartbeat(); return;
       }
       if (r.status === 409 && r.body.closed) return showClosed(r.body);
@@ -2056,7 +2077,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       row('lblWorker', esc(S.workers.join(', ') || '—') + (S.needsSai ? ' <span class="lay saiPending">' + esc(t('newbie')) + '</span>' : ''),
         '<button type="button" class="row-edit-btn" id="btnWorker">' + esc(t('editBtn')) + '</button>') +
       row('lblMachine', esc(UNIT));
-    if (SOLO && (S.sources || []).length) html += row('srcBoxes', esc(t('srcBoxesSum', S.sources.length, sourcesQty())), edit('box'));
+    if (SOLO && lotGroups().length) html += row('lotRow', lotGroups().map(function (g) { return esc(lotName(g.lot)) + ' <b>' + g.qty + '</b>'; }).join('<br>'), edit('box'));
     if (BOXMODE) {
       var tin = 0, tng = 0, tout = 0, all = {};
       S.boxes.forEach(function (b) {
@@ -2077,7 +2098,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         (spareTotal() || num(S.spareUsed) ? row('spareKpi', esc(t('spareUsedN', num(S.spareUsed))) + (spareTotal() ? ' · ' + esc(t('spareWillUse')) + ' ' + spareTotal() : ''), edit('kensa')) : '') +
         row('sumBoxes', esc(S.boxes.length ? t('labelsSub', goodBoxCount(), boxedQty()) : t('noBoxes')), edit('label'));
       if (!S.背番号) issues.push({ text: t('noProduct'), tab: SOLO ? 'box' : 'kensa' });
-      else if (SOLO && !num(S.soloTotal)) issues.push({ text: t('needTotal'), tab: 'kensa' });
+      else if (SOLO && !soloTotal()) issues.push({ text: t('needTotal'), tab: 'kensa' });
       else if (ngOverInfo()) issues.push({ text: t('ngOver'), tab: 'kensa' });
       if (spareTotal()) issues.push({ text: t('spareNotPrinted', spareTotal()), tab: 'label', warn: true });
     }
@@ -2150,7 +2171,8 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       }
       if (L && L.source !== 'none') { parts.push(t('cutterPieces', L.pieces)); parts.push(t('cutterNg', L.cutterNG)); }
       if (L && L.worker) parts.push(t('cutterWorker', L.worker));
-      if (lotNumbers().length) parts.push(t('lots', lotNumbers().join(', ')));
+      if (SOLO) { if (lotGroups().length) parts.push(lotLine()); }
+      else if (lotNumbers().length) parts.push(t('lots', lotNumbers().join(', ')));
       if (S.needsSai) parts.push(t('newbieNote'));
       if (hasTaken()) parts.push(t('carriedLine', takenQty(), carriedNg()));
       if (num(S.carriedUnboxed)) parts.push(t('carriedUnboxed', num(S.carriedUnboxed)));
@@ -2663,7 +2685,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       if (hold && qty > unboxed()) {
         var goH = await modal(t('holdOver', unboxed()), '', [{ label: t('holdOk'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
         if (!goH) return;
-      } else if (!hold && boxedQty() + qty > boxable() && !(SOLO && !num(S.soloTotal))) {   // solo: boxes may be labelled before the total is typed
+      } else if (!hold && boxedQty() + qty > boxable() && !(SOLO && !soloTotal())) {   // solo / sai: boxes may be labelled before any label is counted
         var go = await modal(t('overGood', boxedQty() + qty - boxable()), '', [{ label: t('printLabel'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
         if (!go) return;
       }
@@ -2679,7 +2701,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         qtyLabel: qty, qtyFull: S.収容数 || null, partial: partial, sparePieces: usePcs, productionLot: S.date || jstDate(),
         lots: ((L.lots) || []).map(function (l) { return { source: 'material', lotNumber: l.lotNumber, machine: l.machine || null }; })
           .concat(useSpare.map(function (x) { return { source: 'spare', lotNumber: x.lotNumber || null, sourceBoxId: x.sourceBoxId || null, qty: x.qty, prodDate: x.prodDate || null }; })),
-        stage: { stageUid: uid('kst'), process: 'kensa', kind: SOLO ? 'solo' : 'inline', workers: S.workers, sessionId: S.sessionId, machine: UNIT,
+        stage: { stageUid: uid('kst'), process: 'kensa', kind: SAI ? 'sai' : SOLO ? 'solo' : 'inline', workers: S.workers, sessionId: S.sessionId, machine: UNIT,
           qtyIn: qty + ngBox - usePcs, ngTotal: ngBox, defects: sinceNg, qtyOut: qty,
           spareAdded: useSpare.map(function (x) { return { lotNumber: x.lotNumber || null, sourceBoxId: x.sourceBoxId || null, qty: x.qty, prodDate: x.prodDate || null }; }) }
       };
@@ -2731,7 +2753,8 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     return new Promise(function (resolve) {
       $('scanTitle').textContent = title; $('scanMsg').textContent = '';
       $('scanSub').textContent = opts.sub || ''; $('scanSub').style.display = opts.sub ? '' : 'none';
-      $('scanTyped').style.display = opts.manual || opts.noTyped ? 'none' : ''; $('scanOk').style.display = opts.manual || opts.noTyped ? 'none' : '';
+      var noTyped = opts.noTyped || (opts.manual && !opts.keepTyped);    // keepTyped: typed field next to the manual button (hand scanners)
+      $('scanTyped').style.display = noTyped ? 'none' : ''; $('scanOk').style.display = noTyped ? 'none' : '';
       $('scanManBtn').style.display = opts.manual ? '' : 'none'; $('scanManBtn').textContent = opts.manual || '';
       var mi = $('scanManual'); mi.value = ''; mi.placeholder = t('scanManualPh');
       $('scanCancel').textContent = t('cancel');
@@ -2874,61 +2897,159 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     save(); render(); scheduleHeartbeat();
     goTab('kensa');
   }
-  /* ---------------- solo: continuous kensa ----------------
-     A scan only tells the product: a 背番号 alone (kanban), an old cutting label 品番,qty, or a new one 品番,qty,boxID.
-     A box ID is kept as a source of this inspection (S.sources -> Source_Boxes in the record); no quantity is asked.
-     The inspector types the total inspected on the 検査 tab (received); labels and submit work like inline. */
-  function sourcesQty() { return (S.sources || []).reduce(function (n, x) { return n + num(x.qty); }, 0); }
-  function soloStarted() { return !!((S.boxes || []).length || ngTotal() > 0 || num(S.soloTotal) || (S.sources || []).length || (S.photos || []).length); }
-  async function soloScan(text) {
+  /* ---------------- solo / sai: continuous kensa ----------------
+     Every count has a lot. S.sources = what was counted: { boxId|null, qty, lot, lots[material], manual? }.
+       - a cutting label with a box ID (sai: a 再検査待ち label): +label qty under the box's production lot (productionLot);
+         the same box ID is counted once;
+       - an old label 品番,qty, or a box without a production lot: the inspector types the lot;
+       - a 背番号 alone (kanban): picks the product; from the total card's scanner it then asks lot + quantity;
+       - the editor (ロットを修正): − takes pieces off a lot (a negative entry), + adds by hand and always asks the lot.
+     Total inspected = the sum of every lot (never typed without one). Labels and submit work like inline. */
+  function sourcesQty() { return (S.sources || []).reduce(function (n, x) { return n + num0(x.qty); }, 0); }
+  function num0(v) { var n = Number(v); return isFinite(n) ? n : 0; }      // sources may hold negative corrections (num() floors at 0)
+  function soloTotal() { return Math.max(0, sourcesQty()); }
+  function lotGroups() {
+    var order = [], by = {};
+    (S.sources || []).forEach(function (x) {
+      var k = String(x.lot || '');
+      if (!by[k]) { by[k] = { lot: k, qty: 0, boxes: 0 }; order.push(k); }
+      by[k].qty += num0(x.qty); if (x.boxId) by[k].boxes++;
+    });
+    return order.map(function (k) { by[k].qty = Math.max(0, by[k].qty); return by[k]; }).filter(function (g) { return g.qty > 0 || g.boxes > 0; });
+  }
+  function lotName(l) { return l || t('lotUnknown'); }
+  function lotLine() { return lotGroups().map(function (g) { return lotName(g.lot) + ' ' + g.qty; }).join('   ·   '); }
+  function lotOfBox(b) { var d = cleanDate(b && b.productionLot); return d || String((b && b.productionLot) || '').trim().slice(0, 40); }
+  function soloStarted() { return !!((S.boxes || []).length || ngTotal() > 0 || (S.sources || []).length || (S.photos || []).length); }
+  async function askLotFor(what) {
+    var v = await askLot(t('lotAsk') + (what ? ' · ' + what : ''));
+    v = String(v == null ? '' : v).trim();
+    return cleanDate(v) || v.slice(0, 40) || null;      // a date typed as 2026-12-16 or 20261216 is the same lot
+  }
+  // opts.count: scanned from the total card (a kanban then also asks lot + quantity). Returns true when something was taken.
+  async function soloScan(text, opts) {
+    opts = opts || {};
     var p = parseScan(text);
-    if (!p) return toast(t('notQr'), 4000);
-    var seb = '', hinban = '', src = null;
+    if (!p) { toast(t('notQr'), 4000); return false; }
+    if (SAI && !p.boxId) { toast(t('saiNeedsId'), 5000); return false; }
+    var seb = '', hinban = '', src = null, needLot = '';
     busy(true, '…');
     try {
       if (p.sebOnly) {
         var md = await masterBySeb(p.seb); busy(false);
-        if (!md) return toast(t('manualSebNo', p.seb), 5000);
+        if (!md) { toast(t('manualSebNo', p.seb), 5000); return false; }
         seb = md.背番号; hinban = md.品番 || '';
       } else if (p.legacy) {
         var doc = await masterByHinban(p.hinban); busy(false);
-        if (!doc) return toast(t('unknownPart', p.hinban), 5000);
+        if (!doc) { toast(t('unknownPart', p.hinban), 5000); return false; }
         seb = doc.背番号; hinban = doc.品番 || p.hinban;
-        src = { boxId: null, qty: num(p.qty), lots: [] };      // old cutting label: no box ID, its quantity still counts
+        src = { boxId: null, qty: num(p.qty), lot: '', lots: [] }; needLot = t('srcOldLabel');     // old cutting label: no box ID, no lot on it
       } else {
         var b = await fetchBox(p.boxId); busy(false);
-        if (!b) return toast(t('notFound', p.boxId), 5000);
-        if (b.factory && b.factory !== FACTORY) return toast(t('otherFactory'), 5000);
-        if (voidedStop(b)) return;
-        if ((S.sources || []).some(function (x) { return x.boxId === b.boxId; })) return toast(t('srcDup'), 4000);
-        var st = b.kensaStatus || 'none';
-        if (st !== 'none') { await modal(statusText(st), '<b>' + esc(b.boxId) + '</b>', [{ label: t('ok'), kind: 'primary', value: true }]); return; }
+        if (!b) { toast(t('notFound', p.boxId), 5000); return false; }
+        if (b.factory && b.factory !== FACTORY) { toast(t('otherFactory'), 5000); return false; }
+        if (voidedStop(b)) return false;
+        if ((S.sources || []).some(function (x) { return x.boxId === b.boxId; })) { toast(t('srcDup'), 4000); return false; }
+        var st = b.kensaStatus || 'none', want = SAI ? 'saiPending' : 'none';
+        if (st !== want) { await modal(statusText(st), '<b>' + esc(b.boxId) + '</b>', [{ label: t('ok'), kind: 'primary', value: true }]); return false; }
         if (Array.isArray(b.usedInKensa) && b.usedInKensa.length) {
           var u = b.usedInKensa[b.usedInKensa.length - 1] || {};
           var go = await modal(t('srcUsedTitle'), '<b>' + esc(b.boxId) + '</b><br>' + esc(t('srcUsed', (u.workers || '?') + ' ' + jstShort(u.at))),
             [{ label: t('srcUseAnyway'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
-          if (!go) return;
+          if (!go) return false;
         }
         seb = b.背番号; hinban = b.品番 || p.hinban || '';
-        src = { boxId: b.boxId, qty: num(b.qtyLabel),
-          lots: (b.lots || []).map(function (l) { return l && l.lotNumber; }).filter(function (v, i, a) { return v && a.indexOf(v) === i; }) };
+        var firstK = (b.stages || []).filter(function (x) { return x.process === 'kensa'; }).pop();
+        src = { boxId: b.boxId, qty: num(b.qtyLabel), lot: lotOfBox(b),
+          lots: (b.lots || []).map(function (l) { return l && l.lotNumber; }).filter(function (v, i, a) { return v && a.indexOf(v) === i; }),
+          firstBy: firstK ? (firstK.workers || []).join(', ') : '' };
+        if (!src.lot) needLot = b.boxId;
       }
-    } catch (e) { busy(false); return toast(t('stageFail', e.message || e), 5000); }
-    if (!seb) return toast(t('notQr'), 4000);
+    } catch (e) { busy(false); toast(t('stageFail', e.message || e), 5000); return false; }
+    if (!seb) { toast(t('notQr'), 4000); return false; }
     if (S.背番号 && S.背番号 !== seb) {
-      if (soloStarted()) return toast(t('otherProduct', seb), 5000);
+      if (soloStarted()) { toast(t('otherProduct', seb), 5000); return false; }
       S.背番号 = '';                                   // nothing done yet: the new scan replaces the product
     }
     setProduct(seb, hinban);
-    // every cutting label scanned counts up the total inspected (still editable by tapping it)
-    if (src) { S.sources = (S.sources || []).concat([src]); S.soloTotal = num(S.soloTotal) + num(src.qty); toast(t('srcAdded', num(src.qty), num(S.soloTotal)), 2500); }
+    save(); render();
+    // kanban from the total card: a hand count, so lot + quantity are asked
+    if (!src && opts.count) { await soloManualAdd(); return true; }
+    if (src && needLot) {
+      var lot = await askLotFor(needLot + ' ' + src.qty);
+      if (!lot) { toast(t('lotNeeded'), 4000); render(); return true; }      // the product stays, nothing is counted
+      src.lot = lot;
+    }
+    if (src) {
+      S.sources = (S.sources || []).concat([src]);
+      var g = lotGroups().filter(function (x) { return x.lot === src.lot; })[0];
+      toast(t('lotAdded', num(src.qty), lotName(src.lot), g ? g.qty : src.qty, soloTotal()), 3000);
+    }
+    save(); render(); scheduleHeartbeat();
+    return true;
+  }
+  // by hand: always a lot first, then the quantity
+  async function soloManualAdd(lotPreset) {
+    if (!S.背番号 || SAI) return;
+    var lot = lotPreset || await askLotFor('');
+    if (!lot) return;
+    var q = num(await keypadAsk(t('lotQtyTitle', lot), null));
+    if (!q) return;
+    S.sources = (S.sources || []).concat([{ boxId: null, qty: q, lot: lot, lots: [], manual: true }]);
+    var g = lotGroups().filter(function (x) { return x.lot === lot; })[0];
+    toast(t('lotAdded', q, lot, g ? g.qty : q, soloTotal()), 3000);
+    save(); render(); scheduleHeartbeat();
+  }
+  async function soloLotMinus(lot) {
+    var g = lotGroups().filter(function (x) { return x.lot === lot; })[0]; if (!g || !g.qty) return;
+    var q = num(await keypadAsk(t('lotMinusTitle', lotName(lot), g.qty), null));
+    if (!q) return;
+    if (q > g.qty) { toast(t('lotMinusOver', g.qty), 4000); return; }
+    S.sources = (S.sources || []).concat([{ boxId: null, qty: -q, lot: lot, lots: [], manual: true }]);
     save(); render(); scheduleHeartbeat();
   }
   function soloRemoveSource(i) {
-    var x = (S.sources || [])[i]; if (!x) return;
+    if (!(S.sources || [])[i]) return;
     S.sources.splice(i, 1);
-    S.soloTotal = Math.max(0, num(S.soloTotal) - num(x.qty));
     save(); render(); scheduleHeartbeat();
+  }
+  // the lot editor: every lot with −; + (solo only) adds by hand and asks the lot
+  function lotEditor() {
+    return new Promise(function (resolve) {
+      var gs = lotGroups();
+      var html = '<div class="lot-ed">' + (gs.length ? gs.map(function (g, i) {
+        return '<div class="lot-ed-row"><span class="lot-ed-name">' + esc(lotName(g.lot)) + (g.boxes ? '<small>' + esc(t('lotBoxes', g.boxes)) + '</small>' : '') + '</span><b>' + g.qty + '</b>' +
+          '<button type="button" class="btn ghost" data-minus="' + i + '"' + (g.qty ? '' : ' disabled') + '>−</button></div>';
+      }).join('') : '<div class="muted-note">' + esc(t('lotNone')) + '</div>') +
+        '<div class="lot-ed-total"><span>' + esc(t('soloLbl')) + '</span><b>' + soloTotal() + '</b></div>' +
+        '<div class="choice">' + (SAI ? '' : '<button type="button" class="btn ghost block" data-v="add"><span>' + esc(t('lotAddBtn')) + '</span><small>' + esc(t('lotAddSub')) + '</small></button>') +
+        '<button type="button" class="btn primary block" data-v="scan" style="justify-content:center">' + esc(t('lotScanBtn')) + '</button>' +
+        '<button type="button" class="btn ghost block" data-v="close">' + esc(t('close')) + '</button></div></div>';
+      $('mdlTitle').textContent = t('lotEditTitle'); $('mdlBody').innerHTML = html; $('mdlBtns').innerHTML = '';
+      $('mdl').classList.add('show');
+      function close() { $('mdl').classList.remove('show'); $('mdlBody').onclick = null; }
+      $('mdlBody').onclick = async function (ev) {
+        var m = ev.target.closest('button[data-minus]'), v = ev.target.closest('button[data-v]');
+        if (m) { close(); await soloLotMinus(gs[+m.getAttribute('data-minus')].lot); resolve(lotEditor()); }
+        else if (v && v.getAttribute('data-v') === 'add') { close(); await soloManualAdd(); resolve(lotEditor()); }
+        else if (v && v.getAttribute('data-v') === 'scan') { close(); resolve(soloCountScan()); }
+        else if (v) { close(); resolve(); }
+      };
+    });
+  }
+  // tap on the total: the scanner opens and stays open, label after label; the button under it opens the lot editor
+  var _countScanOpen = false;
+  async function soloCountScan() {
+    if (!SOLO || !S.背番号 || _countScanOpen) return;
+    _countScanOpen = true;
+    try {
+      for (;;) {
+        var r = await scanDialog(t(SAI ? 'scanCountSai' : 'scanCountTitle'), { sub: lotGroups().length ? lotLine() + '   =   ' + soloTotal() : t('lotNone'), manual: t('lotEditBtn'), keepTyped: true });
+        if (!r) return;
+        if (r.manual) { _countScanOpen = false; return lotEditor(); }
+        await soloScan(r, { count: true });
+      }
+    } finally { _countScanOpen = false; }
   }
   async function soloChangeProduct() {
     if ((S.boxes || []).length) return toast(t('backInlineBusy'), 4000);
@@ -2939,30 +3060,39 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     var keepSession = S.sessionId, at = S.sessionAt;
     clearRun(true); S.sessionId = keepSession; S.sessionAt = at; save(); render(); scheduleHeartbeat();
   }
-  async function askSoloTotal() {
-    if (!SOLO || !S.背番号) return;
-    var cur = num(S.soloTotal) || null;
-    var v = await keypadAsk(t('soloTotalTitle'), cur);
-    if (v == null || v === '') return;
-    S.soloTotal = num(v); save(); render(); scheduleHeartbeat();
-  }
   function renderSoloPart() {
     var bi = $('btnBackInline');
-    if (bi) { bi.style.display = FROM_INLINE ? '' : 'none'; $('btnBackInlineText').textContent = t('backInline'); }
-    $('xTitle').textContent = t('tabProduct'); $('xSub').textContent = t('titleSolo');
-    $('btnScanText').textContent = t('scanProduct'); $('scanInput').placeholder = t('scanPh');
+    if (bi) { bi.style.display = FROM_INLINE && !SAI ? '' : 'none'; $('btnBackInlineText').textContent = t('backInline'); }
+    $('xTitle').textContent = t('tabProduct'); $('xSub').textContent = t(SAI ? 'titleSai' : 'titleSolo');
+    $('btnScanText').textContent = t(SAI ? 'scanSaiLabel' : 'scanProduct'); $('scanInput').placeholder = t('scanPh');
     $('btnDropBox').textContent = t('changeProduct');
     $('btnDropBox').style.display = S.背番号 && !(S.boxes || []).length ? '' : 'none';
-    if (!S.背番号) { $('boxInfo').innerHTML = '<div class="bx-empty">' + esc(t('soloHint')) + '</div>'; return; }
+    if (SAI) {
+      $('qTitle').textContent = t('pendTitle'); $('qSub').textContent = pendLoaded ? String(pend.length) : '';
+      var taken = {}; (S.sources || []).forEach(function (x) { if (x.boxId) taken[x.boxId] = true; });
+      var list = pend.filter(function (x) { return !taken[x.boxId]; });
+      $('pendList').innerHTML = list.length ? list.slice(0, 50).map(function (x) {
+        var k = (x.stages || []).filter(function (st) { return st.process === 'kensa'; }).pop();
+        return '<div class="pdrow" data-box="' + esc(x.boxId) + '"><span>' + esc(x.boxId) + '<br><small>' + esc(x.背番号 || '') +
+          (k ? ' · ' + esc(t('pendBy', (k.workers || []).join(', '))) : '') + '</small></span><b>' + esc(x.qtyLabel) + '</b></div>';
+      }).join('') : '<div class="muted-note">' + esc(pendLoaded ? t('pendNone') : '…') + '</div>';
+    }
+    if (!S.背番号) { $('boxInfo').innerHTML = '<div class="bx-empty">' + esc(t(SAI ? 'saiHint' : 'soloHint')) + '</div>'; return; }
     var line = function (k, v) { return v ? '<div><span class="k">' + esc(t(k)) + '</span><b>' + esc(v) + '</b></div>' : ''; };
-    var srcs = S.sources || [];
+    var srcs = S.sources || [], gs = lotGroups();
     $('boxInfo').innerHTML = '<div class="solo-prod">' + (S.imageURL ? '<img class="prod-info-thumb" src="' + esc(S.imageURL) + '" alt="">' : '') +
       '<div class="solo-prod-rows">' + line('lblSeban', S.背番号) + line('lblHinban', S.品番) + line('lblName', S.productName) + line('lblModel', S.モデル) +
       line('lblCap', S.収容数 ? String(S.収容数) : '') + '</div></div>' +
-      '<div class="solo-src"><div class="solo-src-head">' + esc(t('srcBoxes')) + (srcs.length ? ' <small>' + esc(t('srcBoxesSum', srcs.length, sourcesQty())) + '</small>' : '') + '</div>' +
-      (srcs.length ? srcs.map(function (x, i) {
-        return '<div class="sprow"><span>' + esc(x.boxId || t('srcOldLabel')) + '</span><b>' + esc(x.qty) + '</b><button type="button" class="x" data-src="' + i + '" aria-label="remove">✕</button></div>';
-      }).join('') : '<div class="muted-note">' + esc(t('srcNone')) + '</div>') + '</div>';
+      '<div class="solo-src"><div class="solo-src-head">' + esc(t('lotRow')) + ' <small>' + esc(t('soloLbl')) + ' ' + soloTotal() + '</small>' +
+      '<button type="button" class="btn ghost lot-edit-btn" id="btnLotEdit">' + esc(t('lotEditBtn')) + '</button></div>' +
+      (gs.length ? gs.map(function (g) {
+        return '<div class="sprow lotrow"><span>' + esc(lotName(g.lot)) + (g.boxes ? ' <small>' + esc(t('lotBoxes', g.boxes)) + '</small>' : '') + '</span><b>' + g.qty + '</b></div>';
+      }).join('') : '<div class="muted-note">' + esc(t(SAI ? 'srcNoneSai' : 'srcNone')) + '</div>') + '</div>' +
+      (srcs.length ? '<div class="solo-src"><div class="solo-src-head">' + esc(t('srcBoxes')) + ' <small>' + srcs.length + '</small></div>' + srcs.map(function (x, i) {
+        var q = num0(x.qty);
+        return '<div class="sprow"><span>' + esc(x.boxId || (q < 0 ? t('srcMinus') : x.manual ? t('srcManual') : t('srcOldLabel'))) + ' <small>' + esc(lotName(x.lot)) +
+          (x.firstBy ? ' · ' + esc(t('pendBy', x.firstBy)) : '') + '</small></span><b>' + (q < 0 ? '−' + (-q) : q) + '</b><button type="button" class="x" data-src="' + i + '" aria-label="remove">✕</button></div>';
+      }).join('') + '</div>' : '');
   }
   async function dropBox() {
     if (SOLO) return soloChangeProduct();
@@ -3362,8 +3492,9 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       Process_Quantity: rc.qty, Total: good, Remaining_Quantity: 0, Defects: defectsPayload(), Total_NG: ng, Carried_Corrections: correctionsPayload(),
       Cycle_Time: good > 0 ? Math.round((mins * 60 / good) * 100) / 100 : 0,
       製造ロット: lotNumbers().join(', '), Comment: S.comment || '', Spare: S.keptStock || 0,
-      Kensa_Type: SOLO ? 'solo' : 'inline', Session_ID: S.sessionId, Submit_UID: S.submitUid,
-      Source_Boxes: SOLO ? (S.sources || []).map(function (x) { return { boxId: x.boxId || null, qty: num(x.qty) }; }) : undefined,
+      Kensa_Type: SAI ? 'sai' : SOLO ? 'solo' : 'inline', Session_ID: S.sessionId, Submit_UID: S.submitUid,
+      Source_Boxes: SOLO ? (S.sources || []).filter(function (x) { return num(x.qty) > 0; }).map(function (x) { return { boxId: x.boxId || null, qty: num(x.qty), lot: x.lot || '', manual: x.manual ? true : undefined }; }) : undefined,
+      Lot_Counts: SOLO ? lotGroups().map(function (g) { return { lot: g.lot, qty: g.qty }; }) : undefined,
       Box_IDs: S.boxes.map(function (b) { return b.boxId; }).filter(Boolean),
       Printed_Boxes: S.boxes.map(function (b) { return { boxId: b.boxId || null, qty: b.qty, partial: !!b.partial, hold: b.hold ? true : undefined, layout: b.layout, at: b.at, reprints: b.reprints || 0 }; }),
       Voided_Boxes: S.voidedBoxes || [],
@@ -3420,7 +3551,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
   }
   async function submit() {
     if (!S.背番号) return toast(t('noProduct'));
-    if (SOLO && !num(S.soloTotal)) { toast(t('needTotal'), 4000); goTab('kensa'); return askSoloTotal(); }
+    if (SOLO && !soloTotal()) { toast(t('needTotal'), 4000); goTab('kensa'); return; }
     if (MULTI) return submitMulti();
     await photosReady;
     var lv = view.live;
@@ -3561,6 +3692,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
   }
   // submitted: like Reset, back to the inspector step (every other tab locked); はい starts the next inspection
   function afterSubmit() {
+    if (SAI) loadPending();
     document.querySelectorAll('.tab-panel').forEach(function (p) { p.scrollTop = 0; });
     showWorkerStep();
     storageSweep();
@@ -3636,13 +3768,14 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     $('btnBackInline').onclick = backToInline;
     $('btnScan').onclick = async function () { var v = await scanDialog(t(SOLO ? 'scanProductTitle' : 'scanTitle')); if (v) (SOLO ? soloScan : scanBox)(v); };
     $('scanInput').onkeydown = function (e) { if (e.key === 'Enter') { var v = this.value.trim(); this.value = ''; if (v) (SOLO ? soloScan : scanBox)(v); } };
-    $('boxInfo').onclick = function (ev) { var x = ev.target.closest('[data-src]'); if (!x || !SOLO) return; soloRemoveSource(+x.getAttribute('data-src')); };
-    $('vReceived').parentNode.onclick = function () { if (SOLO) askSoloTotal(); };
+    $('boxInfo').onclick = function (ev) { var x = ev.target.closest('[data-src]'); if (SOLO && ev.target.closest('#btnLotEdit')) return lotEditor();
+      if (!x || !SOLO) return; soloRemoveSource(+x.getAttribute('data-src')); };
+    $('vReceived').parentNode.onclick = function () { if (SOLO) soloCountScan(); };
     $('btnDropBox').onclick = dropBox;
     $('btnSpareLot').onclick = function () { addSpareLot(); };
     $('btnSpareBox').onclick = addSpareBox;
     $('spareList').onclick = function (ev) { var x = ev.target.closest('[data-sp]'); if (x) removeSpare(+x.getAttribute('data-sp')); };
-    $('pendList').onclick = function (ev) { var x = ev.target.closest('[data-box]'); if (x) scanBox(x.getAttribute('data-box')); };
+    $('pendList').onclick = function (ev) { var x = ev.target.closest('[data-box]'); if (x) (SOLO ? soloScan : scanBox)(x.getAttribute('data-box')); };
     $('boxList').onclick = function (ev) { var x = ev.target.closest('[data-rp]'); if (x && BOXMODE) reprintDone(+x.getAttribute('data-rp')); };
     $('btnHandover').onclick = handover;
     $('btnReset').onclick = reset;

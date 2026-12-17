@@ -398,6 +398,17 @@
         /* solo (continuous, no cutter): no hand-over, no cutter banners; the total is typed by tapping the first number */
         body.mode-solo #btnHandover, body.mode-solo #hoNote, body.mode-solo #bnRun, body.mode-solo #bnInfo, body.mode-solo #waitCard { display: none !important; }
         .num.tap { cursor: pointer; border: 2px dashed var(--brand); }
+        body.mode-solo #spareCard { display: none !important; }   /* the old box-by-box sai refill card */
+        .solo-src-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+        .lot-edit-btn { margin-left: auto; padding: 6px 12px; font-size: 0.85rem; }
+        .sprow.lotrow { background: var(--brand-soft); border-color: #bfe6d4; } .sprow.lotrow b { font-size: 1.15rem; color: var(--brand); }
+        .sprow small { color: var(--text-soft); font-weight: 700; }
+        .lot-ed { display: grid; gap: 8px; }
+        .lot-ed-row { display: flex; align-items: center; gap: 12px; border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; font-weight: 800; }
+        .lot-ed-name { flex: 1; min-width: 0; word-break: break-all; } .lot-ed-name small { display: block; color: var(--text-soft); font-weight: 700; font-size: 0.78rem; }
+        .lot-ed-row b { font-size: 1.3rem; font-variant-numeric: tabular-nums; }
+        .lot-ed-row .btn { min-width: 56px; font-size: 1.4rem; font-weight: 900; padding: 6px 0; color: var(--red); border-color: var(--red); }
+        .lot-ed-total { display: flex; justify-content: space-between; align-items: baseline; padding: 6px 12px 10px; font-weight: 800; } .lot-ed-total b { font-size: 1.5rem; }
         .num.tap:active { transform: scale(0.98); }
         .solo-prod { display: flex; gap: 14px; align-items: flex-start; }
         .solo-prod-rows { display: grid; gap: 6px; flex: 1; min-width: 0; }
@@ -754,7 +765,7 @@
     <script src="lbx preview.js?v=p1"></script>
     <script src="oze void label.js?v=v5"></script>
     <script src="tablet storage cleanup.js?v=sc1"></script>
-    <script src="Kensa interactive OZE.js?v=35"></script>
+    <script src="Kensa interactive OZE.js?v=36"></script>
 </body>
 
 </html>

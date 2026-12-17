@@ -30832,7 +30832,8 @@ function _ozeSanitizeStage(raw) {
   const workers = _ozeWorkers(raw.workers || raw.worker);
   const sessionId = _ozeStr(raw.sessionId, 64);
   if (!workers.length || !sessionId) return null;
-  const kind = process === "saiKensa" ? "sai" : (OZE_KENSA_KINDS.includes(raw.kind) && raw.kind !== "sai" ? raw.kind : "solo");
+  // kind 'sai' on a 'kensa' stage = a box printed by the continuous sai kensa (new box ID, always the final label)
+  const kind = process === "saiKensa" ? "sai" : (OZE_KENSA_KINDS.includes(raw.kind) ? raw.kind : "solo");
   return {
     stageUid, process, kind, sessionId, workers, machine: _ozeStr(raw.machine, 40),
     qtyIn: _ozeNum(raw.qtyIn), ngTotal: _ozeNum(raw.ngTotal), defects: _ozeDefects(raw.defects), qtyOut: _ozeNum(raw.qtyOut),
@@ -30857,6 +30858,10 @@ async function _ozeApplyStageRules(stage, box) {
     stage.needsSai = false;
     stage.layout = "hold";
     stage.kensaStatusAfter = "hold";
+  } else if (stage.process === "kensa" && stage.kind === "sai") {
+    stage.needsSai = false;
+    stage.layout = "final";
+    stage.kensaStatusAfter = "done";
   } else if (stage.process === "kensa") {
     stage.needsSai = await _ozeNeedsSai(stage.workers);
     stage.layout = stage.needsSai ? "saiPending" : "final";
@@ -31124,8 +31129,12 @@ async function _ozeInsertKensaRecord(body, extra) {
       link: _ozeStr(f.Kensa_Group.link, 120), machines: _ozeStr(f.Kensa_Group.machines, 120) } } : {}),
     ...(f.Kensa_Handover_From ? { Kensa_Handover_From: f.Kensa_Handover_From } : {}),
     // continuous solo kensa: the cutting-label boxes (box IDs) this inspection took its pieces from
-    ...(type === "solo" && Array.isArray(f.Source_Boxes) && f.Source_Boxes.length ? { Source_Boxes: f.Source_Boxes.slice(0, 100).map(b => ({
-      boxId: _ozeStr(b && b.boxId, 80) || null, qty: _ozeNum(b && b.qty) })).filter(b => b.boxId || b.qty) } : {}),   // boxId null = old label without a box ID
+    // continuous solo / sai kensa: what was counted. Source_Boxes = each label / hand entry with its production lot
+    // (boxId null = old label without a box ID or a hand entry); Lot_Counts = the total inspected per lot (after corrections).
+    ...(["solo", "sai"].includes(type) && Array.isArray(f.Source_Boxes) && f.Source_Boxes.length ? { Source_Boxes: f.Source_Boxes.slice(0, 200).map(b => ({
+      boxId: _ozeStr(b && b.boxId, 80) || null, qty: _ozeNum(b && b.qty), lot: _ozeStr(b && b.lot, 40), ...(b && b.manual ? { manual: true } : {}) })).filter(b => b.boxId || b.qty) } : {}),
+    ...(["solo", "sai"].includes(type) && Array.isArray(f.Lot_Counts) && f.Lot_Counts.length ? { Lot_Counts: f.Lot_Counts.slice(0, 100).map(l => ({
+      lot: _ozeStr(l && l.lot, 40), qty: _ozeNum(l && l.qty) })) } : {}),
     Lot_Details: Array.isArray(f.Lot_Details) ? f.Lot_Details.slice(0, 50) : undefined,
     Printed_Boxes: Array.isArray(f.Printed_Boxes) ? f.Printed_Boxes.slice(0, 200).map(b => ({
       boxId: _ozeStr(b && b.boxId, 80) || null, qty: _ozeNum(b && b.qty), partial: !!(b && b.partial),
@@ -31150,7 +31159,33 @@ async function _ozeInsertKensaRecord(body, extra) {
   if (f.モデル) rec.モデル = _ozeStr(f.モデル, 40);
 
   // sai kensa: the parent kensa records + who missed what (sai NG per box credited to that box's first inspector)
-  if (type === "sai" && boxIds.length) {
+  const saiSources = type === "sai" && Array.isArray(rec.Source_Boxes) ? rec.Source_Boxes.filter(b => b.boxId) : [];
+  if (saiSources.length) {
+    // continuous sai: the NG of the whole re-inspection is shared between the first inspectors of the scanned
+    // 再検査待ち boxes by their pieces (it is not counted box by box any more)
+    const boxes = await boxCol.find({ boxId: { $in: saiSources.map(b => b.boxId) } }).toArray();
+    const qtyOf = new Map(saiSources.map(b => [b.boxId, b.qty]));
+    const parents = new Set(), missed = new Map();
+    for (const box of boxes) {
+      const first = (box.stages || []).filter(s => s.process === "kensa").pop();
+      if (!first) continue;
+      if (first.kensaRecordId) parents.add(String(first.kensaRecordId));
+      const key = (first.workers || []).join(", ");
+      const m = missed.get(key) || { worker: key, kensaRecordId: first.kensaRecordId || null, ng: 0, qty: 0, boxes: [] };
+      m.qty += qtyOf.get(box.boxId) || 0;
+      m.boxes.push(box.boxId);
+      missed.set(key, m);
+    }
+    const list = Array.from(missed.values()), allQty = list.reduce((n, m) => n + m.qty, 0);
+    let left = totalNG;
+    list.sort((a, b) => b.qty - a.qty).forEach((m, i) => {
+      m.ng = i === list.length - 1 ? left : Math.min(left, Math.round(totalNG * (allQty ? m.qty / allQty : 0)));
+      left -= m.ng;
+    });
+    rec.Parent_Kensa_IDs = Array.from(parents);
+    rec.Parent_Kensa_ID = rec.Parent_Kensa_IDs[0] || null;
+    rec.Missed_By = list;
+  } else if (type === "sai" && boxIds.length) {
     const boxes = await boxCol.find({ boxId: { $in: boxIds } }).toArray();
     const parents = new Set(), missed = new Map();
     for (const box of boxes) {
@@ -31229,6 +31264,19 @@ async function _ozeInsertKensaRecord(body, extra) {
     } catch (e) { console.warn("OZE kensa: box link failed", e.message); }
   }
   // solo: note on each source box that this inspection used it (the tablet warns when it is scanned again). Best effort.
+  // continuous sai: the scanned 再検査待ち boxes are re-inspected and repacked into this record's new boxes
+  if (saiSources.length) {
+    try {
+      const at = rec.createdAt;
+      for (const b of saiSources) {
+        await boxCol.updateOne({ boxId: b.boxId, kensaStatus: "saiPending" }, {
+          $set: { kensaStatus: "done", repackedInto: boxIds, repackedAt: at },
+          $push: { stages: { stageUid: `rep_${submitUid}`.slice(0, 64), process: "saiKensa", kind: "sai", sessionId, workers, machine: rec.設備,
+            qtyIn: b.qty, qtyOut: 0, ngTotal: 0, defects: [], repacked: true, kensaRecordId: String(result.insertedId), at } }
+        });
+      }
+    } catch (e) { console.warn("OZE kensa: sai source box update failed", e.message); }
+  }
   if (Array.isArray(rec.Source_Boxes) && rec.Source_Boxes.length) {
     try {
       await boxCol.updateMany({ boxId: { $in: rec.Source_Boxes.map(b => b.boxId).filter(Boolean) } },
