@@ -55,6 +55,17 @@
   // one kensaDB record per cutter run. UNIT / UNIT_MACHINES become the ticked machines; LINK_* stay the link's.
   var LINK_UNIT = UNIT, LINK_MACHINES = UNIT_MACHINES.slice();
   var MULTI = !NOLINK && LINK_MACHINES.length > 2;
+  // PRESS = an inline kensa beside a machine that is NOT a CNC (setsubiDB machineType, the same rule as DCP: CNC only when
+  //   every machine of the link is "CNC"; e.g. OZMANAS). Linked to the press's DCP run like inline (product, run, material
+  //   lots, DCP does not print), but the press sends no count: kensa counts itself. Printing a box adds its good pieces,
+  //   the Total inspected card corrects (+ / -), 製造ロット = today. The DCP tablet offline / not running never stops kensa:
+  //   a warning, a kanban (背番号) scan starts the product, labels get the last material lots the DCP sent.
+  var PRESS_KEY = 'ozeKensaMachineType:' + FACTORY + ':' + UNIT;
+  function pressCached() {
+    try { var c = localStorage.getItem(PRESS_KEY); if (c === 'press') return true; if (c === 'CNC') return false; } catch (e) { }
+    return UNIT_MACHINES.length > 0 && UNIT_MACHINES.every(function (m) { return m === 'OZMANAS' || m === 'KUNTAI'; });   // before any answer: DCP's name rule
+  }
+  var PRESS = MODE === 'inline' && !MULTI && pressCached();
   function setSelection(list) {
     var sel = (list || []).map(function (m) { return String(m || '').trim().toUpperCase(); })
       .filter(function (m, i, a) { return m && LINK_MACHINES.indexOf(m) >= 0 && a.indexOf(m) === i; }).sort();
@@ -136,6 +147,22 @@
     lotAsk: ['製造ロット（加工日 例: 20261216）を入力', 'Type the lot = cutting date (e.g. 20261216)'],
     lotBadDate: ['製造ロットは加工日です（例: 20261216）', 'The lot is the cutting date (e.g. 20261216)'], lotNeeded: ['ロットがないため加算していません', 'Not counted: a lot is needed'],
     lotQtyTitle: ['数量を入力', 'Enter the quantity'],
+    srcKensa: ['検査で数えた数（ラベル＋修正）', 'counted at kensa (labels + corrections)'],
+    pressOffline: ['{0} の切断タブレットがオフライン、または稼働していません。検査はそのまま続けられます（ラベルには最後の材料ロットが入ります）。', 'The {0} DCP tablet is offline or not running. Kensa can go on (labels get the last material lots it sent).'],
+    pressMoved: ['{0} は別の製品（{1}）に移りました。この検査はそのまま続けられます（材料ロットは前のまま）。', '{0} moved to another product ({1}). This inspection goes on with the last material lots.'],
+    pressNoLots: ['材料ロット不明：切断タブレットからまだ届いていません（このまま印刷・提出できます）', 'Material lots unknown: nothing from the DCP tablet yet (you can still print and submit)'],
+    wcScanT: ['かんばん（背番号）をスキャンして始める', 'Scan a kanban (背番号) to start'],
+    wcScanS: ['切断タブレットを待たずに検査を始めます', 'Start without waiting for the DCP tablet'],
+    pressAdjTitle: ['検査総数を修正', 'Correct the total inspected'],
+    pressAdjSub: ['ラベルを印刷すると箱の良品数が自動で加算されます。ここは修正用です。', 'Printing a label adds the good pieces of the box automatically. This is for corrections.'],
+    pressAdjNow: ['今までの修正: {0} 個', 'Corrections so far: {0}'],
+    pressAdd: ['＋ 数を足す', '+ Add pieces'], pressMinus: ['− 数を引く', '- Remove pieces'],
+    pressAddTitle: ['検査済みで箱に入れていない良品の数', 'Inspected good pieces not in a box'],
+    pressMinusTitle: ['引く数', 'Pieces to remove'], pressMinusOver: ['引けるのは {0} 個までです', 'You can remove at most {0}'],
+    pressLeftTitle: ['箱に入れていない良品はありますか？', 'Any good pieces not in a box?'],
+    pressLeftText: ['検査した良品でラベルを印刷していないものがあれば、その数を入力してください（検査総数に入り、在庫か箱にします）。', 'If inspected good pieces have no label yet, enter how many (they go into the total, then into a box or 在庫).'],
+    pressLeftNone: ['ありません', 'None'], pressLeftEnter: ['数を入力', 'Enter quantity'],
+    zeroTitle: ['検査総数が 0 です', 'The total inspected is 0'], zeroText: ['このまま提出しますか？', 'Submit anyway?'],
     scanCountSub: ['切断ラベルのQRコードをカメラに向けてください（新しいラベルも旧ラベルも可）', 'Point the camera at the QR code on the cutting label (new or old label)'],
     scanCountSubSai: ['再検査待ちラベルのQRコードをカメラに向けてください', 'Point the camera at the QR code on the 再検査待ち label'],
     lotEditBtn: ['ロットを修正・手入力', 'Edit lots / add by hand'], lotEditTitle: ['ロット別の数', 'Count by lot'], lotNone: ['まだ加算されていません', 'Nothing counted yet'],
@@ -459,7 +486,18 @@
     scanCountTitle: 'Leia etiquetas de corte (soma ao total)', scanCountSai: 'Leia etiquetas 再検査待ち (soma ao total)',
     tabProgress: 'Progresso', pcsN: '{0} pçs', prMat: 'Lotes de material: {0}',
     lotRow: 'Contagem por lote', lotUnknown: 'sem lote', lotBoxes: '{0} caixas', lotAdded: '+{0} → lote {1}: {2} · total {3}',
-    lotAsk: 'Digite o lote = data do corte (ex.: 20261216)', lotBadDate: 'O lote é a data do corte (ex.: 20261216)', lotNeeded: 'Não contado: é preciso um lote', lotQtyTitle: 'Digite a quantidade', scanCountSub: 'Aponte a câmera para o QR da etiqueta de corte (nova ou antiga)', scanCountSubSai: 'Aponte a câmera para o QR da etiqueta 再検査待ち',
+    lotAsk: 'Digite o lote = data do corte (ex.: 20261216)', lotBadDate: 'O lote é a data do corte (ex.: 20261216)', lotNeeded: 'Não contado: é preciso um lote', lotQtyTitle: 'Digite a quantidade',
+    srcKensa: 'contado na inspeção (etiquetas + correções)',
+    pressOffline: 'O tablet DCP de {0} está offline ou parado. A inspeção continua (as etiquetas recebem os últimos lotes de material).',
+    pressMoved: '{0} passou para outro produto ({1}). Esta inspeção continua com os últimos lotes de material.',
+    pressNoLots: 'Lotes de material desconhecidos: nada do tablet DCP ainda (pode imprimir e enviar)',
+    wcScanT: 'Ler um kanban (背番号) para começar', wcScanS: 'Começar sem esperar o tablet DCP',
+    pressAdjTitle: 'Corrigir o total inspecionado', pressAdjSub: 'Imprimir uma etiqueta soma as peças boas da caixa. Isto é para correções.',
+    pressAdjNow: 'Correções até agora: {0}', pressAdd: '+ Somar peças', pressMinus: '- Tirar peças',
+    pressAddTitle: 'Peças boas inspecionadas fora de caixa', pressMinusTitle: 'Peças a tirar', pressMinusOver: 'Pode tirar no máximo {0}',
+    pressLeftTitle: 'Há peças boas fora de caixa?', pressLeftText: 'Se peças boas inspecionadas ainda não têm etiqueta, digite quantas (entram no total, depois em caixa ou 在庫).',
+    pressLeftNone: 'Nenhuma', pressLeftEnter: 'Digitar quantidade',
+    zeroTitle: 'O total inspecionado é 0', zeroText: 'Enviar mesmo assim?', scanCountSub: 'Aponte a câmera para o QR da etiqueta de corte (nova ou antiga)', scanCountSubSai: 'Aponte a câmera para o QR da etiqueta 再検査待ち',
     lotEditBtn: 'Corrigir lotes / adicionar à mão', lotEditTitle: 'Contagem por lote', lotNone: 'Nada contado ainda',
     lotAddBtn: '+ Adicionar à mão', lotAddSub: 'Pede a quantidade e depois o lote', lotScanBtn: 'Ler etiquetas',
     lotMinusTitle: 'Tirar do lote {0} (agora {1})', lotMinusOver: 'Este lote só tem {0}', srcManual: 'Adicionado à mão', srcMinus: 'Correção (menos)',
@@ -804,15 +842,15 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     if (S.finalPress) return 0;
     return Date.now() - Math.max(num(S.dcpAt), num(S.sessionAt));
   }
-  function dcpSilent() { return !NOLINK && phase === 'main' && !S.finalPress && dcpSilentMs() >= DCP_SILENT_MS; }
+  function dcpSilent() { return !NOLINK && !PRESS && phase === 'main' && !S.finalPress && dcpSilentMs() >= DCP_SILENT_MS; }
   function manualActive() {
-    var m = S.manualRecv; if (!m || NOLINK || S.finalPress) return false;
+    var m = S.manualRecv; if (!m || NOLINK || PRESS || S.finalPress) return false;
     return !(num(S.dcpAt) > (Date.parse(m.at) || 0));
   }
   // a submit while DCP is silent (or our run is no longer live and not proven submitted): the server finalises received later
   function countPending() {
     if (MULTI) { var rcm = receivedInfo(); return (rcm.lanes || []).some(function (x) { return lanePending(x.u, x.l, x); }); }
-    if (NOLINK || !S.runId || S.finalPress || cutterReset()) return false;
+    if (NOLINK || PRESS || !S.runId || S.finalPress || cutterReset()) return false;     // press: kensa's own count, nothing to wait for
     var src = receivedInfo().src;
     return dcpSilent() || src === 'leader' || src === 'machine' || !liveOurs();
   }
@@ -872,9 +910,10 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       return { id: id, jp: d.jp || nm.jp || id, en: d.en || nm.en || '', count: -raw(S.defects[id]) };
     });
   }
-  function srcKey(src) { return src === 'soloSum' ? 'srcSum' : src === 'soloWait' ? 'srcTap' : src === 'leader' ? 'srcLeader' : src === 'machine' ? 'srcMachine' : src === 'live' ? 'srcLive' : src === 'dcp' ? 'srcDcp' : src === 'final' ? 'srcFinal' : 'srcWait'; }
+  function srcKey(src) { return src === 'soloSum' ? 'srcSum' : src === 'soloWait' ? 'srcTap' : src === 'kensa' ? 'srcKensa' : src === 'leader' ? 'srcLeader' : src === 'machine' ? 'srcMachine' : src === 'live' ? 'srcLive' : src === 'dcp' ? 'srcDcp' : src === 'final' ? 'srcFinal' : 'srcWait'; }
   function receivedInfo() {
     if (SOLO) return { qty: soloTotal(), whole: soloTotal(), src: soloTotal() ? 'soloSum' : 'soloWait' };
+    if (PRESS) { var pq = pressCount(); return { qty: pq, whole: pq, src: 'kensa' }; }
     if (MULTI) return multiReceived();
     var off = runOffset();
     // whole = the run's good count from the cutter (DCP), before what earlier parts already took (off).
@@ -937,6 +976,13 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       if (use !== mc.extra) { mc.extra = use; save(); render(); scheduleHeartbeat(); }
     } finally { mc.busy = false; }
   }
+  // press: total inspected = good pieces in printed boxes (without the spare that went in) + hold + NG + hand corrections
+  function pressAdjTotal() { return (S.pressAdj || []).reduce(function (n, x) { return n + (Number(x.qty) || 0); }, 0); }
+  function pressCount() { return Math.max(0, boxedQty() - num(S.spareUsed) + holdQty() + ngTotal() + pressAdjTotal()); }
+  // the press's DCP tablet sends nothing (offline, or no run on it): kensa goes on, with a warning
+  function pressOffline() { return PRESS && linkOk !== false && (!view.live || Date.now() - num(view.liveAt) > 90000); }
+  // material lots for a label: the last ones the DCP sent for this product (also after its tablet went quiet)
+  function pressBoxLots() { return (S.pressLots || []).slice(); }
   // 保留品 (hold): pieces put in a hold box at kensa. Not good and not NG: received = good + NG + hold.
   function holdBoxes() { return (S.boxes || []).filter(function (b) { return b && b.hold; }); }
   function holdQty() { return holdBoxes().reduce(function (n, b) { return n + num(b.qty); }, 0); }
@@ -949,6 +995,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
   }
   // material lots: inline = what the cutter scanned on DCP (live); solo / sai = the material lots of the scanned boxes
   function materialLots() {
+    if (PRESS) return (S.pressLotsAll || []).slice();
     if (!SOLO) return lotNumbers();
     var out = []; (S.sources || []).forEach(function (x) { out = out.concat(x.lots || []); });
     return out.filter(function (v, i, a) { return v && a.indexOf(v) === i; });
@@ -961,6 +1008,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
   function seizoLot() { return seizoLots()[0] || cleanDate(S.date) || cleanDate(jstDate()); }
   function lotNumbers(onlyLane) {
     if (SOLO) return lotGroups().map(function (g) { return g.lot; }).filter(Boolean);     // production lots of the counted labels
+    if (PRESS) return (S.pressLotsAll || []).slice();
     var lots = (S.lastLive && S.lastLive.lots) || [];
     if (MULTI) { lots = []; laneList().forEach(function (x) { if ((!onlyLane || onlyLane === x.u) && x.l.lastLive) lots = lots.concat(x.l.lastLive.lots || []); }); }
     return lots.map(function (l) { return l.lotNumber; }).filter(function (v, i, a) { return v && a.indexOf(v) === i; });
@@ -1062,6 +1110,8 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     if (!v || v.unit !== UNIT) return;
     if (NOLINK) { view.live = null; view.ended = null; view.kensa = v.kensa || null; view.handover = null; render(); return; }   // solo / sai: no cutter link
     view.live = v.live || null; view.ended = v.ended || null; view.kensa = v.kensa || null; view.handover = v.handover || null;
+    // when the DCP tablet last sent (server stamps): a press kensa warns once it is quiet
+    view.liveAt = view.live ? Date.now() - Math.max(0, num(v.serverNow) && num(view.live.at) ? num(v.serverNow) - num(view.live.at) : 0) : 0;
     // locked because the cutter's tablet holds the kensa: it gave the run back (or no longer holds it) -> continue here
     if (phase === 'locked' && (lockKind === 'handover' || lockKind === 'dcp') && !v.kensa && !BOXMODE &&
         (v.handback || (lockKind === 'dcp' && !v.handover))) {
@@ -1084,7 +1134,8 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     }
     if (phase === 'main' && L) {
       // adopt the cutter's run, unless we already count another product
-      if (!S.runId && L.runId && (!S.背番号 || S.背番号 === L.背番号 || ngTotal() === 0)) S.runId = L.runId;
+      // press: never another product's run once something is done here (the 背番号 may come from a kanban scan)
+      if (!S.runId && L.runId && (!S.背番号 || S.背番号 === L.背番号 || (PRESS ? nothingDone() : ngTotal() === 0))) S.runId = L.runId;
       var ours = S.runId ? L.runId === S.runId : (!S.背番号 || S.背番号 === L.背番号);
       if (ours) {
         var had = manualActive();
@@ -1096,6 +1147,15 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         if (had && !manualActive()) toast(t('dcpBack'), 5000);
       }
       save();
+    }
+    // press: material lots of every DCP run of OUR product (its next run of the same 背番号 too); the last ones go on the labels
+    if (PRESS && phase === 'main' && L && S.背番号 && L.背番号 === S.背番号) {
+      var ln = (L.lots || []).map(function (l) { return l && l.lotNumber; }).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
+      var chg = false;
+      if (ln.length && JSON.stringify(ln) !== JSON.stringify(S.pressLots || [])) { S.pressLots = ln; chg = true; }
+      ln.forEach(function (x) { S.pressLotsAll = S.pressLotsAll || []; if (S.pressLotsAll.indexOf(x) < 0) { S.pressLotsAll.push(x); chg = true; } });
+      if (L.runId && (S.pressRuns || []).indexOf(L.runId) < 0) { S.pressRuns = (S.pressRuns || []).concat([L.runId]).slice(-20); chg = true; }
+      if (chg) save();
     }
     // the cutter's run was reset before anything happened here (e.g. DCP reloaded mid-scan and starts again at Step 1):
     // release the product and wait for the cutter again. With work done here it stays (banner: the cutter reset).
@@ -2182,6 +2242,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       $('vSrc').textContent = t(srcKey(rc.src));
       $('vSrc').classList.toggle('est', rc.src === 'machine');
       if (SOLO) { $('lReceived').textContent = t('soloLbl'); $('vReceived').parentNode.classList.add('tap'); }
+      if (PRESS) { $('lReceived').textContent = t('soloLbl'); $('vReceived').parentNode.classList.toggle('tap', !!S.背番号); }
       var L = S.lastLive, parts = [];
       if (MULTI) {
         laneList().forEach(function (x) { var LL = x.l.lastLive; if (LL && LL.source !== 'none') parts.push(t('laneLine', x.u, LL.pieces, LL.cutterNG) + (LL.worker ? ' (' + LL.worker + ')' : '')); });
@@ -2212,6 +2273,12 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         msg = msgs.join(' / '); kind = allOk ? 'ok' : 'warn';
         live = null;
       }
+      else if (PRESS) {
+        // press: the DCP tablet never stops kensa. Its next run of the same product just brings new lots (no banner).
+        if (live && S.背番号 && live.背番号 && live.背番号 !== S.背番号) msg = t('pressMoved', UNIT, live.背番号);
+        else if (pressOffline()) msg = t('pressOffline', UNIT);
+        else if (S.背番号 && !materialLots().length) msg = t('pressNoLots');
+      }
       else if (S.runId && live && live.runId && live.runId !== S.runId) msg = t('runChanged', live.背番号 || '?');
       else if (!S.runId && live && S.背番号 && live.背番号 && live.背番号 !== S.背番号) msg = t('runChanged', live.背番号);
       else if (S.runId && !live && S.lastLive && cutterReset()) { msg = t('runReset'); kind = 'warn'; }
@@ -2226,7 +2293,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       var man = L && Array.isArray(L.manual) && L.manual.length && (!S.runId || L.runId === S.runId) ? L.manual.join(', ') : '';
       if (MULTI) man = laneList().map(function (x) { var LL = x.l.lastLive; return LL && Array.isArray(LL.manual) ? LL.manual.join(', ') : ''; }).filter(Boolean).join(', ');
       var anyLive = MULTI ? laneList().some(function (x) { return x.l.lastLive && x.l.lastLive.source !== 'none'; }) : !!(L && L.source !== 'none');
-      var bi = $('bnInfo'), info = NOLINK || !S.背番号 || (!MULTI && S.finalPress) ? '' : man ? t('manualMc', man) : !anyLive ? t('noLive') : '';
+      var bi = $('bnInfo'), info = NOLINK || PRESS || !S.背番号 || (!MULTI && S.finalPress) ? '' : man ? t('manualMc', man) : !anyLive ? t('noLive') : '';
       bi.textContent = info; bi.classList.toggle('show', !!info);
     }
     renderWaitCard();
@@ -2706,10 +2773,10 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         return;
       }
       var qty = num(d.qty), hold = d.kind === 'hold', partial = d.kind === 'partial';
-      if (hold && qty > unboxed()) {
+      if (hold && qty > unboxed() && !PRESS) {
         var goH = await modal(t('holdOver', unboxed()), '', [{ label: t('holdOk'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
         if (!goH) return;
-      } else if (!hold && boxedQty() + qty > boxable() && !(SOLO && !soloTotal())) {   // solo / sai: boxes may be labelled before any label is counted
+      } else if (!hold && !PRESS && boxedQty() + qty > boxable() && !(SOLO && !soloTotal())) {   // solo / sai: boxes may be labelled before any label is counted
         var go = await modal(t('overGood', boxedQty() + qty - boxable()), '', [{ label: t('printLabel'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
         if (!go) return;
       }
@@ -2723,7 +2790,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         boxUid: uid('kbox'), runId: (MULTI ? ((laneList()[0] || {}).l || {}).runId : S.runId) || null, 背番号: S.背番号, 品番: S.品番, モデル: S.モデル,
         machines: UNIT_MACHINES, factory: FACTORY, worker: L.worker || '', printedAt: new Date().toISOString(),
         qtyLabel: qty, qtyFull: S.収容数 || null, partial: partial, sparePieces: usePcs, productionLot: S.date || jstDate(),
-        lots: ((L.lots) || []).map(function (l) { return { source: 'material', lotNumber: l.lotNumber, machine: l.machine || null }; })
+        lots: (PRESS ? pressBoxLots().map(function (n) { return { lotNumber: n }; }) : ((L.lots) || [])).map(function (l) { return { source: 'material', lotNumber: l.lotNumber, machine: l.machine || null }; })
           .concat(useSpare.map(function (x) { return { source: 'spare', lotNumber: x.lotNumber || null, sourceBoxId: x.sourceBoxId || null, qty: x.qty, prodDate: x.prodDate || null }; })),
         stage: { stageUid: uid('kst'), process: 'kensa', kind: SAI ? 'sai' : SOLO ? 'solo' : 'inline', workers: S.workers, sessionId: S.sessionId, machine: UNIT,
           qtyIn: qty + ngBox - usePcs, ngTotal: ngBox, defects: sinceNg, qtyOut: qty,
@@ -3418,7 +3485,38 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     $('wcWaitT').textContent = t('wcWait'); $('wcWaitS').textContent = t('wcWaitSub');
     $('wcWaitingT').textContent = t('wcWaiting'); $('wcSwitch').textContent = t('wcSwitch');
     $('wcChoices').style.display = S.waitKeep ? 'none' : '';
+    if ($('wcScan')) { $('wcScan').style.display = PRESS ? '' : 'none'; $('wcScanT').textContent = t('wcScanT'); $('wcScanS').textContent = t('wcScanS'); }
+    if (PRESS && pressOffline()) $('wcSub').textContent = t('pressOffline', UNIT);
     $('wcWaiting').style.display = S.waitKeep ? '' : 'none';
+  }
+  // press: the DCP tablet is offline / not running -> start from a kanban (背番号) or a cutting label
+  async function pressScanStart() {
+    if (!PRESS || S.背番号) return;
+    var r = await scanDialog(t('wcScanT'), { sub: t('wcScanS') });
+    if (!r || typeof r !== 'string') return;
+    var p = parseScan(r), seb = '', hinban = '';
+    if (!p) return toast(t('notQr'), 4000);
+    busy(true, '…');
+    try {
+      if (p.sebOnly) { var md = await masterBySeb(p.seb); if (md) { seb = md.背番号; hinban = md.品番 || ''; } else { busy(false); return toast(t('manualSebNo', p.seb), 5000); } }
+      else if (p.hinban) { var mh = await masterByHinban(p.hinban); if (mh) { seb = mh.背番号; hinban = mh.品番 || p.hinban; } else { busy(false); return toast(t('unknownPart', p.hinban), 5000); } }
+      else { var b = await fetchBox(p.boxId); if (b) { seb = b.背番号; hinban = b.品番 || ''; } else { busy(false); return toast(t('notFound', p.boxId), 5000); } }
+    } catch (e) { busy(false); return toast(t('stageFail', e.message || e), 5000); }
+    busy(false);
+    if (!seb || S.背番号) return;
+    setProduct(seb, hinban); save(); render(); scheduleHeartbeat();
+  }
+  // press: the total = what the labels added; this card only corrects it (+ inspected good pieces not boxed, − a mistake)
+  async function pressAdjust() {
+    if (!PRESS || !S.背番号) return;
+    var v = await modal(t('pressAdjTitle'), esc(t('pressAdjSub')) + (pressAdjTotal() ? '<br><br>' + esc(t('pressAdjNow', (pressAdjTotal() > 0 ? '+' : '') + pressAdjTotal())) : ''),
+      [{ label: t('pressAdd'), kind: 'primary', value: 'add' }, { label: t('pressMinus'), value: 'minus' }, { label: t('cancel'), value: false }]);
+    if (!v) return;
+    var q = num(await keypadAsk(t(v === 'add' ? 'pressAddTitle' : 'pressMinusTitle'), null));
+    if (!q) return;
+    if (v === 'minus') { var can = goodQty(); if (q > can) return toast(t('pressMinusOver', can), 4000); q = -q; }
+    S.pressAdj = (S.pressAdj || []).concat([{ qty: q, at: jstHM() }]);
+    save(); render(); scheduleHeartbeat();
   }
   // picker's 5th option: solo kensa for this link (same inspectors, this link's printer); its 「インライン検査に戻る」 comes back here
   async function openSolo() {
@@ -3573,6 +3671,10 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       Hold_Qty: holdQty(), Hold_Boxes: holdPayload(),
       Source_Run_ID: S.runId || null, Source_Press_ID: (S.finalPress && S.finalPress.id) || null,
       Received_Source: rc.src, Received_Pending: countPending(),
+      // press: every DCP run of this product the kensa followed, hand corrections, and no lot from the DCP at all
+      Source_Run_IDs: PRESS && (S.pressRuns || []).length ? S.pressRuns.slice() : undefined,
+      Count_Adjustments: PRESS && (S.pressAdj || []).length ? S.pressAdj.slice() : undefined,
+      Material_Lots_Unknown: PRESS && !materialLots().length ? true : undefined,
       Received_Manual: rc.src === 'leader' && S.manualRecv ? S.manualRecv : null
     };
     if (S.photos.length) body.images = photoImages(body);
@@ -3621,17 +3723,39 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       toast(t('hoFail', (r.body && r.body.error) || r.status), 6000);
     } catch (e) { busy(false); toast(t('hoFail', e.message || e), 6000); }
   }
+  // nothing stops a submit (inline, solo, sai, press): a doubtful number is a warning with 「このまま提出」
+  async function warnNgOver() {
+    var o = ngOverInfo(); if (!o) return false;
+    var go = await modal(t('ngOver'), esc(t('ngOverText', o.ng, o.have, o.spare)), [{ label: t('back'), kind: 'primary', value: false }, { label: t('submitAnyway'), kind: 'danger', value: true }]);
+    if (!go) { goTab('kensa'); return true; }
+    return false;
+  }
+  async function warnZero() {
+    if (receivedInfo().qty > 0) return false;
+    var go = await modal(t('zeroTitle'), esc(t('zeroText')), [{ label: t('back'), kind: 'primary', value: false }, { label: t('submitAnyway'), kind: 'danger', value: true }]);
+    return !go;
+  }
   async function submit() {
     if (!S.背番号) return toast(t('noProduct'));
-    if (SOLO && !soloTotal()) { toast(t('needTotal'), 4000); goTab('kensa'); return; }
     if (MULTI) return submitMulti();
     await photosReady;
     var lv = view.live;
     if (S.runId && !S.finalPress && !cutterReset() && (!lv || (lv.runId && lv.runId !== S.runId))) { busy(true, t('saving')); await fetchFinalPress(true); busy(false); }
-    if (await blockNgOver()) return;
+    if (await warnNgOver()) return;
+    // press: good pieces inspected but never labelled are not in the count yet -> asked, then like inline (print / 在庫)
+    if (PRESS) {
+      var pl = await modal(t('pressLeftTitle'), esc(t('pressLeftText')), [{ label: t('pressLeftNone'), kind: 'primary', value: 'none' }, { label: t('pressLeftEnter'), value: 'enter' }, { label: t('back'), value: 'back' }]);
+      if (!pl || pl === 'back') return;
+      if (pl === 'enter') {
+        var plq = num(await keypadAsk(t('pressAddTitle'), null));
+        if (plq) { S.pressAdj = (S.pressAdj || []).concat([{ qty: plq, at: jstHM(), atSubmit: true }]); save(); render(); }
+      }
+    }
+    if (await warnZero()) return;
     var rc = receivedInfo(), ng = ngTotal();
     var live = view.live;
-    if (live && (!S.runId || live.runId === S.runId) && !S.finalPress) {
+    if (PRESS) { /* the press's DCP run going on is normal: kensa counts itself */ }
+    else if (live && (!S.runId || live.runId === S.runId) && !S.finalPress) {
       var go2 = await modal(t('cutterRunning'), '', [{ label: t('yes'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]);
       if (!go2) return;
     } else if (!live && S.runId && S.lastLive && !S.finalPress && !cutterReset()) {
@@ -3641,11 +3765,15 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     // boxes vs good: leftover -> print a partial box or keep it as 在庫; more labelled than good -> warn
     var left = unboxed(), boxed = boxedQty(), good0 = goodQty();
     S.keptStock = 0;
-    if (S.boxes.length && left > 0) {
+    if ((S.boxes.length || PRESS) && left > 0) {
       var v = await modal(t('leftTitle'), esc(t('leftText', good0, left)), [{ label: t('leftPrint', left), kind: 'primary', value: 'print' },
         { label: t('leftKeep'), value: 'keep' }, { label: t('back'), value: 'back' }]);
       if (v === 'back') return;
-      if (v === 'print') { await printBox({ kind: S.収容数 && left >= S.収容数 ? 'full' : 'partial', qty: left }); return; }
+      if (v === 'print') {
+        // press: the printed box counts itself, so the pieces typed for it come off the hand corrections
+        if (PRESS) { S.pressAdj = (S.pressAdj || []).concat([{ qty: -left, at: jstHM(), printedAtSubmit: true }]); save(); }
+        await printBox({ kind: S.収容数 && left >= S.収容数 ? 'full' : 'partial', qty: left }); return;
+      }
       S.keptStock = left; save();
     } else if (boxed > good0) {
       var v2 = await modal(t('overTitle'), esc(t('overText', boxed, good0)), [{ label: t('back'), kind: 'primary', value: false }, { label: t('submitAnyway'), kind: 'danger', value: true }]);
@@ -3684,7 +3812,8 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     await photosReady;
     var need = laneList().filter(function (x) { return !x.l.finalPress && !laneReset(x.u, x.l) && !laneLiveOurs(x.u, x.l); });
     if (need.length) { busy(true, t('saving')); await Promise.all(need.map(function (x) { return fetchFinalPressLane(x.u, true); })); busy(false); }
-    if (await blockNgOver()) return;
+    if (await warnNgOver()) return;
+    if (await warnZero()) return;
     var rc = receivedInfo(), lanes = rc.lanes || [];
     if (lanes.some(function (r) { return laneLiveOurs(r.u, r.l) && !r.l.finalPress; })) {
       if (!(await modal(t('cutterRunning'), '', [{ label: t('yes'), kind: 'primary', value: true }, { label: t('cancel'), value: false }]))) return;
@@ -3842,7 +3971,8 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     $('scanInput').onkeydown = function (e) { if (e.key === 'Enter') { var v = this.value.trim(); this.value = ''; if (v) (SOLO ? soloScan : scanBox)(v); } };
     $('panel-progress').onclick = function (ev) { var x = ev.target.closest('[data-src]'); if (SOLO && ev.target.closest('#btnLotEdit')) return lotEditor();
       if (!x || !SOLO) return; soloRemoveSource(+x.getAttribute('data-src')); };
-    $('vReceived').parentNode.onclick = function () { if (SOLO) soloCountScan(); };
+    $('vReceived').parentNode.onclick = function () { if (SOLO) soloCountScan(); else if (PRESS) pressAdjust(); };
+    if ($('wcScan')) $('wcScan').onclick = pressScanStart;
     $('btnDropBox').onclick = dropBox;
     $('btnSpareLot').onclick = function () { addSpareLot(); };
     $('btnSpareBox').onclick = addSpareBox;
@@ -3874,6 +4004,19 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     setInterval(mcPoll, MC_POLL_MS);
   }
 
+  // press or CNC: setsubiDB machineType like DCP (cached per link, so an offline start keeps the last answer)
+  async function refreshMachineType() {
+    if (MODE !== 'inline' || MULTI || !UNIT_MACHINES.length) return;
+    try {
+      var r = await api('POST', '/queries', { dbName: 'Sasaki_Coating_MasterDB', collectionName: 'setsubiDB', query: {} }, 15000);
+      if (!r.ok || !Array.isArray(r.body)) return;
+      var isCnc = function (m) { return r.body.some(function (x) { return x && !x._archived && String(x.name || '').toUpperCase() === m && String(x.machineType || '').toUpperCase() === 'CNC'; }); };
+      var type = UNIT_MACHINES.every(isCnc) ? 'CNC' : 'press';
+      try { localStorage.setItem(PRESS_KEY, type); } catch (e) { }
+      var was = PRESS; PRESS = type === 'press';
+      if (was !== PRESS) { console.log('[OZE kensa] machine type', UNIT, type); document.body.classList.toggle('mode-press', PRESS); render(); }
+    } catch (e) { console.warn('[OZE kensa] machine type lookup failed, keeping', PRESS ? 'press' : 'CNC', e); }
+  }
   function init() {
     setupTabs();
     wire();
@@ -3887,7 +4030,9 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     document.body.classList.toggle('mode-box', BOXMODE);
     document.body.classList.toggle('mode-solo', SOLO);
     document.body.classList.toggle('mode-sai', MODE === 'sai');
+    document.body.classList.toggle('mode-press', PRESS);
     load();
+    refreshMachineType();
     if (MULTI && S.sel && S.sel.length) setSelection(S.sel);
     if (!S.lanes || typeof S.lanes !== 'object') S.lanes = {};
     if (window.FreyaStorage) window.FreyaStorage.register('kensa:' + LS_KEY);
@@ -3914,7 +4059,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
   }
 
   // for headless tests / debugging
-  window.OZK = { mode: MODE, soloScan: soloScan, scanBox: scanBox, finishBox: finishBox, boxNums: boxNums, loadPending: loadPending, printBox: printBox, printer: printer, state: function () { return S; }, tab: function () { return curTab; }, goTab: goTab, view: function () { return view; }, phase: function () { return phase; }, snapshot: snapshot, render: render };
+  window.OZK = { mode: MODE, press: function () { return PRESS; }, pressAdjust: pressAdjust, pressScanStart: pressScanStart, soloScan: soloScan, scanBox: scanBox, finishBox: finishBox, boxNums: boxNums, loadPending: loadPending, printBox: printBox, printer: printer, state: function () { return S; }, tab: function () { return curTab; }, goTab: goTab, view: function () { return view; }, phase: function () { return phase; }, snapshot: snapshot, render: render };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();

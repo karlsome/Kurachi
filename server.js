@@ -31126,6 +31126,12 @@ async function _ozeInsertKensaRecord(body, extra) {
     Kensa_Handover: f.Kensa_Handover || null,
     ...(f.Received_Pending === true && f.Source_Run_ID ? { Received_Pending: true } : {}),
     ...(f.Received_Source ? { Received_Source: _ozeStr(f.Received_Source, 20) } : {}),
+    // inline kensa beside a press (no machine count): every DCP run of the product it followed, its hand corrections
+    // of the count (labels add the rest), and a flag when the DCP never sent a material lot
+    ...(Array.isArray(f.Source_Run_IDs) && f.Source_Run_IDs.length ? { Source_Run_IDs: f.Source_Run_IDs.slice(0, 20).map(x => _ozeStr(x, 80)).filter(Boolean) } : {}),
+    ...(Array.isArray(f.Count_Adjustments) && f.Count_Adjustments.length ? { Count_Adjustments: f.Count_Adjustments.slice(0, 100).map(x => ({
+      qty: Math.trunc(Number(x && x.qty) || 0), at: _ozeStr(x && x.at, 8), ...(x && x.atSubmit ? { atSubmit: true } : {}), ...(x && x.printedAtSubmit ? { printedAtSubmit: true } : {}) })).filter(x => x.qty) } : {}),
+    ...(f.Material_Lots_Unknown === true ? { Material_Lots_Unknown: true } : {}),
     ...(f.Received_Manual && typeof f.Received_Manual === "object" ? { Received_Manual: {
       qty: _ozeNum(f.Received_Manual.qty), leader: _ozeStr(f.Received_Manual.leader, 60), at: _ozeStr(f.Received_Manual.at, 40), reason: _ozeStr(f.Received_Manual.reason, 120) } } : {}),
     ...(f.Kensa_Handback ? { Kensa_Handback: f.Kensa_Handback } : {}),
