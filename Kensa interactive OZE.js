@@ -130,7 +130,8 @@
     srcSum: ['ロットの合計（タップでスキャン・修正）', 'sum of the lots (tap to scan / edit)'],
     scanSaiLabel: ['再検査待ちラベルをスキャン', 'Scan a 再検査待ち label'], saiHint: ['再検査待ちの箱ラベルをスキャンしてください', 'Scan the label of a box waiting for re-inspection'],
     scanCountTitle: ['切断ラベルをスキャン（検査総数に加算）', 'Scan cutting labels (adds to the total)'], scanCountSai: ['再検査待ちラベルをスキャン（検査総数に加算）', 'Scan 再検査待ち labels (adds to the total)'],
-    lotRow: ['ロット別の数', 'Count by lot'], lotUnknown: ['ロット不明', 'no lot'], lotBoxes: ['{0}箱', '{0} boxes'],
+    tabProgress: ['進捗', 'Progress'], pcsN: ['{0}個', '{0} pcs'], prMat: ['材料ロット: {0}', 'Material lots: {0}'],
+    lotRow: ['製造ロット別の数', 'Count by lot'], lotUnknown: ['ロット不明', 'no lot'], lotBoxes: ['{0}箱', '{0} boxes'],
     lotAdded: ['+{0} → ロット {1}: {2} · 検査総数 {3}', '+{0} → lot {1}: {2} · total {3}'],
     lotAsk: ['製造ロット（加工日 例: 20261216）を入力', 'Type the lot = cutting date (e.g. 20261216)'],
     lotBadDate: ['製造ロットは加工日です（例: 20261216）', 'The lot is the cutting date (e.g. 20261216)'], lotNeeded: ['ロットがないため加算していません', 'Not counted: a lot is needed'],
@@ -456,6 +457,7 @@
     srcTap: 'toque para ler etiquetas', needTotal: 'Leia etiquetas para contar o total inspecionado', lblCap: 'Qtd por caixa',
     srcSum: 'soma dos lotes (toque para ler / corrigir)', scanSaiLabel: 'Ler etiqueta 再検査待ち', saiHint: 'Leia a etiqueta de uma caixa aguardando reinspeção',
     scanCountTitle: 'Leia etiquetas de corte (soma ao total)', scanCountSai: 'Leia etiquetas 再検査待ち (soma ao total)',
+    tabProgress: 'Progresso', pcsN: '{0} pçs', prMat: 'Lotes de material: {0}',
     lotRow: 'Contagem por lote', lotUnknown: 'sem lote', lotBoxes: '{0} caixas', lotAdded: '+{0} → lote {1}: {2} · total {3}',
     lotAsk: 'Digite o lote = data do corte (ex.: 20261216)', lotBadDate: 'O lote é a data do corte (ex.: 20261216)', lotNeeded: 'Não contado: é preciso um lote', lotQtyTitle: 'Digite a quantidade', scanCountSub: 'Aponte a câmera para o QR da etiqueta de corte (nova ou antiga)', scanCountSubSai: 'Aponte a câmera para o QR da etiqueta 再検査待ち',
     lotEditBtn: 'Corrigir lotes / adicionar à mão', lotEditTitle: 'Contagem por lote', lotNone: 'Nada contado ainda',
@@ -1459,7 +1461,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
 
   /* ---------------- progressive tabs ---------------- */
   // inline: 検査者 → 検査 → ラベル → 提出;  solo / sai: 検査者 → 箱 → 検査 → ラベル → 提出
-  var TABS = NOLINK ? ['worker', 'box', 'kensa', 'label', 'images', 'submit'] : ['worker', 'kensa', 'label', 'images', 'submit'];
+  var TABS = NOLINK ? ['worker', 'box', 'kensa', 'progress', 'label', 'images', 'submit'] : ['worker', 'kensa', 'label', 'images', 'submit'];
   var curTab = 'worker';
   function defaultTab() { return BOXMODE ? (S.box ? 'kensa' : 'box') : SOLO ? (S.背番号 ? 'kensa' : 'box') : 'kensa'; }
   // why a tab is locked (text key), '' = open
@@ -1476,6 +1478,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     if (phase !== 'main') return false;
     if (id === 'worker') return S.workers.length > 0;
     if (id === 'box') return SOLO ? !!S.背番号 : !!S.box;
+    if (id === 'progress') return SOLO && soloTotal() > 0;
     if (id === 'label') return S.boxes.length > 0;
     if (id === 'images') return S.photos.length > 0;
     return false;
@@ -1503,7 +1506,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     $('tabPanels').style.transform = 'translate3d(' + (-idx * 100 / TABS.length) + '%, 0, 0)';
     var ind = $('tabInd');
     if (act && act.offsetWidth) { ind.style.left = act.offsetLeft + 'px'; ind.style.width = act.offsetWidth + 'px'; }
-    [['tbWorker', 'tabWorker'], ['tbBox', SOLO ? 'tabProduct' : 'tabBox'], ['tbKensa', 'tabKensa'], ['tbLabel', 'tabLabel'], ['tbImages', 'tabImages'], ['tbSubmit', 'tabSubmit']].forEach(function (p) {
+    [['tbWorker', 'tabWorker'], ['tbBox', SOLO ? 'tabProduct' : 'tabBox'], ['tbKensa', 'tabKensa'], ['tbProgress', 'tabProgress'], ['tbLabel', 'tabLabel'], ['tbImages', 'tabImages'], ['tbSubmit', 'tabSubmit']].forEach(function (p) {
       var el = $(p[0]); if (el) el.textContent = t(p[1]);
     });
   }
@@ -2092,7 +2095,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       row('lblWorker', esc(S.workers.join(', ') || '—') + (S.needsSai ? ' <span class="lay saiPending">' + esc(t('newbie')) + '</span>' : ''),
         '<button type="button" class="row-edit-btn" id="btnWorker">' + esc(t('editBtn')) + '</button>') +
       row('lblMachine', esc(UNIT));
-    if (SOLO && lotGroups().length) html += row('lotRow', lotGroups().map(function (g) { return esc(lotName(g.lot)) + ' <b>' + g.qty + '</b>'; }).join('<br>'), edit('box'));
+    if (SOLO && lotGroups().length) html += row('lotRow', lotGroups().map(function (g) { return esc(lotName(g.lot)) + ' <b>' + g.qty + '</b>'; }).join('<br>'), edit('progress'));
     if (BOXMODE) {
       var tin = 0, tng = 0, tout = 0, all = {};
       S.boxes.forEach(function (b) {
@@ -2168,7 +2171,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     }
     if (BOXMODE) renderBoxPart();
     else {
-      if (SOLO) renderSoloPart();
+      if (SOLO) { renderSoloPart(); renderProgress(); }
       // numbers
       var rc = receivedInfo(), ng = ngTotal();
       renderManualBtn();
@@ -3019,6 +3022,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       src.lot = lot;
     }
     if (src) {
+      src.at = jstHM();
       S.sources = (S.sources || []).concat([src]);
       var g = lotGroups().filter(function (x) { return x.lot === src.lot; })[0];
       toast(t('lotAdded', num(src.qty), lotName(src.lot), g ? g.qty : src.qty, soloTotal()), 3000);
@@ -3033,7 +3037,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     if (!q) return;
     var lot = await askLotFor(String(q));
     if (!lot) { toast(t('lotNeeded'), 4000); return; }
-    S.sources = (S.sources || []).concat([{ boxId: null, qty: q, lot: lot, lots: [], manual: true }]);
+    S.sources = (S.sources || []).concat([{ boxId: null, qty: q, lot: lot, lots: [], manual: true, at: jstHM() }]);
     var g = lotGroups().filter(function (x) { return x.lot === lot; })[0];
     toast(t('lotAdded', q, lot, g ? g.qty : q, soloTotal()), 3000);
     save(); render(); scheduleHeartbeat();
@@ -3043,7 +3047,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     var q = num(await keypadAsk(t('lotMinusTitle', lotName(lot), g.qty), null));
     if (!q) return;
     if (q > g.qty) { toast(t('lotMinusOver', g.qty), 4000); return; }
-    S.sources = (S.sources || []).concat([{ boxId: null, qty: -q, lot: lot, lots: [], manual: true }]);
+    S.sources = (S.sources || []).concat([{ boxId: null, qty: -q, lot: lot, lots: [], manual: true, at: jstHM() }]);
     save(); render(); scheduleHeartbeat();
   }
   function soloRemoveSource(i) {
@@ -3121,20 +3125,31 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     }
     if (!S.背番号) { $('boxInfo').innerHTML = '<div class="bx-empty">' + esc(t(SAI ? 'saiHint' : 'soloHint')) + '</div>'; return; }
     var line = function (k, v) { return v ? '<div><span class="k">' + esc(t(k)) + '</span><b>' + esc(v) + '</b></div>' : ''; };
-    var srcs = S.sources || [], gs = lotGroups();
     $('boxInfo').innerHTML = '<div class="solo-prod">' + (S.imageURL ? '<img class="prod-info-thumb" src="' + esc(S.imageURL) + '" alt="">' : '') +
       '<div class="solo-prod-rows">' + line('lblSeban', S.背番号) + line('lblHinban', S.品番) + line('lblName', S.productName) + line('lblModel', S.モデル) +
-      line('lblCap', S.収容数 ? String(S.収容数) : '') + '</div></div>' +
-      '<div class="solo-src"><div class="solo-src-head">' + esc(t('lotRow')) + ' <small>' + esc(t('soloLbl')) + ' ' + soloTotal() + '</small>' +
-      '<button type="button" class="btn ghost lot-edit-btn" id="btnLotEdit">' + esc(t('lotEditBtn')) + '</button></div>' +
-      (gs.length ? gs.map(function (g) {
-        return '<div class="sprow lotrow"><span>' + esc(lotName(g.lot)) + (g.boxes ? ' <small>' + esc(t('lotBoxes', g.boxes)) + '</small>' : '') + '</span><b>' + g.qty + '</b></div>';
-      }).join('') : '<div class="muted-note">' + esc(t(SAI ? 'srcNoneSai' : 'srcNone')) + '</div>') + '</div>' +
-      (srcs.length ? '<div class="solo-src"><div class="solo-src-head">' + esc(t('srcBoxes')) + ' <small>' + srcs.length + '</small></div>' + srcs.map(function (x, i) {
-        var q = num0(x.qty);
-        return '<div class="sprow"><span>' + esc(x.boxId || (q < 0 ? t('srcMinus') : x.manual ? t('srcManual') : t('srcOldLabel'))) + ' <small>' + esc(lotName(x.lot)) +
-          (x.firstBy ? ' · ' + esc(t('pendBy', x.firstBy)) : '') + '</small></span><b>' + (q < 0 ? '−' + (-q) : q) + '</b><button type="button" class="x" data-src="' + i + '" aria-label="remove">✕</button></div>';
-      }).join('') + '</div>' : '');
+      line('lblCap', S.収容数 ? String(S.収容数) : '') + '</div></div>';
+  }
+  // 進捗 tab (solo / sai): how the total inspected was counted — per 製造ロット, then every scan / hand entry in order
+  function renderProgress() {
+    if (!$('prLots')) return;
+    var srcs = S.sources || [], gs = lotGroups(), total = soloTotal();
+    $('prTitle').textContent = t('tabProgress'); $('prSub').textContent = S.背番号 ? S.背番号 + (S.品番 ? ' / ' + S.品番 : '') : '';
+    $('prTotalLbl').textContent = t('soloLbl'); $('prTotal').textContent = total;
+    $('prLots').innerHTML = '<div class="solo-src-head">' + esc(t('lotRow')) + '</div>' + (gs.length ? gs.map(function (g) {
+      var pct = total ? Math.round(g.qty * 100 / total) : 0;
+      return '<div class="sprow lotrow"><span>' + esc(lotName(g.lot)) + (g.boxes ? ' <small>' + esc(t('lotBoxes', g.boxes)) + '</small>' : '') + '</span>' +
+        '<span class="bar"><i style="width:' + pct + '%"></i></span><b>' + esc(t('pcsN', g.qty)) + '</b></div>';
+    }).join('') : '<div class="muted-note">' + esc(t(SAI ? 'srcNoneSai' : 'srcNone')) + '</div>');
+    var mats = materialLots();
+    $('prMat').textContent = mats.length ? t('prMat', mats.join(', ')) : '';
+    $('btnLotEdit').textContent = t('lotEditBtn');
+    $('prListTitle').textContent = t('srcBoxes'); $('prListSub').textContent = srcs.length ? String(srcs.length) : '';
+    $('prList').innerHTML = srcs.length ? srcs.map(function (x, i) {
+      var q = num0(x.qty);
+      return '<div class="sprow"><span class="when">' + esc(x.at || '') + '</span><span>' + esc(x.boxId || (q < 0 ? t('srcMinus') : x.manual ? t('srcManual') : t('srcOldLabel'))) +
+        ' <small>' + esc(lotName(x.lot)) + (x.firstBy ? ' · ' + esc(t('pendBy', x.firstBy)) : '') + '</small></span><b>' + (q < 0 ? '−' + (-q) : q) +
+        '</b><button type="button" class="x" data-src="' + i + '" aria-label="remove">✕</button></div>';
+    }).reverse().join('') : '<div class="muted-note">' + esc(t('lotNone')) + '</div>';
   }
   async function dropBox() {
     if (SOLO) return soloChangeProduct();
@@ -3812,7 +3827,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     $('btnBackInline').onclick = backToInline;
     $('btnScan').onclick = async function () { var v = await scanDialog(t(SOLO ? 'scanProductTitle' : 'scanTitle')); if (v) (SOLO ? soloScan : scanBox)(v); };
     $('scanInput').onkeydown = function (e) { if (e.key === 'Enter') { var v = this.value.trim(); this.value = ''; if (v) (SOLO ? soloScan : scanBox)(v); } };
-    $('boxInfo').onclick = function (ev) { var x = ev.target.closest('[data-src]'); if (SOLO && ev.target.closest('#btnLotEdit')) return lotEditor();
+    $('panel-progress').onclick = function (ev) { var x = ev.target.closest('[data-src]'); if (SOLO && ev.target.closest('#btnLotEdit')) return lotEditor();
       if (!x || !SOLO) return; soloRemoveSource(+x.getAttribute('data-src')); };
     $('vReceived').parentNode.onclick = function () { if (SOLO) soloCountScan(); };
     $('btnDropBox').onclick = dropBox;
