@@ -3075,7 +3075,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       };
     });
   }
-  // tap on the total: the scanner opens and stays open, label after label; the button under it opens the lot editor
+  // tap on the total: the scanner opens for ONE label (or one manual entry), then closes
   var _countScanOpen = false;
   async function soloCountScan() {
     if (!SOLO || !S.背番号 || _countScanOpen) return;
@@ -3086,8 +3086,10 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         var r = await scanDialog(t(SAI ? 'scanCountSai' : 'scanCountTitle'),
           { sub: lotGroups().length ? lotLine() + '   =   ' + soloTotal() : t(SAI ? 'scanCountSubSai' : 'scanCountSub'), manual: SAI ? '' : t('enterManually'), noTyped: true });
         if (!r) return;
-        if (r.manual) await soloManualAdd();
-        else await soloScan(r, { count: true });
+        // one box at a time: scan -> the scanner closes -> the inspector checks that box -> taps the total for the next one.
+        // Only a refused scan (not a label, wrong product, already counted...) brings the scanner back to try again.
+        if (r.manual) { await soloManualAdd(); return; }
+        if (await soloScan(r, { count: true })) return;
       }
     } finally { _countScanOpen = false; }
   }
