@@ -2964,12 +2964,21 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
   function lotLine() { return lotGroups().map(function (g) { return lotName(g.lot) + ' ' + g.qty; }).join('   ·   '); }
   function lotOfBox(b) { return cleanDate(b && b.productionLot); }      // the box's cutting date, yyyymmdd ('' = unknown: the inspector types it)
   function soloStarted() { return !!((S.boxes || []).length || ngTotal() > 0 || (S.sources || []).length || (S.photos || []).length); }
+  // 製造ロット = the cutting date. 20261216, 2026-12-16 and the short 261216 (= 20261216) are taken.
+  // A typo asks again (the quantity already typed is kept); only Cancel / empty gives up.
+  function lotDate(v) {
+    var d = String(v == null ? '' : v).replace(/[^0-9]/g, '');
+    return cleanDate(d.length === 6 ? '20' + d : d);
+  }
   async function askLotFor(what) {
-    var v = await askLot(t('lotAsk') + (what ? ' · ' + what : ''));
-    v = String(v == null ? '' : v).trim();
-    if (!v) return null;
-    if (!cleanDate(v)) { toast(t('lotBadDate'), 5000); return null; }      // 製造ロット = the cutting date: 20261216 (2026-12-16 is taken too)
-    return cleanDate(v);
+    for (;;) {
+      var v = await askLot(t('lotAsk') + (what ? ' · ' + what : ''));
+      v = String(v == null ? '' : v).trim();
+      if (!v) return null;
+      var d = lotDate(v);
+      if (d) return d;
+      toast(t('lotBadDate'), 5000);
+    }
   }
   // opts.count: scanned from the total card (a kanban then also asks lot + quantity). Returns true when something was taken.
   async function soloScan(text, opts) {
