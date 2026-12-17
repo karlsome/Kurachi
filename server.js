@@ -37090,10 +37090,13 @@ app.post('/api/approvals/edit-document', async (req, res) => {
             const downloadToken = 'masterDBToken69';
             const bucket = admin.storage().bucket();
 
-            // Work on a mutable copy of the image array
-            const currentImages = Array.isArray(doc.materialLabelImages)
-                ? [...doc.materialLabelImages]
-                : [];
+            // Work on a mutable copy of the image array. Old records keep their only photo in 材料ラベル画像
+            // with materialLabelImages [] (or missing): merge it in first so an add does not replace it.
+            const currentImages = [];
+            const addExisting = (u) => { if (typeof u === 'string' && u.trim() && !currentImages.includes(u.trim())) currentImages.push(u.trim()); };
+            if (Array.isArray(doc.materialLabelImages)) doc.materialLabelImages.forEach(addExisting);
+            if (Array.isArray(doc['材料ラベル画像'])) doc['材料ラベル画像'].forEach(addExisting);
+            else addExisting(doc['材料ラベル画像']);
 
             // Process adds and replaces first (need Firebase upload)
             for (const op of pendingImageOps) {
@@ -37136,9 +37139,7 @@ app.post('/api/approvals/edit-document', async (req, res) => {
             // Inject final image state into changes
             changes['materialLabelImages'] = currentImages;
             changes['materialLabelImageCount'] = currentImages.length;
-            if (currentImages.length > 0) {
-                changes['材料ラベル画像'] = currentImages[0];
-            }
+            changes['材料ラベル画像'] = currentImages.length > 0 ? currentImages[0] : '';
         }
 
         const jstNow = new Date(Date.now() + 9 * 60 * 60 * 1000);
