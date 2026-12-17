@@ -651,7 +651,7 @@
       record: {
         品番: hinban() || sebanggo(), 背番号: sebanggo(), モデル: (($('model') || {}).value || '').trim(), Worker_Name: w.join(', '),
         Date: jstDate(), Time_start: (($('KStart Time') || {}).value || '').trim() || hhmm(), Time_end: hhmm(),
-        Defects: dkPayload(), Carried_Corrections: dkCorrections(), 製造ロット: lotList.join(', '), Comment: ''
+        Defects: dkPayload(), Carried_Corrections: dkCorrections(), 製造ロット: jstDate().replace(/-/g, ''), 材料ロット: lotList.join(','), Comment: ''   // 製造ロット = cutting date (yyyymmdd); material lots separately
       }
     };
     givingBack = true;

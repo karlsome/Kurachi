@@ -132,7 +132,8 @@
     scanCountTitle: ['切断ラベルをスキャン（検査総数に加算）', 'Scan cutting labels (adds to the total)'], scanCountSai: ['再検査待ちラベルをスキャン（検査総数に加算）', 'Scan 再検査待ち labels (adds to the total)'],
     lotRow: ['ロット別の数', 'Count by lot'], lotUnknown: ['ロット不明', 'no lot'], lotBoxes: ['{0}箱', '{0} boxes'],
     lotAdded: ['+{0} → ロット {1}: {2} · 検査総数 {3}', '+{0} → lot {1}: {2} · total {3}'],
-    lotAsk: ['ロット（加工日）を入力', 'Type the lot (production date)'], lotNeeded: ['ロットがないため加算していません', 'Not counted: a lot is needed'],
+    lotAsk: ['製造ロット（加工日 例: 20261216）を入力', 'Type the lot = cutting date (e.g. 20261216)'],
+    lotBadDate: ['製造ロットは加工日です（例: 20261216）', 'The lot is the cutting date (e.g. 20261216)'], lotNeeded: ['ロットがないため加算していません', 'Not counted: a lot is needed'],
     lotQtyTitle: ['ロット {0} の数量', 'Quantity for lot {0}'],
     lotEditBtn: ['ロットを修正・手入力', 'Edit lots / add by hand'], lotEditTitle: ['ロット別の数', 'Count by lot'], lotNone: ['まだ加算されていません', 'Nothing counted yet'],
     lotAddBtn: ['＋ 手入力で追加', '+ Add by hand'], lotAddSub: ['ロットと数量を入力します', 'Asks the lot, then the quantity'], lotScanBtn: ['ラベルをスキャン', 'Scan labels'],
@@ -454,7 +455,7 @@
     srcSum: 'soma dos lotes (toque para ler / corrigir)', scanSaiLabel: 'Ler etiqueta 再検査待ち', saiHint: 'Leia a etiqueta de uma caixa aguardando reinspeção',
     scanCountTitle: 'Leia etiquetas de corte (soma ao total)', scanCountSai: 'Leia etiquetas 再検査待ち (soma ao total)',
     lotRow: 'Contagem por lote', lotUnknown: 'sem lote', lotBoxes: '{0} caixas', lotAdded: '+{0} → lote {1}: {2} · total {3}',
-    lotAsk: 'Digite o lote (data de produção)', lotNeeded: 'Não contado: é preciso um lote', lotQtyTitle: 'Quantidade do lote {0}',
+    lotAsk: 'Digite o lote = data do corte (ex.: 20261216)', lotBadDate: 'O lote é a data do corte (ex.: 20261216)', lotNeeded: 'Não contado: é preciso um lote', lotQtyTitle: 'Quantidade do lote {0}',
     lotEditBtn: 'Corrigir lotes / adicionar à mão', lotEditTitle: 'Contagem por lote', lotNone: 'Nada contado ainda',
     lotAddBtn: '+ Adicionar à mão', lotAddSub: 'Pede o lote e depois a quantidade', lotScanBtn: 'Ler etiquetas',
     lotMinusTitle: 'Tirar do lote {0} (agora {1})', lotMinusOver: 'Este lote só tem {0}', srcManual: 'Adicionado à mão', srcMinus: 'Correção (menos)',
@@ -942,6 +943,18 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       var d = byId[id] || {}; return { id: id, jp: d.jp || (S._defectNames && S._defectNames[id] && S._defectNames[id].jp) || id, en: d.en || (S._defectNames && S._defectNames[id] && S._defectNames[id].en) || '', count: num(S.defects[id]) };
     });
   }
+  // material lots: inline = what the cutter scanned on DCP (live); solo / sai = the material lots of the scanned boxes
+  function materialLots() {
+    if (!SOLO) return lotNumbers();
+    var out = []; (S.sources || []).forEach(function (x) { out = out.concat(x.lots || []); });
+    return out.filter(function (v, i, a) { return v && a.indexOf(v) === i; });
+  }
+  // cutting dates (yyyymmdd), oldest first
+  function seizoLots() {
+    if (!SOLO) return [cleanDate(S.date) || cleanDate(jstDate())];
+    return lotGroups().map(function (g) { return g.lot; }).filter(function (v, i, a) { return v && a.indexOf(v) === i; }).sort();
+  }
+  function seizoLot() { return seizoLots()[0] || cleanDate(S.date) || cleanDate(jstDate()); }
   function lotNumbers(onlyLane) {
     if (SOLO) return lotGroups().map(function (g) { return g.lot; }).filter(Boolean);     // production lots of the counted labels
     var lots = (S.lastLive && S.lastLive.lots) || [];
@@ -2450,15 +2463,17 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       return pre + 'text_setsubi=' + encodeURIComponent(mark + (name ? ' ' + name : ''));
     });
   }
-  function buildQuery(qty, boxId, layout, dateText, spareList) {
+  // lots: cutting dates (yyyymmdd) of a solo / sai box -> they are the 加工日 text (no kensa time)
+  function buildQuery(qty, boxId, layout, dateText, spareList, lots) {
     var L = S.label || {}, date = dateText || S.date || jstDate();
+    var dateT = lots && lots.length ? lots.join(' / ') : date + ' - ' + jstHM();
     var qr = (S.品番 || S.背番号) + ',' + qty + (boxId ? ',' + boxId : '');
     var lay = layout === 'none' ? (S.needsSai ? 'saiPending' : 'final') : layout;
     var mark = labelMark(lay);
     var f = {
       filename: templateName(), size: 'RollW62', copies: 1,
       text_品番: S.品番, text_車型: S.モデル, text_収容数: qty, text_背番号: S.背番号, text_RL: L.RL || '',
-      text_材料: L.材料 || '', text_色: L.色 || '', text_DateT: date + ' - ' + jstHM(),
+      text_材料: L.材料 || '', text_色: L.色 || '', text_DateT: dateT,
       text_setsubi: mark + (boxId ? ' ' + boxId : ''), barcode_barcode: qr
     };
     if (lay === 'saiPending' && MARK_FIELD_TEMPLATES.indexOf(f.filename) >= 0) {   // 再検査待ち: large, in its own field
@@ -2692,7 +2707,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       printState('printing');
       // a hold box takes no NG and no spare: those go with the next normal box
       var sinceNg = hold ? [] : defectsSinceLastBox(), ngBox = sinceNg.reduce(function (n, x) { return n + x.count; }, 0);
-      var L = S.lastLive || {};
+      var L = S.lastLive || {}, boxLots = [];
       // every spare waiting goes into this box (then the spare card shows it as used)
       var useSpare = hold ? [] : (S.spare || []).slice(), usePcs = useSpare.reduce(function (n, x) { return n + num(x.qty); }, 0);
       var body = {
@@ -2711,12 +2726,15 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         body.sourceBoxIds = srcs.map(function (x) { return x.boxId; }).filter(Boolean);
         body.lots = srcs.reduce(function (a, x) { return a.concat((x.lots || []).map(function (l) { return { source: 'box', lotNumber: l, sourceBoxId: x.boxId || null }; })); }, []).concat(body.lots);
         if (!hold) body.legacyStock = true;
+        // the new box inherits the cutting date(s) of what went into it: productionLot = the oldest, productionLots = all
+        boxLots = lotsForBox(qty - usePcs, ngBox);
+        if (boxLots.length) { body.productionLot = ymdDash(boxLots[0]) || body.productionLot; body.productionLots = boxLots; }
       }
       if (hold) {
         body.partial = false;
         body.stage.hold = true; body.stage.holdReason = d.reason; body.stage.holdReasonText = holdReasonText(d.reason, true); body.stage.holdNote = d.note || '';
       }
-      var boxId = null, layout = 'none';
+      var boxId = null, layout = 'none', nbLots = null;
       try {
         var r = await api('POST', '/api/oze-boxes', body, 15000);
         if (r.ok && r.body.boxId) { boxId = r.body.boxId; layout = r.body.layout || 'final'; }
@@ -2724,8 +2742,11 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       } catch (e) { console.warn('[OZE kensa] box ID not issued', e); }
       if (!boxId) toast(t('noIdPrinted'), 5000);
       if (hold) layout = 'hold';   // also without an ID (server down): the paper must say 保留品
-      var query = buildQuery(qty, boxId, layout, null, useSpare);
+      // solo / sai: 加工日 on the label = the 製造ロット (cutting date) of the pieces, not the kensa date
+      var query = buildQuery(qty, boxId, layout, null, useSpare, boxLots);
+      if (boxLots.length) nbLots = boxLots;
       var nb = { boxId: boxId, qty: qty, partial: partial, layout: layout, query: query, at: body.printedAt, reprints: 0, spare: useSpare };
+      if (nbLots) nb.lots = nbLots;
       if (hold) { nb.hold = true; nb.holdReason = d.reason; nb.holdNote = d.note || ''; }
       S.boxes.push(nb);
       S.spareUsed = num(S.spareUsed) + usePcs; S.spare = (S.spare || []).filter(function (x) { return useSpare.indexOf(x) < 0; });
@@ -2918,13 +2939,28 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     return order.map(function (k) { by[k].qty = Math.max(0, by[k].qty); return by[k]; }).filter(function (g) { return g.qty > 0 || g.boxes > 0; });
   }
   function lotName(l) { return l || t('lotUnknown'); }
+  // The cutting dates inside the box being printed. The counted labels are used up in the order they were scanned:
+  // this box takes the pieces after what earlier boxes (and the NG found before them) already took.
+  function lotsForBox(pieces, ngBox) {
+    var gs = lotGroups().filter(function (g) { return g.lot && g.qty > 0; });
+    if (!gs.length) return [];
+    var prevNg = Object.keys(S.ngAtLastBox || {}).reduce(function (n, k) { return n + num(S.ngAtLastBox[k]); }, 0);
+    var start = boxedQty() + holdQty() - num(S.spareUsed) + prevNg, end = start + Math.max(1, num(pieces) + num(ngBox));
+    var out = [], at = 0;
+    gs.forEach(function (g) { var a = at, b = at + g.qty; at = b; if (a < end && b > start && out.indexOf(g.lot) < 0) out.push(g.lot); });
+    if (!out.length) out.push(gs[gs.length - 1].lot);      // more boxed than counted so far: the last label's date
+    return out.sort();
+  }
+  function ymdDash(l) { return /^\d{8}$/.test(l || '') ? l.slice(0, 4) + '-' + l.slice(4, 6) + '-' + l.slice(6, 8) : ''; }
   function lotLine() { return lotGroups().map(function (g) { return lotName(g.lot) + ' ' + g.qty; }).join('   ·   '); }
-  function lotOfBox(b) { var d = cleanDate(b && b.productionLot); return d || String((b && b.productionLot) || '').trim().slice(0, 40); }
+  function lotOfBox(b) { return cleanDate(b && b.productionLot); }      // the box's cutting date, yyyymmdd ('' = unknown: the inspector types it)
   function soloStarted() { return !!((S.boxes || []).length || ngTotal() > 0 || (S.sources || []).length || (S.photos || []).length); }
   async function askLotFor(what) {
     var v = await askLot(t('lotAsk') + (what ? ' · ' + what : ''));
     v = String(v == null ? '' : v).trim();
-    return cleanDate(v) || v.slice(0, 40) || null;      // a date typed as 2026-12-16 or 20261216 is the same lot
+    if (!v) return null;
+    if (!cleanDate(v)) { toast(t('lotBadDate'), 5000); return null; }      // 製造ロット = the cutting date: 20261216 (2026-12-16 is taken too)
+    return cleanDate(v);
   }
   // opts.count: scanned from the total card (a kanban then also asks lot + quantity). Returns true when something was taken.
   async function soloScan(text, opts) {
@@ -3491,7 +3527,9 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       Date: S.date || jstDate(), Time_start: start, Time_end: end, 設備: UNIT, machines: UNIT,
       Process_Quantity: rc.qty, Total: good, Remaining_Quantity: 0, Defects: defectsPayload(), Total_NG: ng, Carried_Corrections: correctionsPayload(),
       Cycle_Time: good > 0 ? Math.round((mins * 60 / good) * 100) / 100 : 0,
-      製造ロット: lotNumbers().join(', '), Comment: S.comment || '', Spare: S.keptStock || 0,
+      // 製造ロット = the CUTTING date, yyyymmdd (inline: today's cut; solo / sai: the oldest cutting date of the scanned labels,
+      // every date with its count is in Lot_Counts). The material lots are in 材料ロット (and, by box ID, in the box records).
+      製造ロット: seizoLot(), 材料ロット: materialLots().join(','), Comment: S.comment || '', Spare: S.keptStock || 0,
       Kensa_Type: SAI ? 'sai' : SOLO ? 'solo' : 'inline', Session_ID: S.sessionId, Submit_UID: S.submitUid,
       Source_Boxes: SOLO ? (S.sources || []).filter(function (x) { return num(x.qty) > 0; }).map(function (x) { return { boxId: x.boxId || null, qty: num(x.qty), lot: x.lot || '', manual: x.manual ? true : undefined }; }) : undefined,
       Lot_Counts: SOLO ? lotGroups().map(function (g) { return { lot: g.lot, qty: g.qty }; }) : undefined,

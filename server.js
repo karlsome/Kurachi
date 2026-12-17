@@ -30296,6 +30296,10 @@ app.post("/api/oze-boxes", async (req, res) => {
     doc.lots = Array.isArray(doc.lots) ? doc.lots : [];
     // continuous solo kensa: the cutting-label boxes scanned so far, whose pieces went into this new box
     if (Array.isArray(body.sourceBoxIds) && body.sourceBoxIds.length) doc.sourceBoxIds = _ozeBoxIdList(body.sourceBoxIds);
+    // ...and every cutting date (yyyymmdd) inside it; productionLot holds the oldest
+    if (Array.isArray(body.productionLots) && body.productionLots.length) {
+      doc.productionLots = Array.from(new Set(body.productionLots.map(x => String(x || "")).filter(x => /^20\d{6}$/.test(x)))).sort().slice(0, 20);
+    }
     doc.createdAt = new Date().toISOString();
     // Traceability chain (additive): what happened to this box, process by process
     doc.stages = [{
@@ -31110,7 +31114,9 @@ async function _ozeInsertKensaRecord(body, extra) {
     Total: _ozeNum(f.Total), Worker_Name: workers.join(", "), Process_Quantity: _ozeNum(f.Process_Quantity),
     Remaining_Quantity: _ozeNum(f.Remaining_Quantity), Date: _ozeStr(f.Date, 10),
     Time_start: _ozeStr(f.Time_start, 8), Time_end: _ozeStr(f.Time_end, 8), 設備: _ozeStr(f.設備, 60),
+    // 製造ロット = the cutting date (yyyymmdd); the material lots of the pieces are in 材料ロット
     Total_NG: totalNG, Cycle_Time: Number(f.Cycle_Time) || 0, 製造ロット: _ozeStr(f.製造ロット, 300),
+    ...(f.材料ロット !== undefined ? { 材料ロット: _ozeStr(f.材料ロット, 600) } : {}),
     Comment: _ozeStr(f.Comment, 1000), Spare: _ozeNum(f.Spare),
     Spare_Added: f.Spare_Added !== undefined ? _ozeNum(f.Spare_Added) : undefined,   // sai: pieces refilled from spare
     // OZE kensa interactive
@@ -31378,7 +31384,7 @@ app.post("/api/oze-kensa/handover", async (req, res) => {
         品番: s.品番, 背番号: s.背番号, モデル: s.モデル, Worker_Name: (s.workers && s.workers.length ? s.workers : cur.workers || []).join(", "),
         Date: s.date || jst(cur.lastSeen || now).slice(0, 10), Time_start: s.timeStart || "", Time_end: jst(cur.lastSeen || now).slice(11, 16),
         Process_Quantity: s.received || 0, Total: s.good || 0, Defects: s.defects || [], Total_NG: s.ngTotal || 0,
-        Box_IDs: (s.boxes || []).map(x => x.boxId), 製造ロット: (s.lots || []).join(", "), Spare: s.spare || 0,
+        Box_IDs: (s.boxes || []).map(x => x.boxId), 製造ロット: String(s.date || new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10)).replace(/-/g, ""), 材料ロット: (s.lots || []).join(","), Spare: s.spare || 0,
         Comment: s.comment || "", Source_Run_ID: s.runId || null, Carried_Corrections: s.corrections || []
       };
     }
