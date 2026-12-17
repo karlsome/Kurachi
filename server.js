@@ -31159,6 +31159,17 @@ async function _ozeInsertKensaRecord(body, extra) {
       leaderName: _ozeStr(b && b.leaderName, 80) || null })) } : {}),
     createdAt: new Date().toISOString()
   };
+  // 製造ロット must be the cutting date (yyyymmdd). A tablet still running an older page sends the material lots there:
+  // they move to 材料ロット and the date comes from the counted lots (solo / sai) or the record's Date (the day of the cut).
+  if (!/^20\d{6}$/.test(rec.製造ロット)) {
+    const sent = rec.製造ロット;
+    const counted = (rec.Lot_Counts || []).map(l => l.lot).filter(l => /^20\d{6}$/.test(l)).sort()[0];
+    const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(rec.Date) ? rec.Date.replace(/-/g, "") : "";
+    if (counted || fromDate) {
+      rec.製造ロット = counted || fromDate;
+      if (sent && rec.材料ロット === undefined) rec.材料ロット = sent.split(",").map(x => x.trim()).filter(Boolean).join(",");
+    }
+  }
   if (rec.Spare_Added === undefined) delete rec.Spare_Added;
   if (rec.Lot_Details === undefined) delete rec.Lot_Details;
   if (rec.Printed_Boxes === undefined) delete rec.Printed_Boxes;
