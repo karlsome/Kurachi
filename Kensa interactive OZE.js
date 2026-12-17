@@ -134,9 +134,11 @@
     lotAdded: ['+{0} → ロット {1}: {2} · 検査総数 {3}', '+{0} → lot {1}: {2} · total {3}'],
     lotAsk: ['製造ロット（加工日 例: 20261216）を入力', 'Type the lot = cutting date (e.g. 20261216)'],
     lotBadDate: ['製造ロットは加工日です（例: 20261216）', 'The lot is the cutting date (e.g. 20261216)'], lotNeeded: ['ロットがないため加算していません', 'Not counted: a lot is needed'],
-    lotQtyTitle: ['ロット {0} の数量', 'Quantity for lot {0}'],
+    lotQtyTitle: ['数量を入力', 'Enter the quantity'],
+    scanCountSub: ['切断ラベルのQRコードをカメラに向けてください（新しいラベルも旧ラベルも可）', 'Point the camera at the QR code on the cutting label (new or old label)'],
+    scanCountSubSai: ['再検査待ちラベルのQRコードをカメラに向けてください', 'Point the camera at the QR code on the 再検査待ち label'],
     lotEditBtn: ['ロットを修正・手入力', 'Edit lots / add by hand'], lotEditTitle: ['ロット別の数', 'Count by lot'], lotNone: ['まだ加算されていません', 'Nothing counted yet'],
-    lotAddBtn: ['＋ 手入力で追加', '+ Add by hand'], lotAddSub: ['ロットと数量を入力します', 'Asks the lot, then the quantity'], lotScanBtn: ['ラベルをスキャン', 'Scan labels'],
+    lotAddBtn: ['＋ 手入力で追加', '+ Add by hand'], lotAddSub: ['数量、次に製造ロットを入力します', 'Asks the quantity, then the lot'], lotScanBtn: ['ラベルをスキャン', 'Scan labels'],
     lotMinusTitle: ['ロット {0} から減らす数（現在 {1}）', 'Take off lot {0} (now {1})'], lotMinusOver: ['このロットは {0} しかありません', 'This lot only has {0}'],
     srcManual: ['手入力', 'Added by hand'], srcMinus: ['修正（マイナス）', 'Correction (minus)'],
     srcNoneSai: ['なし（再検査待ちラベルをスキャンすると加算されます）', 'None (each 再検査待ち label scanned is added)'],
@@ -455,9 +457,9 @@
     srcSum: 'soma dos lotes (toque para ler / corrigir)', scanSaiLabel: 'Ler etiqueta 再検査待ち', saiHint: 'Leia a etiqueta de uma caixa aguardando reinspeção',
     scanCountTitle: 'Leia etiquetas de corte (soma ao total)', scanCountSai: 'Leia etiquetas 再検査待ち (soma ao total)',
     lotRow: 'Contagem por lote', lotUnknown: 'sem lote', lotBoxes: '{0} caixas', lotAdded: '+{0} → lote {1}: {2} · total {3}',
-    lotAsk: 'Digite o lote = data do corte (ex.: 20261216)', lotBadDate: 'O lote é a data do corte (ex.: 20261216)', lotNeeded: 'Não contado: é preciso um lote', lotQtyTitle: 'Quantidade do lote {0}',
+    lotAsk: 'Digite o lote = data do corte (ex.: 20261216)', lotBadDate: 'O lote é a data do corte (ex.: 20261216)', lotNeeded: 'Não contado: é preciso um lote', lotQtyTitle: 'Digite a quantidade', scanCountSub: 'Aponte a câmera para o QR da etiqueta de corte (nova ou antiga)', scanCountSubSai: 'Aponte a câmera para o QR da etiqueta 再検査待ち',
     lotEditBtn: 'Corrigir lotes / adicionar à mão', lotEditTitle: 'Contagem por lote', lotNone: 'Nada contado ainda',
-    lotAddBtn: '+ Adicionar à mão', lotAddSub: 'Pede o lote e depois a quantidade', lotScanBtn: 'Ler etiquetas',
+    lotAddBtn: '+ Adicionar à mão', lotAddSub: 'Pede a quantidade e depois o lote', lotScanBtn: 'Ler etiquetas',
     lotMinusTitle: 'Tirar do lote {0} (agora {1})', lotMinusOver: 'Este lote só tem {0}', srcManual: 'Adicionado à mão', srcMinus: 'Correção (menos)',
     srcNoneSai: 'Nenhuma (cada etiqueta 再検査待ち lida é somada)', srcAdded: '+{0} → total inspecionado {1}', srcOldLabel: 'Etiqueta antiga (sem ID de caixa)',
     srcBoxes: 'O que foi contado', srcBoxesSum: '{0} caixas · total das etiquetas {1}', srcNone: 'Nenhuma (cada etiqueta de corte lida é registrada e somada ao total inspecionado)',
@@ -3010,7 +3012,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     setProduct(seb, hinban);
     save(); render();
     // kanban from the total card: a hand count, so lot + quantity are asked
-    if (!src && opts.count) { await soloManualAdd(); return true; }
+    if (!src && opts.count) { await soloManualAdd(); return true; }      // quantity, then lot
     if (src && needLot) {
       var lot = await askLotFor(needLot + ' ' + src.qty);
       if (!lot) { toast(t('lotNeeded'), 4000); render(); return true; }      // the product stays, nothing is counted
@@ -3024,13 +3026,13 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     save(); render(); scheduleHeartbeat();
     return true;
   }
-  // by hand: always a lot first, then the quantity
-  async function soloManualAdd(lotPreset) {
+  // by hand, like 予備を追加: the quantity first, then the 製造ロット (never counted without one)
+  async function soloManualAdd() {
     if (!S.背番号 || SAI) return;
-    var lot = lotPreset || await askLotFor('');
-    if (!lot) return;
-    var q = num(await keypadAsk(t('lotQtyTitle', lot), null));
+    var q = num(await keypadAsk(t('lotQtyTitle'), null));
     if (!q) return;
+    var lot = await askLotFor(String(q));
+    if (!lot) { toast(t('lotNeeded'), 4000); return; }
     S.sources = (S.sources || []).concat([{ boxId: null, qty: q, lot: lot, lots: [], manual: true }]);
     var g = lotGroups().filter(function (x) { return x.lot === lot; })[0];
     toast(t('lotAdded', q, lot, g ? g.qty : q, soloTotal()), 3000);
@@ -3080,10 +3082,12 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     _countScanOpen = true;
     try {
       for (;;) {
-        var r = await scanDialog(t(SAI ? 'scanCountSai' : 'scanCountTitle'), { sub: lotGroups().length ? lotLine() + '   =   ' + soloTotal() : t('lotNone'), manual: t('lotEditBtn'), keepTyped: true });
+        // same look as 予備を追加: live scan + 手動で入力 + cancel (sai: scan only, every count needs a waiting box)
+        var r = await scanDialog(t(SAI ? 'scanCountSai' : 'scanCountTitle'),
+          { sub: lotGroups().length ? lotLine() + '   =   ' + soloTotal() : t(SAI ? 'scanCountSubSai' : 'scanCountSub'), manual: SAI ? '' : t('enterManually'), noTyped: true });
         if (!r) return;
-        if (r.manual) { _countScanOpen = false; return lotEditor(); }
-        await soloScan(r, { count: true });
+        if (r.manual) await soloManualAdd();
+        else await soloScan(r, { count: true });
       }
     } finally { _countScanOpen = false; }
   }
@@ -3241,7 +3245,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     if (!(qty > 0)) return null;
     var pd = await askSpareDate(qty);
     if (!pd) return null;
-    var lots = lotNumbers();
+    var lots = SOLO ? materialLots() : lotNumbers();      // spare lot = a material lot
     var pick = await modal(t('spareLotPick'), t('spareLotPickSub', qty),
       lots.map(function (l, i) { return { label: l, kind: 'ghost', value: 'lot:' + i }; })
         .concat([{ label: t('spareOtherLot'), kind: 'ghost', value: 'other' }, { label: t('cancel'), kind: 'ghost', value: '' }]));
