@@ -2238,7 +2238,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     else {
       grid.innerHTML = '';
       defectList.forEach(function (d) {
-        var c = raw(S.defects[d.id]), cr = BOXMODE ? 0 : num(carried()[d.id]), shown = Math.max(0, c + cr);
+        var c = raw(S.defects[d.id]), cr = num(shownCarried()[d.id]), shown = Math.max(0, c + cr);
         var el = document.createElement('div'); el.className = 'dtile' + (shown ? ' has' : ''); el.dataset.id = d.id;
         // carried = earlier kensa parts of this run; − below this tablet's own count lowers the carried part (correction)
         el.innerHTML = (shown ? '<button class="dminus" type="button" aria-label="-1">−</button>' : '') + '<div class="dcount">' + shown + '</div><div class="dname">' +
@@ -2411,9 +2411,13 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
   // pieces that can still go into boxes: good + spare (used or waiting) - already boxed
   // what the screen shows for an inline run inspected in parts: the WHOLE run (DCP's good so far, every defect tile),
   // so received / NG / good match the tiles and DCP. The record still holds only this tablet's part (receivedInfo, ngTotal).
+  // Only after the cutter's tablet gave the run back (hand-over / give-back). A kensa that starts after an earlier kensa
+  // submit of the same run (shift change: member 1 submits, member 2 goes on) starts fresh: 0 received, 0 NG, plain tiles.
+  function showWholeRun() { return !BOXMODE && !MULTI && !!S.handbackAt && hasTaken(); }
+  function shownCarried() { return showWholeRun() ? carried() : {}; }
   function runView() {
-    var rc = receivedInfo(), cr = carried(), per = {};
-    var hasEarlier = !BOXMODE && hasTaken();
+    var rc = receivedInfo(), cr = shownCarried(), per = {};
+    var hasEarlier = showWholeRun();
     Object.keys(cr).forEach(function (id) { per[id] = num(cr[id]); });
     Object.keys(S.defects).forEach(function (id) { per[id] = Math.max(0, num(per[id]) + raw(S.defects[id])); });
     var received = rc.src === 'wait' && !hasEarlier ? 0 : hasEarlier ? Math.max(0, num(rc.whole)) : rc.qty;
