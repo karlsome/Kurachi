@@ -6912,7 +6912,10 @@ async function fetchProductionQueue() {
 // The PSA2 miniPC reads the KEYENCE TR-W1000 screen (ioT/trw_ocr, port 5056).
 // When a roll starts or finishes, this tablet reads it once and saves it on the roll:
 //   trwReadings.start / trwReadings.end  (firstFactoryProduction + firstFactoryQueue)
-// Each reading: ambientTemp, ambientHumidity, ovenTemp1-3, capturedAt, eventAt, lateSec, ocrStatus.
+// Each reading: ambientTemp, ambientHumidity, ovenTemp1-3, capturedAt, eventAt, lateSec, ocrStatus,
+// and since 2026-12-18 the PSA2 line values (PSA_LINE_TILES keys) + metersRun.
+// Roll length: trwReadings.lengthM (server: metersRun at end - at start).
+// Nothing is saved while a roll runs: the miniPC keeps one line per minute on its disk.
 // When the roll has finished, its per-minute readings from the miniPC's log are added once:
 //   trwReadings.perMinute: [{ at, ambientTemp, ..., ocrStatus }], trwReadings.perMinuteCount
 // -----------------------------------------------------
@@ -6934,6 +6937,24 @@ const TRW_FIELDS = [
     { key: 'ovenTemp1', label: '炉 1', en: 'Oven 1', unit: '°C' },
     { key: 'ovenTemp2', label: '炉 2', en: 'Oven 2', unit: '°C' },
     { key: 'ovenTemp3', label: '炉 3', en: 'Oven 3', unit: '°C' }
+];
+// PSA2 line values from the same miniPC (PLC, since 2026-12-18). Gaps are L / R pairs.
+// Saved with the start/end readings and in perMinute; roll length = trwReadings.lengthM (server).
+const PSA_LINE_TILES = [
+    { keys: ['lineSpeed'], label: 'ラインスピード', en: 'Line speed', unit: 'm/min' },
+    { keys: ['gapLami1L', 'gapLami1R'], label: 'ラミネート1 L / R', en: 'Gap 1', unit: 'mm' },
+    { keys: ['gapLami2L', 'gapLami2R'], label: 'ラミネート2 L / R', en: 'Gap 2', unit: 'mm' },
+    { keys: ['gapLami3L', 'gapLami3R'], label: 'ラミネート3 L / R', en: 'Gap 3', unit: 'mm' },
+    { keys: ['gapConveyor'], label: 'コンベアギャップ', en: 'Conveyor gap', unit: 'mm' },
+    { keys: ['windTension'], label: '巻取張力', en: 'Tension', unit: '%' },
+    { keys: ['windLength'], label: '巻取長さ', en: 'Wound length', unit: 'm' },
+    { keys: ['rollTemp', 'rollTempTarget'], label: 'ロール温度 / 目標', en: 'Roll temp', unit: '°C' }
+];
+// Every number kept on a reading (metersRun = the miniPC's own meters counter)
+const TRW_SAVE_KEYS = [
+    ...TRW_FIELDS.map(f => f.key),
+    ...PSA_LINE_TILES.flatMap(t => t.keys),
+    'metersRun'
 ];
 
 const trw = {
@@ -7003,10 +7024,10 @@ function buildTrwReading(data, eventEpoch) {
     if (!data || !data.values) return null;
     const reading = { capturedAt: new Date().toISOString(), ocrStatus: data.ocrStatus || '', sourceIp: trw.ip || '' };
     let has = false;
-    for (const f of TRW_FIELDS) {
-        const v = data.values[f.key];
-        reading[f.key] = (typeof v === 'number' && isFinite(v)) ? v : null;
-        if (reading[f.key] !== null) has = true;
+    for (const key of TRW_SAVE_KEYS) {
+        const v = key === 'metersRun' ? data.metersRun : data.values[key];
+        reading[key] = (typeof v === 'number' && isFinite(v)) ? v : null;
+        if (reading[key] !== null) has = true;
     }
     if (!has) return null;
     if (eventEpoch) reading.eventAt = new Date(eventEpoch).toISOString();
@@ -7067,6 +7088,7 @@ async function saveTrwReading(item, phase, eventEpoch, force = false, opts = {})
             const patch = {};
             if (data.reading) patch[phase] = data.reading;
             if (data.perMinuteCount !== null && data.perMinuteCount !== undefined) patch.perMinuteCount = data.perMinuteCount;
+            if (data.lengthM !== null && data.lengthM !== undefined) patch.lengthM = data.lengthM;
             for (const target of [item, (state.stagingQueue || []).find(q => String(q._id) === String(item._id))]) {
                 if (target) target.trwReadings = { ...(target.trwReadings || {}), ...patch };
             }
@@ -7176,6 +7198,11 @@ function renderProductionTab() {
             <div class="trw-tile-label">${f.label} <span>(${f.en})</span></div>
             <div class="trw-tile-value">${trw.online && fresh ? fmtTrwValue(values[f.key]) : '—'}<small>${f.unit}</small></div>
         </div>`).join('');
+    const lineTiles = PSA_LINE_TILES.map(t => `
+        <div class="trw-tile">
+            <div class="trw-tile-label">${t.label} <span>(${t.en})</span></div>
+            <div class="trw-tile-value">${t.keys.map(k => trw.online && fresh ? fmtTrwValue(values[k]) : '—').join(' / ')}<small>${t.unit}</small></div>
+        </div>`).join('');
 
     // Rolls of the selected day that are running or finished
     const queue = Array.isArray(state.stagingQueue) ? state.stagingQueue : [];
@@ -7196,6 +7223,7 @@ function renderProductionTab() {
             <td>${rollName(q)}${q.status === 'scrapped' ? ' <span class="trw-scrapped">廃棄</span>' : ''}</td>
             <td>${trwReadingCells(q.trwReadings?.start)}</td>
             <td>${trwReadingCells(q.trwReadings?.end)}</td>
+            <td class="trw-min-count">${(q.trwReadings?.lengthM ?? null) === null ? '<span class="trw-none">—</span>' : `${Number(q.trwReadings.lengthM).toFixed(1)} m`}</td>
             <td class="trw-min-count">${(q.trwReadings?.perMinuteCount ?? null) === null ? '<span class="trw-none">—</span>' : `${q.trwReadings.perMinuteCount} 分`}</td>
         </tr>`).join('');
 
@@ -7207,11 +7235,13 @@ function renderProductionTab() {
             </button>
         </div>
         <div class="trw-tiles">${tiles}</div>
+        <h3 class="trw-sub">PSA2 ライン (Line, PLC)</h3>
+        <div class="trw-tiles trw-tiles-line">${lineTiles}</div>
         ${runningHtml}
         <h3 class="trw-sub">記録 (Recorded per roll) <span>室温 / 湿度 / 炉1 / 炉2 / 炉3</span></h3>
         ${done.length ? `
         <div class="trw-table-wrap"><table class="trw-table">
-            <thead><tr><th>品番 / ロール</th><th>開始時 (Start)</th><th>終了時 (End)</th><th>毎分 (Per min)</th></tr></thead>
+            <thead><tr><th>品番 / ロール</th><th>開始時 (Start)</th><th>終了時 (End)</th><th>長さ (Length)</th><th>毎分 (Per min)</th></tr></thead>
             <tbody>${rows}</tbody>
         </table></div>` : `<p class="trw-none">この日の完了ロールはまだありません (No finished rolls yet)</p>`}
     `;

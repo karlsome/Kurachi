@@ -16247,6 +16247,8 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
       generatedAt: new Date(nowMs).toISOString(),
       productionDate,
       ...(kensaToday ? { kensaToday } : {}),
+      // PSA line PLC values pushed by the line's miniPC (第一工場 PSA2), memory only
+      psaLines: psaLinesForFactory(factory, nowMs),
       idleThresholdMinutes: DIGITAL_TWIN_IDLE_MS / 60000,
       hasCycleSensors: machineList.some((m) => m.hasCycleSensor),
       goal: goalRows[0]?.target || 0,
@@ -50306,7 +50308,31 @@ app.post('/api/production/queue/temperature-snapshot', async (req, res) => {
 // 第一工場 Tablet 1: TR-W1000 temp/humidity reading (PSA2 miniPC, ioT/trw_ocr :5056) taken at the
 // moment a roll starts or finishes. Stored on the roll as trwReadings.start / trwReadings.end.
 // An existing reading is kept unless force is true (worker confirmed the real start).
-const TRW_READING_NUMBER_FIELDS = ['ambientTemp', 'ambientHumidity', 'ovenTemp1', 'ovenTemp2', 'ovenTemp3'];
+// Since 2026-12-18 the same miniPC (ioT/trw_ocr) also reads the PSA2 line values from the PLC:
+// line speed (m/min), laminate gaps 1-3 L/R + conveyor gap (mm, per-minute average), winder
+// tension setting (%), winder length (m), roll temp + target (°C), metersRun (miniPC's own
+// meters counter; roll length = metersRun at end - at start -> trwReadings.lengthM).
+const TRW_READING_NUMBER_FIELDS = [
+  'ambientTemp', 'ambientHumidity', 'ovenTemp1', 'ovenTemp2', 'ovenTemp3',
+  'lineSpeed', 'gapLami1L', 'gapLami1R', 'gapLami2L', 'gapLami2R', 'gapLami3L', 'gapLami3R', 'gapConveyor',
+  'windTension', 'windLength', 'rollTemp', 'rollTempTarget', 'metersRun'
+];
+
+// Roll length (m) from the miniPC meters counter: end - start readings, else first/last minute.
+function trwRollLengthM(start, end, minutes) {
+  const ok = (v) => typeof v === 'number' && Number.isFinite(v);
+  if (start && end && ok(start.metersRun) && ok(end.metersRun) && end.metersRun >= start.metersRun) {
+    return Math.round((end.metersRun - start.metersRun) * 10) / 10;
+  }
+  if (Array.isArray(minutes)) {
+    const withM = minutes.filter((m) => ok(m.metersRun));
+    if (withM.length >= 2) {
+      const d = withM[withM.length - 1].metersRun - withM[0].metersRun;
+      if (d >= 0) return Math.round(d * 10) / 10;
+    }
+  }
+  return null;
+}
 
 function cleanTrwReading(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -50375,8 +50401,9 @@ app.post('/api/production/queue/trw-reading', async (req, res) => {
     let id = _id;
     try { if (ObjectId.isValid(_id)) id = new ObjectId(_id); } catch { id = _id; }
 
-    const current = await productionCol.findOne({ _id: id }, { projection: { 'trwReadings.start': 1, 'trwReadings.end': 1, 'trwReadings.perMinuteCount': 1 } })
-      || await queueCol.findOne({ _id: id }, { projection: { 'trwReadings.start': 1, 'trwReadings.end': 1, 'trwReadings.perMinuteCount': 1 } });
+    const trwProjection = { projection: { 'trwReadings.start': 1, 'trwReadings.end': 1, 'trwReadings.perMinuteCount': 1, 'trwReadings.lengthM': 1 } };
+    const current = await productionCol.findOne({ _id: id }, trwProjection)
+      || await queueCol.findOne({ _id: id }, trwProjection);
     if (!current) return res.status(404).json({ error: 'Roll not found' });
     const have = current.trwReadings || {};
 
@@ -50385,6 +50412,14 @@ app.post('/api/production/queue/trw-reading', async (req, res) => {
     if (minutes && (force || have.perMinuteCount === undefined || have.perMinuteCount === null)) {
       set['trwReadings.perMinute'] = minutes;
       set['trwReadings.perMinuteCount'] = minutes.length;
+    }
+    if (Object.keys(set).length) {
+      const lengthM = trwRollLengthM(
+        set['trwReadings.start'] || have.start,
+        set['trwReadings.end'] || have.end,
+        set['trwReadings.perMinute'] || null
+      );
+      if (lengthM !== null && (force || have.lengthM === undefined || have.lengthM === null)) set['trwReadings.lengthM'] = lengthM;
     }
     if (!Object.keys(set).length) return res.json({ success: true, saved: false, reason: 'already stored' });
     set.updatedAt = new Date();
@@ -50399,12 +50434,61 @@ app.post('/api/production/queue/trw-reading', async (req, res) => {
       saved: true,
       phase,
       reading: set[`trwReadings.${phase}`] || null,
-      perMinuteCount: set['trwReadings.perMinuteCount'] ?? null
+      perMinuteCount: set['trwReadings.perMinuteCount'] ?? null,
+      lengthM: set['trwReadings.lengthM'] ?? null
     });
   } catch (error) {
     console.error('❌ Error in POST /api/production/queue/trw-reading:', error);
     res.status(500).json({ error: 'Failed to save TR-W1000 reading' });
   }
+});
+
+// PSA line live values for the freyaAdmin2 dashboard (第一工場 3D view).
+// The PSA2 miniPC (ioT/trw_ocr psa_line.Pusher) POSTs its latest PLC values every 60 s.
+// Kept in server memory only: nothing is written to MongoDB. After a server restart the
+// values are empty until the next push (at most 60 s). /api/digital-twin/:factory adds them.
+const PSA_LINE_LIVE = new Map(); // "factory|machine" -> { ...payload, receivedAt }
+const PSA_LINE_STALE_MS = 3 * 60 * 1000;
+const PSA_LINE_VALUE_KEYS = TRW_READING_NUMBER_FIELDS;
+
+app.post('/api/psa-line/live', (req, res) => {
+  const { factory, machine, values, metersRun, lastSuccessfulRead, plcStatus } = req.body || {};
+  const f = String(factory || '').trim().slice(0, 40);
+  const m = String(machine || '').trim().toUpperCase().slice(0, 40);
+  if (!f || !m || !values || typeof values !== 'object') return res.status(400).json({ error: 'factory, machine and values are required' });
+  const clean = {};
+  for (const k of PSA_LINE_VALUE_KEYS) {
+    const v = k === 'metersRun' ? metersRun : values[k];
+    const n = v === null || v === undefined || v === '' ? null : Number(v);
+    clean[k] = Number.isFinite(n) ? n : null;
+  }
+  const readAt = lastSuccessfulRead ? new Date(lastSuccessfulRead) : null;
+  PSA_LINE_LIVE.set(`${f}|${m}`, {
+    factory: f,
+    machine: m,
+    values: clean,
+    plcStatus: typeof plcStatus === 'string' ? plcStatus.slice(0, 20) : '',
+    lastSuccessfulRead: readAt && !isNaN(readAt.getTime()) ? readAt.toISOString() : null,
+    receivedAt: new Date().toISOString(),
+  });
+  res.json({ ok: true });
+});
+
+// { PSA2: { values, plcStatus, lastSuccessfulRead, receivedAt, stale } } for one factory
+function psaLinesForFactory(factory, nowMs = Date.now()) {
+  const out = {};
+  for (const entry of PSA_LINE_LIVE.values()) {
+    if (entry.factory !== factory) continue;
+    const age = nowMs - Date.parse(entry.receivedAt);
+    const readAge = entry.lastSuccessfulRead ? nowMs - Date.parse(entry.lastSuccessfulRead) : Infinity;
+    out[entry.machine] = { ...entry, stale: age > PSA_LINE_STALE_MS || readAge > PSA_LINE_STALE_MS };
+  }
+  return out;
+}
+
+app.get('/api/psa-line/live', (req, res) => {
+  const factory = String(req.query.factory || '第一工場');
+  res.json({ success: true, factory, lines: psaLinesForFactory(factory) });
 });
 
 // One roll's per-minute readings (the queue list leaves them out)
