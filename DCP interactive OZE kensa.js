@@ -474,7 +474,12 @@
   }
   function loadDefects() {
     var seb = sebanggo(), model = (($('model') || {}).value || '').trim();
-    var key = model ? 'model=' + encodeURIComponent(model) : (seb ? '背番号=' + encodeURIComponent(seb) : '');
+    // 背番号 / 品番 too, so a 品番 with its own 不良管理 setting gets that list
+    var parts = [];
+    if (model) parts.push('model=' + encodeURIComponent(model));
+    if (seb) parts.push('背番号=' + encodeURIComponent(seb));
+    if (hinban()) parts.push('品番=' + encodeURIComponent(hinban()));
+    var key = parts.join('&');
     if (!key || key === dkListFor || dkLoading || !fetchNative) return;
     dkLoading = true;
     fetchNative(server() + '/resolvedDefectList?process=kensaDB&' + key, { cache: 'no-store' })

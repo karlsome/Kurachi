@@ -1082,7 +1082,9 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     if (!S.背番号 || defectListFor === S.背番号) return;
     var seb = S.背番号;
     try {
-      var r = await api('GET', '/resolvedDefectList?process=kensaDB&' + (S.モデル ? 'model=' + encodeURIComponent(S.モデル) : '背番号=' + encodeURIComponent(seb)));
+      // 背番号 / 品番 too, so a 品番 with its own 不良管理 setting gets that list
+      var r = await api('GET', '/resolvedDefectList?process=kensaDB&背番号=' + encodeURIComponent(seb) +
+        (S.モデル ? '&model=' + encodeURIComponent(S.モデル) : '') + (S.品番 ? '&品番=' + encodeURIComponent(S.品番) : ''));
       if (!r.ok || !Array.isArray(r.body.items)) throw new Error('HTTP ' + r.status);
       if (S.背番号 !== seb) return;
       defectList = r.body.items.map(function (d) { return { id: String(d.id), jp: d.jp || d.id, en: d.en || d.jp || d.id, pt: d.pt || '' }; });

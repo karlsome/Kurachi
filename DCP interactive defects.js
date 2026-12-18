@@ -33,7 +33,8 @@
     return 'DCP_';
   }
   function stateKey() { return prefix() + 'dynDefects'; }
-  function listCacheKey(model) { return 'dcpDefectList:pressDB:' + model; }
+  // A 品番 can have its own list (不良管理 per-factory / per-品番 settings), so cache per 品番 + model
+  function listCacheKey(model, hinban) { return 'dcpDefectList:pressDB:' + model + (hinban ? '|' + hinban : ''); }
   function baseUrl() {
     try { if (typeof serverURL !== 'undefined' && serverURL) return serverURL; } catch (e) { /* not ready */ }
     return '';
@@ -69,13 +70,14 @@
     });
   }
 
-  var state = { model: '', items: [], counts: {}, byMachine: {} };
+  var state = { model: '', hinban: '', items: [], counts: {}, byMachine: {} };
 
   function load() {
     try {
       var saved = JSON.parse(localStorage.getItem(stateKey()) || 'null');
       if (saved && Array.isArray(saved.items)) {
         state.model = saved.model || '';
+        state.hinban = saved.hinban || '';
         state.items = saved.items;
         state.counts = saved.counts || {};
         state.byMachine = (saved.byMachine && typeof saved.byMachine === 'object') ? saved.byMachine : {};
@@ -144,25 +146,27 @@
     render();
   }
 
-  async function fetchList(model) {
-    if (!model) {
+  async function fetchList(model, hinban) {
+    hinban = hinban || '';
+    if (!model && !hinban) {
       if (!state.items.length) setItems(FALLBACK_ITEMS);
       return;
     }
     // Show the cached list right away, then refresh from the server
     try {
-      var cached = JSON.parse(localStorage.getItem(listCacheKey(model)) || 'null');
-      if (cached && cached.length && (state.model !== model || !state.items.length)) setItems(cached);
+      var cached = JSON.parse(localStorage.getItem(listCacheKey(model, hinban)) || 'null');
+      if (cached && cached.length && (state.model !== model || state.hinban !== hinban || !state.items.length)) setItems(cached);
     } catch (e) { /* ignore */ }
     if (!state.items.length) setItems(FALLBACK_ITEMS);
 
     try {
-      var res = await fetch(baseUrl() + '/resolvedDefectList?process=pressDB&model=' + encodeURIComponent(model));
+      var res = await fetch(baseUrl() + '/resolvedDefectList?process=pressDB&model=' + encodeURIComponent(model) +
+        (hinban ? '&品番=' + encodeURIComponent(hinban) : ''));
       if (!res.ok) throw new Error('HTTP ' + res.status);
       var data = await res.json();
-      if (state.model !== model) return; // product changed while loading
+      if (state.model !== model || state.hinban !== hinban) return; // product changed while loading
       if (Array.isArray(data.items) && data.items.length) {
-        try { localStorage.setItem(listCacheKey(model), JSON.stringify(data.items)); } catch (e) { /* ignore */ }
+        try { localStorage.setItem(listCacheKey(model, hinban), JSON.stringify(data.items)); } catch (e) { /* ignore */ }
         setItems(data.items);
       }
     } catch (err) {
@@ -173,12 +177,14 @@
   // Called when a 背番号's master record is loaded
   function onProduct(record) {
     var model = String((record && record.モデル) || '').trim();
-    if (model === state.model && state.items.length) return;
+    var hinban = String((record && record.品番) || '').trim();
+    if (model === state.model && hinban === state.hinban && state.items.length) return;
     // A different product starts a new count only if nothing was counted yet
-    if (state.model && model !== state.model && total() === 0) { state.counts = {}; state.byMachine = {}; }
+    if ((state.model || state.hinban) && (model !== state.model || hinban !== state.hinban) && total() === 0) { state.counts = {}; state.byMachine = {}; }
     state.model = model;
+    state.hinban = hinban;
     save();
-    fetchList(model);
+    fetchList(model, hinban);
   }
 
   // machine: grouped tablet → count against that machine's current lot (and the run total)
@@ -620,7 +626,7 @@
     summaryHtml: summaryHtml,
     reset: reset,
     onProduct: onProduct,
-    refresh: function () { fetchList(state.model); },
+    refresh: function () { fetchList(state.model, state.hinban); },
     editTargetId: 'dynDefectGrid'
   };
 
@@ -631,7 +637,7 @@
     try { restoredModel = (document.getElementById('model') && document.getElementById('model').value) || localStorage.getItem(prefix() + 'cached-model') || ''; } catch (e) { restoredModel = ''; }
     state.model = String(restoredModel || '').trim();
   }
-  fetchList(state.model);
+  fetchList(state.model, state.hinban);
   // i18n has no change event: re-render labels when the selector changes (after setLanguage runs)
   var langSelector = document.getElementById('languageSelector');
   if (langSelector) langSelector.addEventListener('change', function () { setTimeout(render, 0); });

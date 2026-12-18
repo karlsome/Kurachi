@@ -18334,6 +18334,8 @@ app.post('/defectDefinitions', async (req, res) => {
 //   processDefectDefinitions { process, items: [id], updatedAt, updatedBy }   (base list, その他 last)
 //   modelDefectOverrides     { process, model, sources?: ['base'|setId], hidden: [id], extras: [id], updatedAt, updatedBy }
 //   defectSets               { id, name, items: [id], createdAt, updatedAt, updatedBy }  (shared across processes)
+//   hinbanDefectOverrides    { process, 品番, 工場, sources, hidden, extras, updatedAt, updatedBy }
+//                            per-品番 setting (set from the per-factory card); replaces the model setting
 // Tablets read the resolved list: items of the model's sources (default: the base list) in source
 // order, de-duplicated, − hidden + extras, その他 always last.
 // Submissions store their own label snapshot, so renaming a master item never rewrites history.
@@ -18356,6 +18358,7 @@ function _defectColls() {
     catalog: db.collection('defectCatalog'),
     process: db.collection('processDefectDefinitions'),
     overrides: db.collection('modelDefectOverrides'),
+    hinbanOverrides: db.collection('hinbanDefectOverrides'),
     sets: db.collection('defectSets'),
     legacyKensa: db.collection('defectDefinitions')
   };
@@ -18661,33 +18664,104 @@ app.get('/resolvedDefectList', async (req, res) => {
     await ensureDefectCatalogSeeded();
     const colls = _defectColls();
     let model = String(req.query.model || '').trim();
+    let hinban = String(req.query['品番'] || '').trim();
     const ban = String(req.query['背番号'] || '').trim();
-    if (!model && ban) {
+    if ((!model || !hinban) && (ban || hinban)) {
       const master = await client.db('Sasaki_Coating_MasterDB').collection('masterDB')
-        .findOne({ 背番号: ban }, { projection: { モデル: 1 } });
-      model = String(master?.モデル || '').trim();
+        .findOne(ban ? { 背番号: ban } : { 品番: hinban }, { projection: { モデル: 1, 品番: 1 } });
+      if (!model) model = String(master?.モデル || '').trim();
+      if (!hinban) hinban = String(master?.品番 || '').trim();
     }
-    const [base, override, catalog, sets] = await Promise.all([
+    // A 品番 setting replaces the model setting for that 品番
+    const [base, hinbanOverride, modelOverride, catalog, sets] = await Promise.all([
       colls.process.findOne({ process }),
+      hinban ? colls.hinbanOverrides.findOne({ process, 品番: hinban }) : null,
       model ? colls.overrides.findOne({ process, model }) : null,
       colls.catalog.find({}).toArray(),
       colls.sets.find({}).toArray()
     ]);
+    const override = hinbanOverride || modelOverride;
     const catalogById = new Map(catalog.map(it => [it.id, it]));
     const setsById = new Map(sets.map(set => [set.id, set]));
-    res.json({ process, model, items: resolveDefectList(base?.items || [], override, catalogById, setsById) });
+    res.json({
+      process, model, 品番: hinban || undefined, scope: hinbanOverride ? 'hinban' : (modelOverride ? 'model' : 'base'),
+      items: resolveDefectList(base?.items || [], override, catalogById, setsById)
+    });
   } catch (err) {
     console.error('Error resolving defect list:', err);
     res.status(500).json({ error: err.message });
   }
 });
 
+// GET /hinbanDefectOverrides?process=kensaDB — per-品番 settings for one process (or all)
+app.get('/hinbanDefectOverrides', async (req, res) => {
+  const { process } = req.query;
+  if (process && !DEFECT_PROCESSES.includes(process)) return res.status(400).json({ error: `Unknown process: ${process}` });
+  try {
+    await ensureDefectCatalogSeeded();
+    const docs = await _defectColls().hinbanOverrides.find(process ? { process } : {}, { projection: { _id: 0 } }).toArray();
+    res.json(docs);
+  } catch (err) {
+    console.error('Error fetching hinbanDefectOverrides:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /hinbanDefectOverrides — { process, hinbans: [品番], factory, sources, hidden, extras, username }
+// Gives every listed 品番 the same setting; an empty setting (base list only) removes their settings.
+app.post('/hinbanDefectOverrides', async (req, res) => {
+  const { process } = req.body || {};
+  const username = _defectUsername(req);
+  const hinbans = _uniqueStrings(req.body?.hinbans);
+  const factory = String(req.body?.factory || '').trim();
+  if (!process || !hinbans.length || !username) return res.status(400).json({ error: 'Missing required fields: process, hinbans, username' });
+  if (!DEFECT_PROCESSES.includes(process)) return res.status(400).json({ error: `Unknown process: ${process}` });
+  if (hinbans.length > 2000) return res.status(400).json({ error: 'Too many 品番 in one save' });
+  try {
+    await ensureDefectCatalogSeeded();
+    const colls = _defectColls();
+    const hidden = _uniqueStrings(req.body.hidden).filter(id => id !== DEFECT_OTHER_ID);
+    const extras = _uniqueStrings(req.body.extras).filter(id => id !== DEFECT_OTHER_ID && !hidden.includes(id));
+    const sources = _overrideSources({ sources: req.body.sources });
+    const problem = await _validateDefectIds(colls, extras);
+    if (problem) return res.status(400).json({ error: problem });
+    const setIds = sources.filter(src => src !== DEFECT_BASE_SOURCE);
+    if (setIds.length) {
+      const found = await colls.sets.find({ id: { $in: setIds } }, { projection: { id: 1 } }).toArray();
+      const missing = setIds.filter(id => !found.some(f => f.id === id));
+      if (missing.length) return res.status(400).json({ error: `Unknown defect sets: ${missing.join(', ')}` });
+    }
+    const now = new Date();
+    if (req.body.remove === true || _isEmptyOverride(sources, hidden, extras)) {
+      await colls.hinbanOverrides.deleteMany({ process, 品番: { $in: hinbans } });
+      return res.json({ success: true, removed: true, process, hinbans });
+    }
+    await colls.hinbanOverrides.bulkWrite(hinbans.map(hinban => ({
+      updateOne: {
+        filter: { process, 品番: hinban },
+        update: { $set: { process, 品番: hinban, 工場: factory, sources, hidden, extras, updatedAt: now, updatedBy: username } },
+        upsert: true
+      }
+    })), { ordered: false });
+    res.json({ success: true, process, hinbans, factory, sources, hidden, extras, updatedAt: now, updatedBy: username });
+  } catch (err) {
+    console.error('Error saving hinbanDefectOverrides:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ---- Defect sets (不良セット): named groups of master defects, shared across processes ----
 
-// Models (any process) whose sources include the set
+// Models and 品番 (any process) whose sources include the set
 async function _setUsage(colls, setId) {
-  const docs = await colls.overrides.find({ sources: setId }, { projection: { _id: 0, process: 1, model: 1 } }).toArray();
-  return docs.map(d => ({ process: d.process, model: d.model }));
+  const [docs, hinbanDocs] = await Promise.all([
+    colls.overrides.find({ sources: setId }, { projection: { _id: 0, process: 1, model: 1 } }).toArray(),
+    colls.hinbanOverrides.find({ sources: setId }, { projection: { _id: 0, process: 1, 品番: 1 } }).toArray()
+  ]);
+  return [
+    ...docs.map(d => ({ process: d.process, model: d.model })),
+    ...hinbanDocs.map(d => ({ process: d.process, hinban: d.品番 }))
+  ];
 }
 
 // GET /defectSets — every set
@@ -18759,10 +18833,26 @@ app.post('/defectSets/detach', async (req, res) => {
   try {
     await ensureDefectCatalogSeeded();
     const colls = _defectColls();
-    const list = all ? await _setUsage(colls, setId) : targets.filter(t => t && t.process && t.model);
+    const list = all ? await _setUsage(colls, setId) : targets.filter(t => t && t.process && (t.model || t.hinban));
     const now = new Date();
     const updated = [];
-    for (const { process, model } of list) {
+    for (const target of list) {
+      if (target.hinban) {
+        const filter = { process: target.process, 品番: target.hinban };
+        const doc = await colls.hinbanOverrides.findOne(filter);
+        if (!doc) continue;
+        const sources = _overrideSources(doc).filter(src => src !== setId);
+        const nextSources = sources.length ? sources : [DEFECT_BASE_SOURCE];
+        if (_isEmptyOverride(nextSources, doc.hidden || [], doc.extras || [])) {
+          await colls.hinbanOverrides.deleteOne(filter);
+          updated.push({ process: target.process, hinban: target.hinban, removed: true });
+        } else {
+          await colls.hinbanOverrides.updateOne(filter, { $set: { sources: nextSources, updatedAt: now, updatedBy: username } });
+          updated.push({ process: target.process, hinban: target.hinban, 工場: doc.工場 || '', sources: nextSources, hidden: doc.hidden || [], extras: doc.extras || [], updatedAt: now, updatedBy: username });
+        }
+        continue;
+      }
+      const { process, model } = target;
       const doc = await colls.overrides.findOne({ process, model });
       if (!doc) continue;
       const sources = _overrideSources(doc).filter(src => src !== setId);
