@@ -2678,6 +2678,25 @@ app.get("/api/product-pdfs-by-type/:pdfType", async (req, res) => {
         }
       });
 
+      // Items without a 背番号 (e.g. some 肥田瀬 parts) are linked by 品番 instead:
+      // the 品番 is stored in 背番号Array, so also join on 品番 for those items.
+      pipeline.push({
+        $lookup: {
+          from: "masterDB",
+          localField: "背番号Array",
+          foreignField: "品番",
+          pipeline: [
+            { $match: { $or: [{ 背番号: { $exists: false } }, { 背番号: null }, { 背番号: "" }] } },
+            { $project: { 背番号: 1, 品番: 1, モデル: 1, _id: 0 } }
+          ],
+          as: "masterDocsByHinban"
+        }
+      });
+      pipeline.push({
+        $addFields: { masterDocs: { $concatArrays: ["$masterDocs", "$masterDocsByHinban"] } }
+      });
+      pipeline.push({ $project: { masterDocsByHinban: 0 } });
+
       if (modelFilter) {
         pipeline.push({ $match: { "masterDocs.モデル": modelFilter } });
       }

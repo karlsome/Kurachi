@@ -3824,7 +3824,7 @@
                 }
 
                 // Check if this is a clear command
-                if (data.type === 'clear' || data.action === 'clear' || (data.additionalData && data.additionalData.action === 'clear') || (!data.sebanggo && !data.zuban)) {
+                if (data.type === 'clear' || data.action === 'clear' || (data.additionalData && data.additionalData.action === 'clear') || (!data.sebanggo && !data.zuban && !data.hinban)) {
                     console.log('🧹 Received clear broadcast -> resetting display to waiting state');
                     clearDisplay();
                     resetManualPlayer({ restorePdf: false });
@@ -3914,7 +3914,8 @@
             renderActiveProductCards(true);
 
             // Fetch and display PDFs
-            await fetchAndDisplayPDFs(data.sebanggo, data.zuban);
+            // Items without a 背番号 are linked by 品番 in productPDFsDB
+            await fetchAndDisplayPDFs(data.sebanggo || data.hinban, data.zuban);
         }
 
         // PDF Display System
@@ -4024,7 +4025,7 @@
                     ];
                 } else {
                     console.log(`📄 Fetching Product PDFs for 背番号: ${sebanggo}`);
-                    apiUrl = `${SERVER_URL}/api/product-pdfs/${sebanggo}`;
+                    apiUrl = `${SERVER_URL}/api/product-pdfs/${encodeURIComponent(sebanggo)}`;
                     pdfTypes = [
                         { key: '梱包', name: '梱包 (Packing)' },
                         { key: '検査基準', name: '検査基準 (Inspection Standards)' },

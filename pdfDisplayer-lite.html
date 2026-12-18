@@ -336,7 +336,7 @@
                 productInfo.classList.add('expanded');
             }, 50);
 
-            await fetchAndDisplayPDFs(data.sebanggo);
+            await fetchAndDisplayPDFs(data.sebanggo || data.hinban);
         }
 
         function formatTimestamp(timestamp) {
@@ -354,7 +354,7 @@
 
         async function fetchAndDisplayPDFs(sebanggo) {
             try {
-                const response = await fetch(`${SERVER_URL}/api/product-pdfs/${sebanggo}`);
+                const response = await fetch(`${SERVER_URL}/api/product-pdfs/${encodeURIComponent(sebanggo)}`);
                 const pdfs = await response.json();
                 
                 pdfPages = [];
