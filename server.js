@@ -15651,6 +15651,102 @@ app.get('/api/digital-twin-factories', async (req, res) => {
   }
 });
 
+// 第一工場 (PSA laminating): today's rolls per machine from submittedDB.firstFactoryProduction,
+// grouped per 品番 (one schedule group = one 品番 with N rolls). Adds machine.psaRolls:
+//   { completed, scrapped, inProgress: {hinban, rollIndex, totalRolls, start, worker} | null,
+//     groups: [{ hinban, hinmei, kizai, totalRolls, completed, scrapped, inProgressRoll, waiting,
+//                status: 'completed'|'inProgress'|'partial'|'waiting', lengthM, start, end, workers }] }
+// Status: a roll in progress -> running; PLC line speed (miniPC) decides running/idle when fresh.
+async function attachFirstFactoryRolls(machineList, dates, nowMs) {
+  const ids = machineList.map((m) => m.id);
+  if (!ids.length) return;
+  const docs = await client.db('submittedDB').collection('firstFactoryProduction')
+    .find({ machine: { $in: ids }, date: { $in: dates } })
+    .project({
+      machine: 1, groupId: 1, hinban: 1, hinmei: 1, kizai: 1, rollIndex: 1, totalRolls: 1, status: 1,
+      startEpoch: 1, endEpoch: 1, completedAt: 1, worker: 1, feederWorker: 1, orderIndex: 1, queuePosition: 1,
+      rollMeters: 1, 'trwReadings.lengthM': 1,
+    })
+    .toArray();
+  const hhmm = (ms) => (ms ? new Date(ms + DIGITAL_TWIN_JST_OFFSET_MS).toISOString().slice(11, 16) : '');
+  const byMachine = new Map();
+  docs.forEach((d) => {
+    if (!byMachine.has(d.machine)) byMachine.set(d.machine, []);
+    byMachine.get(d.machine).push(d);
+  });
+  machineList.forEach((m) => {
+    const rolls = byMachine.get(m.id);
+    if (!rolls || !rolls.length) return;
+    const groups = new Map();
+    rolls.forEach((d) => {
+      const key = d.groupId || `${d.hinban || ''}|${d.totalRolls || ''}`;
+      if (!groups.has(key)) {
+        groups.set(key, {
+          hinban: d.hinban || '', hinmei: d.hinmei || '', kizai: d.kizai || '',
+          totalRolls: Number(d.totalRolls) || 0, completed: 0, scrapped: 0, waiting: 0,
+          inProgressRoll: null, lengthM: 0, meters: 0, startMs: null, endMs: null, workers: new Set(), order: Infinity,
+        });
+      }
+      const g = groups.get(key);
+      g.totalRolls = Math.max(g.totalRolls, Number(d.totalRolls) || 0);
+      const start = Number(d.startEpoch) || null;
+      const end = Number(d.endEpoch) || (d.completedAt ? Date.parse(d.completedAt) : null) || null;
+      if (d.status === 'completed') {
+        g.completed += 1;
+        g.lengthM += Number(d.trwReadings?.lengthM) || 0;
+        g.meters += Number(d.rollMeters) || 0;
+      } else if (d.status === 'scrapped') {
+        g.scrapped += 1;
+      } else if (d.status === 'in-progress' || d.status === 'active') {
+        g.inProgressRoll = { rollIndex: Number(d.rollIndex) || null, start: hhmm(start), startedAt: start ? new Date(start).toISOString() : null };
+      } else {
+        g.waiting += 1;
+      }
+      if (start) g.startMs = g.startMs === null ? start : Math.min(g.startMs, start);
+      if (end && d.status !== 'in-progress') g.endMs = g.endMs === null ? end : Math.max(g.endMs, end);
+      const w = d.feederWorker || d.worker;
+      if (w && (start || d.status === 'completed')) g.workers.add(w);
+      const order = start || (1e15 + (Number(d.orderIndex ?? d.queuePosition) || 0));
+      g.order = Math.min(g.order, order);
+    });
+    const list = [...groups.values()].sort((a, b) => a.order - b.order).map((g) => {
+      const finished = g.completed + g.scrapped;
+      const status = g.inProgressRoll ? 'inProgress'
+        : (g.totalRolls && finished >= g.totalRolls) ? 'completed'
+          : finished > 0 ? 'partial' : 'waiting';
+      return {
+        hinban: g.hinban, hinmei: g.hinmei, kizai: g.kizai,
+        totalRolls: g.totalRolls, completed: g.completed, scrapped: g.scrapped, waiting: g.waiting,
+        inProgressRoll: g.inProgressRoll, status,
+        lengthM: Math.round(g.lengthM * 10) / 10, meters: g.meters,
+        start: hhmm(g.startMs), end: status === 'completed' || status === 'partial' ? hhmm(g.endMs) : '',
+        workers: [...g.workers],
+      };
+    });
+    const active = list.find((g) => g.inProgressRoll);
+    const completed = list.reduce((n, g) => n + g.completed, 0);
+    m.psaRolls = {
+      completed,
+      scrapped: list.reduce((n, g) => n + g.scrapped, 0),
+      inProgress: active ? { hinban: active.hinban, rollIndex: active.inProgressRoll.rollIndex, totalRolls: active.totalRolls, start: active.inProgressRoll.start } : null,
+      groups: list,
+    };
+    if (active) {
+      m.hinban = active.hinban;
+      if (active.workers.length) m.worker = active.workers[active.workers.length - 1];
+    }
+    // Status from the line: PLC speed when fresh, else a roll in progress means running
+    const plc = PSA_LINE_LIVE.get(`第一工場|${m.id}`);
+    const plcFresh = plc && nowMs - Date.parse(plc.receivedAt) <= PSA_LINE_STALE_MS;
+    const speed = plcFresh ? plc.values?.lineSpeed : null;
+    if (typeof speed === 'number' && !['stopCall', 'maintenance', 'break', 'cncCancel'].includes(m.status)) {
+      m.status = speed > 0 ? 'running' : (m.status === 'off' && !active ? 'off' : 'idle');
+    } else if (active && (m.status === 'idle' || m.status === 'off')) {
+      m.status = 'running';
+    }
+  });
+}
+
 app.get('/api/digital-twin/:factoryName', async (req, res) => {
   try {
     const factory = String(req.params.factoryName || '').trim();
@@ -16215,6 +16311,15 @@ app.get('/api/digital-twin/:factoryName', async (req, res) => {
     const machineList = [...results.values()]
       .map(({ _sessionEquipment, ...rest }) => rest)
       .sort((a, b) => a.id.localeCompare(b.id));
+
+    // 第一工場 PSA lines: production is counted in rolls (firstFactoryProduction), not pieces/cycles
+    if (factory === '第一工場') {
+      try {
+        await attachFirstFactoryRolls(machineList, [...new Set([productionDate, calendarDate])], nowMs);
+      } catch (rErr) {
+        console.error('digital-twin 第一工場 rolls failed:', rErr.message);
+      }
+    }
 
     // Inspection tables (Kensa interactive IT1/IT2): what was submitted today, per table. SCNA only.
     // kensaDB.Date is the tablet's own local date, so use the factory's local calendar day, not JST.
