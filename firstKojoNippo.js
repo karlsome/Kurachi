@@ -6931,7 +6931,8 @@ const TRW_LIVE_POLL_MS = 1000;
 const TRW_IP_RELOOKUP_MS = 60 * 1000;
 // A finished roll gets an end reading only if the tablet sees it finish within this time.
 // Later than that the oven may have changed, so no reading is better than a wrong one.
-const TRW_END_WINDOW_MS = 5 * 60 * 1000;
+const TRW_END_WINDOW_MS = 3 * 60 * 1000;
+const TRW_START_WINDOW_MS = 3 * 60 * 1000;
 // Per-minute readings are uploaded ONCE per roll, when it has finished (trwReadings.perMinute).
 // If this tablet missed the end, it fills them in later while the miniPC still has its log.
 const TRW_MINUTES_BACKFILL_MS = 2 * 24 * 3600 * 1000;
@@ -7134,6 +7135,9 @@ function trwCheckQueue(queue) {
         const readings = it.trwReadings || {};
         const running = it.status === 'in-progress' || it.status === 'active';
         if (running && !readings.start) {
+            // Only right after the start: later the miniPC fills it from its minute log
+            // (a late "now" reading made a wrong start + roll length on 2026-12-21)
+            if (it.startEpoch && now - Number(it.startEpoch) > TRW_START_WINDOW_MS) continue;
             saveTrwReading(it, 'start', it.startEpoch || null);
         } else if (it.status === 'completed' || it.status === 'scrapped') {
             const endEpoch = trwRollEndEpoch(it);

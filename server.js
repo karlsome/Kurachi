@@ -50318,20 +50318,23 @@ const TRW_READING_NUMBER_FIELDS = [
   'windTension', 'windLength', 'rollTemp', 'rollTempTarget', 'metersRun'
 ];
 
-// Roll length (m) from the miniPC meters counter: end - start readings, else first/last minute.
+// A start/end reading counts only when it was taken close to the real start/end.
+// (2026-12-21: a tablet that woke up 7 min late saved "now" as the start -> length 8.3 m.)
+const TRW_MAX_LATE_SEC = 180;
+const TRW_ON_TIME_SEC = 90; // used for the roll length
+
+// Roll length (m) from the miniPC meters counter (metersRun):
+// start = start reading if taken on time, else the first logged minute;
+// end   = end reading if taken on time, else the last logged minute.
 function trwRollLengthM(start, end, minutes) {
   const ok = (v) => typeof v === 'number' && Number.isFinite(v);
-  if (start && end && ok(start.metersRun) && ok(end.metersRun) && end.metersRun >= start.metersRun) {
-    return Math.round((end.metersRun - start.metersRun) * 10) / 10;
-  }
-  if (Array.isArray(minutes)) {
-    const withM = minutes.filter((m) => ok(m.metersRun));
-    if (withM.length >= 2) {
-      const d = withM[withM.length - 1].metersRun - withM[0].metersRun;
-      if (d >= 0) return Math.round(d * 10) / 10;
-    }
-  }
-  return null;
+  const onTime = (r) => r && ok(r.metersRun) && (r.lateSec === null || r.lateSec === undefined || Math.abs(r.lateSec) <= TRW_ON_TIME_SEC);
+  const withM = Array.isArray(minutes) ? minutes.filter((m) => m && ok(m.metersRun)) : [];
+  const a = onTime(start) ? start.metersRun : (withM.length ? withM[0].metersRun : null);
+  const b = onTime(end) ? end.metersRun : (withM.length ? withM[withM.length - 1].metersRun : null);
+  if (!ok(a) || !ok(b) || b < a) return null;
+  if (a === b && !(onTime(start) && onTime(end)) && withM.length < 2) return null;
+  return Math.round((b - a) * 10) / 10;
 }
 
 function cleanTrwReading(raw) {
@@ -50390,9 +50393,18 @@ app.post('/api/production/queue/trw-reading', async (req, res) => {
     const { _id, phase, reading, perMinute, force } = req.body || {};
     if (!_id) return res.status(400).json({ error: '_id is required' });
     if (phase !== 'start' && phase !== 'end') return res.status(400).json({ error: "phase must be 'start' or 'end'" });
-    const clean = reading ? cleanTrwReading(reading) : null;
+    let clean = reading ? cleanTrwReading(reading) : null;
+    // Too far from the real start/end: not stored (the miniPC fills it from its minute log)
+    let tooLate = false;
+    if (clean && !force && clean.lateSec !== null && Math.abs(clean.lateSec) > TRW_MAX_LATE_SEC) {
+      tooLate = true;
+      clean = null;
+    }
     const minutes = perMinute !== undefined ? cleanTrwMinutes(perMinute) : null;
-    if (!clean && !minutes) return res.status(400).json({ error: 'nothing to save (no reading values, no perMinute)' });
+    if (!clean && !minutes) {
+      if (tooLate) return res.json({ success: true, saved: false, reason: `reading taken more than ${TRW_MAX_LATE_SEC} s from the ${phase}` });
+      return res.status(400).json({ error: 'nothing to save (no reading values, no perMinute)' });
+    }
 
     const db = client.db('submittedDB');
     const productionCol = db.collection('firstFactoryProduction');
@@ -50401,7 +50413,7 @@ app.post('/api/production/queue/trw-reading', async (req, res) => {
     let id = _id;
     try { if (ObjectId.isValid(_id)) id = new ObjectId(_id); } catch { id = _id; }
 
-    const trwProjection = { projection: { 'trwReadings.start': 1, 'trwReadings.end': 1, 'trwReadings.perMinuteCount': 1, 'trwReadings.lengthM': 1 } };
+    const trwProjection = { projection: { 'trwReadings.start': 1, 'trwReadings.end': 1, 'trwReadings.perMinuteCount': 1, 'trwReadings.lengthM': 1, 'trwReadings.perMinute.metersRun': 1 } };
     const current = await productionCol.findOne({ _id: id }, trwProjection)
       || await queueCol.findOne({ _id: id }, trwProjection);
     if (!current) return res.status(404).json({ error: 'Roll not found' });
@@ -50414,12 +50426,13 @@ app.post('/api/production/queue/trw-reading', async (req, res) => {
       set['trwReadings.perMinuteCount'] = minutes.length;
     }
     if (Object.keys(set).length) {
+      // recalculated whenever new data arrives (the latest data gives the best length)
       const lengthM = trwRollLengthM(
         set['trwReadings.start'] || have.start,
         set['trwReadings.end'] || have.end,
-        set['trwReadings.perMinute'] || null
+        set['trwReadings.perMinute'] || have.perMinute || null
       );
-      if (lengthM !== null && (force || have.lengthM === undefined || have.lengthM === null)) set['trwReadings.lengthM'] = lengthM;
+      if (lengthM !== null && lengthM !== have.lengthM) set['trwReadings.lengthM'] = lengthM;
     }
     if (!Object.keys(set).length) return res.json({ success: true, saved: false, reason: 'already stored' });
     set.updatedAt = new Date();
