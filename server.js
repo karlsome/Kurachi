@@ -448,52 +448,21 @@ app.get("/", (req, res) => {
 // SSE ROUTES - Machine Display Pages & Failsafe Group Sync
 // ============================================
 
-const machineGroupPairs = [
-  ['OZNC03', 'OZNC05'],
-  ['OZNC04', 'OZNC06'],
-  ['OZNC07', 'OZNC09'],
-  ['OZNC08', 'OZNC10']
-];
-
+// Machine pairs change from day to day (e.g. OZNC10+OZNC04 today, OZNC04+OZNC06
+// another day), so peers come ONLY from the machine ID the tablet sends
+// ("OZNC10,OZNC04"). No fixed pairs and no setsubiDB group lookup here: both
+// chained today's pair into yesterday's pair and made all 4 displays fight.
 async function getRelatedMachineIds(machineId = '') {
   const normalized = normalizeMachineSessionKey(machineId);
-  const related = new Set();
-  
   if (!normalized) return [];
-
   const tokens = normalized.split(',').map(m => m.trim().toUpperCase()).filter(Boolean);
-  tokens.forEach(t => related.add(t));
-  related.add(normalized);
-
-  // Check known hardcoded machine pairs
-  for (const pair of machineGroupPairs) {
-    const pairKey = pair.join(',');
-    const hasAny = tokens.some(t => pair.includes(t)) || normalized === pairKey;
-    if (hasAny) {
-      pair.forEach(m => related.add(m));
-      related.add(pairKey);
-    }
-  }
-
-  // Also query setsubiDB for any grouped machine definitions containing this machine
-  try {
-    const masterDb = client.db("Sasaki_Coating_MasterDB");
-    const docs = await masterDb.collection("setsubiDB").find({
-      name: { $regex: new RegExp(`(^|,)${tokens.join('|')}($|,)`, 'i') }
-    }).toArray();
-
-    docs.forEach(doc => {
-      if (doc.name && doc.name.includes(',')) {
-        const parts = doc.name.split(',').map(m => m.trim().toUpperCase()).filter(Boolean);
-        parts.forEach(p => related.add(p));
-        related.add(parts.join(','));
-      }
-    });
-  } catch (err) {
-    // Known pairs fallback
-  }
-
+  const related = new Set(tokens);
+  related.add(tokens.join(','));
   return Array.from(related);
+}
+
+function escapeRegexForMachine(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 async function getAuthoritativeMachineScan(machineId) {
@@ -516,11 +485,17 @@ async function getAuthoritativeMachineScan(machineId) {
     const submittedDb = client.db("submittedDB");
     const tabletLogDB = submittedDb.collection("tabletLogDB");
 
+    // 設備 may be stored as a group ("OZNC10,OZNC04"): match any log whose
+    // machine list contains one of this display's own machine IDs.
+    const ownTokens = relatedIds.filter(id => !id.includes(','));
+    const machineRegex = new RegExp(`(^|,)\\s*(${ownTokens.map(escapeRegexForMachine).join('|')})\\s*(,|$)`, 'i');
     const latestLogs = await tabletLogDB.find({
       Date: todayStr,
       $or: [
         { 設備: { $in: relatedIds } },
-        { 設備_原形式: { $in: relatedIds } }
+        { 設備_原形式: { $in: relatedIds } },
+        { 設備: machineRegex },
+        { 設備_原形式: machineRegex }
       ]
     }).sort({ _id: -1 }).limit(10).toArray();
 
