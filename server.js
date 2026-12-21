@@ -50326,6 +50326,12 @@ app.post('/api/production/queue/advance', async (req, res) => {
       completionUpdate.finishedEarly = true;
     }
 
+    // Workers = the crew set on Tablet 1 while this roll ran (start..print), not at feeding
+    try {
+      const crew = await crewForRoll(db, targetMachine, Number(item.startEpoch) || Date.now(), Date.now());
+      if (crew) { completionUpdate.workerRoles = crew; completionUpdate.workerRolesSource = 'crew'; }
+    } catch (e) { console.warn('advance: crew lookup failed', e.message); }
+
     if (!item.uniqueID) {
       item.uniqueID = await getNextRollUniqueID(db);
       completionUpdate.uniqueID = item.uniqueID;
@@ -50379,6 +50385,11 @@ app.post('/api/production/queue/advance', async (req, res) => {
         startEpoch: Date.now(),
         updatedAt: new Date()
       };
+      // the crew set on Tablet 1 now runs this roll
+      try {
+        const crewNow = await crewForRoll(db, targetMachine, Date.now(), Date.now());
+        if (crewNow) { nextUpdate.workerRoles = crewNow; nextUpdate.workerRolesSource = 'crew'; }
+      } catch (e) { console.warn('advance: crew for next roll failed', e.message); }
 
       if (req.body.nextRollTemperatures && typeof req.body.nextRollTemperatures === 'object') {
         const t = req.body.nextRollTemperatures;
@@ -50706,6 +50717,66 @@ app.post('/api/psa-line/live', (req, res) => {
       console.error('psa-line pendingRolls failed:', err.message);
       res.json({ ok: true, pendingRolls: [] });
     });
+});
+
+// ---------------------------------------------------------------- 第一工場 crew (workers per role)
+// Tablet 1 sends its crew (5 roles) whenever it is set or changed: submittedDB.firstFactoryCrew
+// { factory, machine, date, roles, worker, setAt }. A roll's workerRoles = everyone set while it
+// ran: the crew in force at its start plus any crew set before its print (names merged per role).
+// Rolls used to keep the crew at feeding time, which can be hours before they run.
+const CREW_ROLE_KEYS = ['feeding', 'operator', 'support', 'cutter', 'unloader'];
+
+function cleanCrewRoles(raw) {
+  const out = {};
+  for (const k of CREW_ROLE_KEYS) {
+    out[k] = Array.isArray(raw && raw[k]) ? [...new Set(raw[k].map((n) => String(n || '').trim().slice(0, 60)).filter(Boolean))].slice(0, 12) : [];
+  }
+  return out;
+}
+
+async function crewForRoll(db, machine, startMs, endMs) {
+  const col = db.collection('firstFactoryCrew');
+  const m = String(machine || '').toUpperCase();
+  const atStart = await col.find({ machine: m, setAt: { $lte: new Date(startMs) } }).sort({ setAt: -1 }).limit(1).toArray();
+  const during = await col.find({ machine: m, setAt: { $gt: new Date(startMs), $lte: new Date(endMs) } }).sort({ setAt: 1 }).toArray();
+  // a crew older than 16 h at the start is from another shift/day: ignore it
+  const entries = [...atStart.filter((c) => startMs - c.setAt.getTime() < 16 * 3600 * 1000), ...during];
+  if (!entries.length) return null;
+  const merged = cleanCrewRoles({});
+  for (const e of entries) for (const k of CREW_ROLE_KEYS) for (const n of (e.roles?.[k] || [])) if (!merged[k].includes(n)) merged[k].push(n);
+  return CREW_ROLE_KEYS.some((k) => merged[k].length) ? merged : null;
+}
+
+app.post('/api/production/crew', async (req, res) => {
+  try {
+    const { factory, machine, date, worker } = req.body || {};
+    const m = String(machine || '').trim().toUpperCase().slice(0, 40);
+    if (!m) return res.status(400).json({ error: 'machine is required' });
+    const roles = cleanCrewRoles(req.body.roles);
+    if (!CREW_ROLE_KEYS.some((k) => roles[k].length)) return res.status(400).json({ error: 'roles are empty' });
+    const db = client.db('submittedDB');
+    const col = db.collection('firstFactoryCrew');
+    const last = await col.find({ machine: m }).sort({ setAt: -1 }).limit(1).next();
+    const same = last && JSON.stringify(cleanCrewRoles(last.roles)) === JSON.stringify(roles);
+    if (!same) {
+      await col.insertOne({ factory: String(factory || '第一工場').slice(0, 40), machine: m, date: String(date || '').slice(0, 10), roles, worker: String(worker || '').slice(0, 300), setAt: new Date() });
+    }
+    // the running roll(s) of this machine get the crew of their run so far
+    const prod = db.collection('firstFactoryProduction');
+    const running = await prod.find({ machine: m, status: { $in: ['in-progress', 'active'] } }).project({ _id: 1, startEpoch: 1 }).toArray();
+    for (const r of running) {
+      const crew = await crewForRoll(db, m, Number(r.startEpoch) || Date.now(), Date.now());
+      if (crew) {
+        const set = { workerRoles: crew, workerRolesSource: 'crew', updatedAt: new Date() };
+        await prod.updateOne({ _id: r._id }, { $set: set });
+        await db.collection('firstFactoryQueue').updateOne({ _id: r._id }, { $set: set });
+      }
+    }
+    res.json({ success: true, changed: !same, runningUpdated: running.length });
+  } catch (err) {
+    console.error('❌ POST /api/production/crew:', err);
+    res.status(500).json({ error: 'crew save failed' });
+  }
 });
 
 // ---------------------------------------------------------------- PSA roll meters (計数器)

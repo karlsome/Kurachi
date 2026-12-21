@@ -193,6 +193,37 @@ function getWorkerRolesPayload() {
 
 function persistWorkerRoles() {
     localStorage.setItem('firstkojo_nippo_worker_roles', JSON.stringify(state.workerRoles));
+    scheduleCrewSync();
+}
+
+// Crew -> server (2026-12-21): each roll records the crew set while it RUNS (server keeps a
+// timeline in firstFactoryCrew), not the crew at feeding time. Sent a few seconds after a change
+// (edits settle), on confirm and on page load; the server ignores an unchanged crew.
+let crewSyncTimer = null;
+function scheduleCrewSync(delayMs = 4000) {
+    clearTimeout(crewSyncTimer);
+    crewSyncTimer = setTimeout(syncCrewToServer, delayMs);
+}
+
+async function syncCrewToServer() {
+    const roles = getWorkerRolesPayload();
+    if (!WORKER_ROLES.some(r => (roles[r.key] || []).length)) return;
+    try {
+        await fetch(`${serverURL}/api/production/crew`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                factory: '第一工場',
+                machine: state.machineName || 'PSA2',
+                date: state.selectedDate,
+                roles,
+                worker: summarizeWorkerRoles(state.workerRoles)
+            })
+        });
+    } catch (e) {
+        console.warn('crew sync failed (retry in 1 min)', e.message);
+        scheduleCrewSync(60000);
+    }
 }
 
 function roleLabelHtml(role, idx) {
@@ -458,11 +489,13 @@ function proceedFromStep0() {
     state.workerName = summary;
     localStorage.setItem('firstkojo_nippo_worker_name', summary);
     persistWorkerRoles();
+    syncCrewToServer();
     initWorker();
     switchMainTab(1); // Jump to List tab
 }
 
 function confirmWorkerName() {
+    syncCrewToServer();
     updateTabLocks();
     switchMainTab(1); // Jump to List tab
 }
@@ -9695,6 +9728,7 @@ function setupSidebar() {
 document.addEventListener('DOMContentLoaded', () => {
     parseParams();
     initWorker();
+    if (state.workerName) scheduleCrewSync(3000); // server learns the current crew (ignored if unchanged)
     setupMainTabs();
     setupSidebar();
     setupDateControls();
