@@ -7499,6 +7499,13 @@ function renderStagingQueue() {
 
         rowsHTML += `
             <div class="queue-flat-row is-staged" data-queue-id="${item._id}">
+                <button type="button" class="btn-queue-drag-handle" onclick="event.stopPropagation()" title="ドラッグして順序変更 (Drag to reorder)" aria-label="ドラッグして順序変更">
+                        <svg viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none">
+                            <line x1="4" y1="7" x2="20" y2="7"/>
+                            <line x1="4" y1="12" x2="20" y2="12"/>
+                            <line x1="4" y1="17" x2="20" y2="17"/>
+                        </svg>
+                    </button>
                 <div class="queue-flat-left">
                     <span class="queue-pos-tag pos-queued">#${posNum} ${_t('fk_waiting_tag')}</span>
                     ${photoThumb}
@@ -7515,13 +7522,6 @@ function renderStagingQueue() {
                     </div>
                 </div>
                 <div class="queue-flat-right" onclick="event.stopPropagation()">
-                    <button type="button" class="btn-queue-drag-handle" title="長押しまたはドラッグして順序変更" aria-label="ドラッグして順序変更">
-                        <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
-                            <circle cx="12" cy="5" r="2.2"/>
-                            <circle cx="12" cy="12" r="2.2"/>
-                            <circle cx="12" cy="19" r="2.2"/>
-                        </svg>
-                    </button>
                     <button type="button" class="btn-staging-action btn-staging-cancel" onclick="cancelQueueItem('${item._id}', '${kizaiCode}')" title="${_t('fk_btn_cancel')}">${_t('fk_btn_cancel')}</button>
                     <button type="button" class="btn-queue-more" onclick="openQueueRowMenu('${item._id}', this, event)" title="その他 (写真の撮り直しなど)" aria-label="その他">
                         <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><circle cx="5" cy="12" r="2.2"/><circle cx="12" cy="12" r="2.2"/><circle cx="19" cy="12" r="2.2"/></svg>
