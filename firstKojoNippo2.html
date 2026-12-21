@@ -1623,7 +1623,13 @@
                 font-size: 1.75rem;
             }
         }
-    </style>
+            /* PSA2 winder counter (計数器) on the active roll card */
+        .psa-counter-chip { display: inline-flex; align-items: baseline; gap: 4px; padding: 2px 10px; border-radius: 8px;
+            background: rgba(34, 197, 94, 0.10); border: 1px solid rgba(34, 197, 94, 0.45); color: #166534; font-weight: 700; }
+        .psa-counter-chip strong { font-size: 1.25rem; font-variant-numeric: tabular-nums; color: #15803d; }
+        .psa-counter-chip.is-offline { background: #F1F5F9; border-color: #CBD5E1; color: #64748B; }
+        .psa-counter-chip.is-offline strong { color: #64748B; }
+</style>
 </head>
 
 <body>

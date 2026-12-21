@@ -297,6 +297,145 @@ function isSpecialKinuuraHinban(hinban) {
 // -----------------------------------------------------
 // Brother Label Printing Helpers (iOS / Android / Desktop)
 // -----------------------------------------------------
+// =====================================================
+// PSA roll meters from the winder counter (計数器, PLC DM15741) — source of truth per roll
+// The worker presses RESET on the counter at every roll change, then prints here.
+// The PSA2 miniPC (trw_ocr, :5056) catches the counter peak just before each reset
+// (GET /api/psa/roll-meter). At print the label, barcode and record get that value
+// (one decimal). Fallbacks: server copy of the cuts, then the planned meters.
+// =====================================================
+const PSA_COUNTER_MACHINES = ['PSA2'];
+const PSA_MINIPC_PORT = 5056;
+const PSA_IP_LOOKUP_URL = 'https://script.google.com/macros/s/AKfycbyC6-KiT3xwGiahhzhB-L-OOL8ufG0WqnT5mjEelGBKGnbiqVAS6qjT78FlzBUHqTn3Gg/exec';
+const PSA_CUT_MIN_ROLL_MS = 60 * 1000;      // a roll's peak comes at least 1 min after it started
+const PSA_COUNTER_RESET_AT_START_M = 30;    // same rule as the server (psaCounterLength)
+const PSA_COUNTER_POLL_MS = 1000;
+const psaCounter = { ip: null, ipLookup: null, lastLookupAt: 0, data: null, dataAt: 0, timer: null, busy: false };
+
+function isPsaCounterMachine() {
+    return PSA_COUNTER_MACHINES.includes(String(state.machineName || '').toUpperCase());
+}
+
+async function psaResolveIp(force = false) {
+    if (psaCounter.ip && !force) return psaCounter.ip;
+    if (psaCounter.ipLookup) return psaCounter.ipLookup;
+    psaCounter.lastLookupAt = Date.now();
+    psaCounter.ipLookup = (async () => {
+        try {
+            const ctl = new AbortController();
+            const t = setTimeout(() => ctl.abort(), 4500);
+            const res = await fetch(`${PSA_IP_LOOKUP_URL}?filter=${encodeURIComponent(state.machineName)}&_t=${Date.now()}`, { signal: ctl.signal });
+            clearTimeout(t);
+            const ip = (await res.text()).replace(/"/g, '').trim();
+            if (/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) psaCounter.ip = ip;
+        } catch (e) {
+            console.warn('PSA counter: miniPC IP lookup failed', e.message);
+        } finally {
+            psaCounter.ipLookup = null;
+        }
+        return psaCounter.ip;
+    })();
+    return psaCounter.ipLookup;
+}
+
+// {current, peakSinceReset, cuts:[{at, peak, peakAt}]} from the miniPC, else from the server, else null
+async function psaFetchRollMeter(timeoutMs = 1500) {
+    const ip = await psaResolveIp();
+    if (ip) {
+        try {
+            const ctl = new AbortController();
+            const t = setTimeout(() => ctl.abort(), timeoutMs);
+            const res = await fetch(`http://${ip}:${PSA_MINIPC_PORT}/api/psa/roll-meter`, { signal: ctl.signal, cache: 'no-store' });
+            clearTimeout(t);
+            const data = await res.json();
+            if (data && data.success) {
+                psaCounter.data = { ...data, via: 'miniPC' };
+                psaCounter.dataAt = Date.now();
+                return psaCounter.data;
+            }
+        } catch (e) {
+            if (Date.now() - psaCounter.lastLookupAt > 60000) psaResolveIp(true);
+        }
+    }
+    return null;
+}
+
+async function psaFetchRollMeterServer() {
+    try {
+        const ctl = new AbortController();
+        const t = setTimeout(() => ctl.abort(), 5000);
+        const res = await fetch(`${serverURL}/api/psa-line/roll-meter?machine=${encodeURIComponent(state.machineName)}`, { signal: ctl.signal, cache: 'no-store' });
+        clearTimeout(t);
+        const data = await res.json();
+        if (data && data.success) return { ...data, via: 'server', current: data.stale ? null : data.current };
+    } catch (e) {
+        console.warn('PSA counter: server fallback failed', e.message);
+    }
+    return null;
+}
+
+function psaRollStartMs(item) {
+    const n = Number(item.startEpoch);
+    if (Number.isFinite(n) && n > 0) return n;
+    const d = Date.parse(item.startedAt || item.actualStartAt || '');
+    return Number.isFinite(d) ? d : null;
+}
+
+function psaCounterLength(peak, item) {
+    if (!Number.isFinite(peak)) return null;
+    const s = Number(item?.trwReadings?.start?.windLength);
+    if (Number.isFinite(s) && s > PSA_COUNTER_RESET_AT_START_M && peak > s) return Math.round((peak - s) * 10) / 10;
+    return Math.round(peak * 10) / 10;
+}
+
+// The roll's real meters: the counter peak before the worker's RESET for this roll,
+// or (not reset yet) the counter now. Returns {meters, cut, via} or null.
+function psaPickRollMeters(data, item) {
+    if (!data) return null;
+    const startMs = psaRollStartMs(item);
+    const cuts = (data.cuts || []).filter(c => {
+        const peakAt = Date.parse(c.peakAt);
+        return Number(c.peak) > 0 && Number.isFinite(peakAt) && (!startMs || peakAt > startMs + PSA_CUT_MIN_ROLL_MS);
+    });
+    if (cuts.length) {
+        const cut = cuts[cuts.length - 1];
+        const meters = psaCounterLength(Number(cut.peak), item);
+        if (meters > 0) return { meters, cut: { at: cut.at, peak: cut.peak, peakAt: cut.peakAt, after: cut.after ?? null }, via: data.via, kind: 'reset' };
+    }
+    const cur = Number(data.current);
+    if (Number.isFinite(cur) && cur >= 1) {
+        const meters = psaCounterLength(cur, item);
+        if (meters > 0) return { meters, cut: null, via: data.via, kind: 'live' };
+    }
+    return null;
+}
+
+async function psaGetRollMeters(item) {
+    if (!isPsaCounterMachine()) return null;
+    const pick = psaPickRollMeters(await psaFetchRollMeter(2000), item);
+    if (pick) return pick;
+    return psaPickRollMeters(await psaFetchRollMeterServer(), item);
+}
+
+// Live counter on the active card (updated in place every second)
+function psaUpdateCounterDisplay() {
+    const el = document.getElementById('psaCounterLive');
+    if (!el) return;
+    const d = psaCounter.data;
+    const fresh = d && Date.now() - psaCounter.dataAt < 5000 && Number.isFinite(Number(d.current));
+    el.textContent = fresh ? Number(d.current).toFixed(1) : '—';
+    el.closest('.psa-counter-chip')?.classList.toggle('is-offline', !fresh);
+}
+
+function psaStartCounterPoll() {
+    if (!isPsaCounterMachine() || psaCounter.timer) return;
+    psaCounter.timer = setInterval(async () => {
+        if (psaCounter.busy || document.hidden || !state.activeItem) return;
+        psaCounter.busy = true;
+        try { await psaFetchRollMeter(1500); } finally { psaCounter.busy = false; psaUpdateCounterDisplay(); }
+    }, PSA_COUNTER_POLL_MS);
+}
+
 function buildBrotherPrintFields(item, rollIndex, totalRolls) {
     let yymmdd = '';
     if (state.selectedDate && state.selectedDate.includes('-')) {
@@ -559,6 +698,13 @@ function openFinishEarlyModal() {
     }
     if (inputActual) {
         inputActual.value = plannedMeters > 0 ? plannedMeters : '';
+        // PSA2: prefill with the winder counter (real meters of this roll)
+        psaGetRollMeters(item).then((pick) => {
+            if (pick && inputActual && document.getElementById('finishEarlyModal')?.classList.contains('open')) {
+                inputActual.value = pick.meters;
+                inputActual.select();
+            }
+        }).catch(() => {});
         setTimeout(() => {
             inputActual.focus();
             inputActual.select();
@@ -806,6 +952,8 @@ function renderApp() {
 }
 
 function renderHeroCard() {
+    psaStartCounterPoll();
+    setTimeout(psaUpdateCounterDisplay, 0);
     const wrapper = document.getElementById('heroCardWrapper');
     if (!wrapper) return;
 
@@ -903,7 +1051,9 @@ function renderHeroCard() {
                     ${listNum ? `<span class="roll-sub-badge" style="font-size: 0.825rem; font-weight: 800; color: #1E293B; background: #F1F5F9; border: 1px solid #CBD5E1; padding: 2px 8px; border-radius: 6px;">#${listNum}</span><span class="hero-meta-divider">•</span>` : ''}
                     <span>Roll <strong style="font-size: 1.1rem;">${curRoll}</strong> / ${totalRolls} ${rollUnit}</span>
                     <span class="hero-meta-divider">•</span>
-                    <span><strong>${metersPerRoll}</strong>${metersPerRollText}</span>
+                    ${isPsaCounterMachine() ? `
+                        <span class="psa-counter-chip" title="計数器 (巻取長さ) — 印刷時にこの巻の実測メーターをラベルに使用">計数器 <strong id="psaCounterLive">—</strong> m <span style="opacity:.6;font-weight:600;">/ 予定 ${metersPerRoll} m</span></span>
+                    ` : `<span><strong>${metersPerRoll}</strong>${metersPerRollText}</span>`}
                     <span class="hero-meta-divider">•</span>
                     <span><strong>${escapeHtml(color)}</strong></span>
                     ${shippingDest && shippingDest !== '—' ? `
@@ -1601,6 +1751,22 @@ async function handlePrintRollLabel() {
     const curRoll = Number(item.currentRollIndex || item.rollIndex || 1);
     const totalRolls = Number(item.totalRolls) || 1;
 
+    // PSA2: the roll's real meters from the winder counter go on the label and the record
+    let counterOpts = {};
+    if (isPsaCounterMachine()) {
+        showPrintProgressModal('計数器を読み取り中...', `【${item.hinban}】Roll ${curRoll} / ${totalRolls}`);
+        const pick = await psaGetRollMeters(item);
+        if (pick) {
+            item.meters = pick.meters;
+            item.rollMeters = pick.meters;
+            counterOpts = { meters: pick.meters, counterMeters: pick.meters, meterSource: 'counter', counterCut: pick.cut, counterVia: pick.via, counterKind: pick.kind };
+            console.log(`📏 Roll meters from counter: ${pick.meters} m (${pick.kind}, via ${pick.via})`, pick.cut);
+        } else {
+            counterOpts = { meterSource: 'planned' };
+            showToast('計数器を読み取れませんでした。予定メーターで印刷します', 'warning', 5000);
+        }
+    }
+
     // Build fields
     const fields = buildBrotherPrintFields(item, curRoll, totalRolls);
     console.log(`🖨️ Printing Roll ${curRoll}/${totalRolls} for [${item.hinban}]:`, fields);
@@ -1651,7 +1817,7 @@ async function handlePrintRollLabel() {
             printSuccess: true
         };
 
-        await advanceQueueRoll(item, curRoll, totalRolls, { printLog: printLogPayload });
+        await advanceQueueRoll(item, curRoll, totalRolls, { printLog: printLogPayload, ...counterOpts });
 
         showToast(`✅ Roll ${curRoll}/${totalRolls} のラベルを発行しました`, 'success');
     } catch (err) {
@@ -1684,9 +1850,11 @@ async function handleCantPrintAdvance() {
     showPrintProgressModal('手動進行中...', `【${item.hinban}】Roll ${curRoll} / ${totalRolls} (印刷不可・進行)`);
 
     try {
+        const pick = await psaGetRollMeters(item);
         await advanceQueueRoll(item, curRoll, totalRolls, {
             manualAdvance: true,
-            reason: '印刷不可による手動進行'
+            reason: '印刷不可による手動進行',
+            ...(pick ? { meters: pick.meters, counterMeters: pick.meters, meterSource: 'counter', counterCut: pick.cut, counterVia: pick.via, counterKind: pick.kind } : {})
         });
         updatePrintProgressSuccess('完了！', `Roll ${curRoll} / ${totalRolls} を印刷不可として完了しました`);
         showToast(`⚠️ Roll ${curRoll}/${totalRolls} を印刷不可として完了し、次へ進めました`, 'warning', 4000);
@@ -1714,7 +1882,12 @@ async function advanceQueueRoll(item, curRoll, totalRolls, options = {}) {
             reason: options.reason || '',
             printLog: options.printLog || null,
             meters: options.meters !== undefined ? options.meters : (item.meters || item.rollMeters),
-            finishedEarly: Boolean(options.finishedEarly)
+            finishedEarly: Boolean(options.finishedEarly),
+            counterMeters: options.counterMeters ?? null,
+            meterSource: options.meterSource || null,
+            counterCut: options.counterCut || null,
+            counterVia: options.counterVia || null,
+            counterKind: options.counterKind || null
         };
 
         const res = await fetch(`${serverURL}/api/production/queue/advance`, {

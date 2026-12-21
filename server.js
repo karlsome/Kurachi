@@ -50220,6 +50220,31 @@ app.post('/api/production/queue/advance', async (req, res) => {
     if (req.body.meters !== undefined && req.body.meters !== null) {
       completionUpdate.meters = Number(req.body.meters);
       completionUpdate.rollMeters = Number(req.body.meters);
+      completionUpdate.labelMeters = Number(req.body.meters); // what was printed on the label
+    }
+    if (item.plannedMeters === undefined) {
+      const planned = Number(item.rollMeters ?? item.meters ?? item.metersPerRoll);
+      if (Number.isFinite(planned)) completionUpdate.plannedMeters = planned;
+    }
+    // 第一工場 PSA: the winder counter (計数器) is the roll's real meters (source of truth).
+    // Tablet 2 reads it from the miniPC at print; the miniPC may also have sent it already (roll-cut).
+    const tabletCounter = Number(req.body.counterMeters);
+    if (req.body.meterSource === 'counter' && Number.isFinite(tabletCounter) && tabletCounter > 0) {
+      completionUpdate.counterMeters = Math.round(tabletCounter * 10) / 10;
+      completionUpdate.meterSource = 'counter';
+      if (req.body.counterCut && typeof req.body.counterCut === 'object') {
+        completionUpdate.counterCut = psaCleanCut(req.body.counterCut);
+      }
+    } else if (Number.isFinite(Number(item.counterMeters)) && !req.body.finishedEarly) {
+      completionUpdate.meterSource = item.meterSource || 'counter';
+    } else if (req.body.meterSource) {
+      completionUpdate.meterSource = String(req.body.meterSource).slice(0, 20);
+    }
+    const realMeters = completionUpdate.counterMeters ?? (req.body.finishedEarly ? null : Number(item.counterMeters));
+    if (Number.isFinite(realMeters) && realMeters > 0 && !req.body.finishedEarly) {
+      completionUpdate.meters = realMeters;
+      completionUpdate.rollMeters = realMeters;
+      completionUpdate['trwReadings.lengthM'] = realMeters;
     }
 
     if (req.body.finishedEarly) {
@@ -50518,7 +50543,7 @@ app.post('/api/production/queue/trw-reading', async (req, res) => {
     let id = _id;
     try { if (ObjectId.isValid(_id)) id = new ObjectId(_id); } catch { id = _id; }
 
-    const trwProjection = { projection: { 'trwReadings.start': 1, 'trwReadings.end': 1, 'trwReadings.perMinuteCount': 1, 'trwReadings.lengthM': 1, 'trwReadings.perMinute.metersRun': 1 } };
+    const trwProjection = { projection: { 'trwReadings.start': 1, 'trwReadings.end': 1, 'trwReadings.perMinuteCount': 1, 'trwReadings.lengthM': 1, 'trwReadings.perMinute.metersRun': 1, counterMeters: 1 } };
     const current = await productionCol.findOne({ _id: id }, trwProjection)
       || await queueCol.findOne({ _id: id }, trwProjection);
     if (!current) return res.status(404).json({ error: 'Roll not found' });
@@ -50537,7 +50562,11 @@ app.post('/api/production/queue/trw-reading', async (req, res) => {
         set['trwReadings.end'] || have.end,
         set['trwReadings.perMinute'] || have.perMinute || null
       );
-      if (lengthM !== null && lengthM !== have.lengthM) set['trwReadings.lengthM'] = lengthM;
+      // the winder counter (計数器) is the real roll length when we have it
+      const counter = Number(current.counterMeters);
+      if (Number.isFinite(counter) && counter > 0) {
+        if (counter !== have.lengthM) set['trwReadings.lengthM'] = counter;
+      } else if (lengthM !== null && lengthM !== have.lengthM) set['trwReadings.lengthM'] = lengthM;
     }
     if (!Object.keys(set).length) return res.json({ success: true, saved: false, reason: 'already stored' });
     set.updatedAt = new Date();
@@ -50570,7 +50599,7 @@ const PSA_LINE_STALE_MS = 3 * 60 * 1000;
 const PSA_LINE_VALUE_KEYS = TRW_READING_NUMBER_FIELDS;
 
 app.post('/api/psa-line/live', (req, res) => {
-  const { factory, machine, values, metersRun, lastSuccessfulRead, plcStatus } = req.body || {};
+  const { factory, machine, values, metersRun, lastSuccessfulRead, plcStatus, rollMeter } = req.body || {};
   const f = String(factory || '').trim().slice(0, 40);
   const m = String(machine || '').trim().toUpperCase().slice(0, 40);
   if (!f || !m || !values || typeof values !== 'object') return res.status(400).json({ error: 'factory, machine and values are required' });
@@ -50586,6 +50615,11 @@ app.post('/api/psa-line/live', (req, res) => {
     machine: m,
     values: clean,
     plcStatus: typeof plcStatus === 'string' ? plcStatus.slice(0, 20) : '',
+    rollMeter: rollMeter && typeof rollMeter === 'object' ? {
+      current: Number.isFinite(Number(rollMeter.current)) ? Number(rollMeter.current) : null,
+      peakSinceReset: Number.isFinite(Number(rollMeter.peakSinceReset)) ? Number(rollMeter.peakSinceReset) : null,
+      currentAt: rollMeter.currentAt || null,
+    } : null,
     lastSuccessfulRead: readAt && !isNaN(readAt.getTime()) ? readAt.toISOString() : null,
     receivedAt: new Date().toISOString(),
   });
@@ -50597,6 +50631,85 @@ app.post('/api/psa-line/live', (req, res) => {
       console.error('psa-line pendingRolls failed:', err.message);
       res.json({ ok: true, pendingRolls: [] });
     });
+});
+
+// ---------------------------------------------------------------- PSA roll meters (計数器)
+// The worker resets the winder counter (DM15741) at every roll change (RESET first, then Tablet 2
+// prints). The miniPC catches the peak just before each reset and posts it here at once.
+// That peak is the roll's real meters (source of truth); kept in submittedDB.psaRollCuts.
+const PSA_CUT_MIN_ROLL_SEC = 60;     // the peak must come at least this long after the roll started
+const PSA_COUNTER_RESET_AT_START_M = 30; // counter below this at roll start = it was reset for this roll
+
+function psaCleanCut(c) {
+  const d = (v) => { const x = v ? new Date(v) : null; return x && !isNaN(x.getTime()) ? x : null; };
+  const n = (v) => { const x = Number(v); return Number.isFinite(x) ? Math.round(x * 10) / 10 : null; };
+  return { at: d(c.at), peak: n(c.peak), peakAt: d(c.peakAt), after: n(c.after) };
+}
+
+// Roll length from a counter peak: the whole peak if the counter was reset when the roll started,
+// otherwise peak minus the counter at roll start (worker forgot the reset).
+function psaCounterLength(peak, startWind) {
+  if (!Number.isFinite(peak)) return null;
+  const s = Number(startWind);
+  if (Number.isFinite(s) && s > PSA_COUNTER_RESET_AT_START_M && peak > s) return Math.round((peak - s) * 10) / 10;
+  return Math.round(peak * 10) / 10;
+}
+
+app.post('/api/psa-line/roll-cut', async (req, res) => {
+  try {
+    const { factory, machine } = req.body || {};
+    const m = String(machine || '').trim().toUpperCase().slice(0, 40);
+    const cut = psaCleanCut((req.body && req.body.cut) || {});
+    if (!m || !cut.at || !cut.peakAt || !(cut.peak > 0)) return res.status(400).json({ error: 'machine and cut {at, peak, peakAt} are required' });
+    const db = client.db('submittedDB');
+    const cutsCol = db.collection('psaRollCuts');
+    const dup = await cutsCol.findOne({ machine: m, at: cut.at });
+    if (dup) return res.json({ ok: true, duplicate: true, rollId: dup.rollId || null });
+
+    // The roll this cut ends: the latest roll of this machine that started well before the peak
+    // and was still running at the reset (or finished a moment before it).
+    const prod = db.collection('firstFactoryProduction');
+    const roll = await prod.find({
+      machine: m,
+      startEpoch: { $lte: cut.peakAt.getTime() - PSA_CUT_MIN_ROLL_SEC * 1000, $gte: cut.at.getTime() - 12 * 3600 * 1000 },
+      status: { $in: ['in-progress', 'active', 'completed'] },
+    }).sort({ startEpoch: -1 }).limit(1).project({ _id: 1, status: 1, endEpoch: 1, counterMeters: 1, 'trwReadings.start.windLength': 1, hinban: 1, rollIndex: 1 }).next();
+    const fits = roll && (roll.status !== 'completed' || !roll.endEpoch || roll.endEpoch >= cut.at.getTime() - 5 * 60 * 1000);
+    let lengthM = null;
+    if (fits) {
+      lengthM = psaCounterLength(cut.peak, roll.trwReadings?.start?.windLength);
+      if (!Number.isFinite(Number(roll.counterMeters))) {
+        const set = { counterMeters: lengthM, counterCut: cut, meterSource: 'counter', 'trwReadings.lengthM': lengthM, updatedAt: new Date() };
+        // a finished roll gets its real meters now; a running roll gets them at print (advance)
+        if (roll.status === 'completed') { set.meters = lengthM; set.rollMeters = lengthM; }
+        await prod.updateOne({ _id: roll._id }, { $set: set });
+        await db.collection('firstFactoryQueue').updateOne({ _id: roll._id }, { $set: set });
+      }
+    }
+    await cutsCol.insertOne({ factory: String(factory || '').slice(0, 40), machine: m, ...cut, rollId: fits ? roll._id : null, lengthM, receivedAt: new Date() });
+    console.log(`📏 ${m} roll cut ${cut.peak} m at ${cut.at.toISOString()} -> ${fits ? `${roll.hinban} #${roll.rollIndex} = ${lengthM} m` : 'no roll'}`);
+    res.json({ ok: true, rollId: fits ? roll._id : null, lengthM });
+  } catch (err) {
+    console.error('❌ POST /api/psa-line/roll-cut:', err);
+    res.status(500).json({ error: 'roll-cut failed' });
+  }
+});
+
+// Counter now + recent cuts (Tablet 2 fallback when it cannot reach the miniPC)
+app.get('/api/psa-line/roll-meter', async (req, res) => {
+  try {
+    const m = String(req.query.machine || 'PSA2').toUpperCase();
+    const factory = String(req.query.factory || '第一工場');
+    const live = psaLinesForFactory(factory)[m] || null;
+    const cuts = await client.db('submittedDB').collection('psaRollCuts')
+      .find({ machine: m, at: { $gte: new Date(Date.now() - 24 * 3600 * 1000) } }).sort({ at: -1 }).limit(10)
+      .project({ _id: 0, at: 1, peak: 1, peakAt: 1, after: 1, rollId: 1, lengthM: 1 }).toArray();
+    res.json({ success: true, machine: m, current: live?.rollMeter?.current ?? live?.values?.windLength ?? null,
+      currentAt: live?.rollMeter?.currentAt || live?.lastSuccessfulRead || null, stale: live ? live.stale : true, cuts: cuts.reverse() });
+  } catch (err) {
+    console.error('❌ GET /api/psa-line/roll-meter:', err);
+    res.status(500).json({ error: 'roll-meter failed' });
+  }
 });
 
 // Running / finished rolls of the last 2 days without start reading, end reading or minutes.

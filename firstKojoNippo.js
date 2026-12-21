@@ -6914,7 +6914,8 @@ async function fetchProductionQueue() {
 //   trwReadings.start / trwReadings.end  (firstFactoryProduction + firstFactoryQueue)
 // Each reading: ambientTemp, ambientHumidity, ovenTemp1-3, capturedAt, eventAt, lateSec, ocrStatus,
 // and since 2026-12-18 the PSA2 line values (PSA_LINE_TILES keys) + metersRun.
-// Roll length: trwReadings.lengthM (server: metersRun at end - at start).
+// Roll length: trwReadings.lengthM = the 計数器 peak before the worker's RESET (server counterMeters);
+// only when there is no counter value: metersRun at end - at start.
 // Nothing is saved while a roll runs: the miniPC keeps one line per minute on its disk.
 // When the roll has finished, its per-minute readings from the miniPC's log are added once:
 //   trwReadings.perMinute: [{ at, ambientTemp, ..., ocrStatus }], trwReadings.perMinuteCount
@@ -6957,7 +6958,7 @@ const PSA_LINE_TILES = [
     { keys: ['gapLami3L', 'gapLami3R'], label: 'ラミネート3 L / R', en: 'Gap 3', unit: 'mm' },
     { keys: ['gapConveyor'], label: 'コンベアギャップ', en: 'Conveyor gap', unit: 'mm' },
     { keys: ['windTension'], label: '巻取張力', en: 'Tension', unit: '%' },
-    { keys: ['windLength'], label: '巻取長さ', en: 'Wound length', unit: 'm' },
+    { keys: ['windLength'], label: '計数器 (巻取長さ)', en: 'Roll counter (wound length)', unit: 'm' }, // DM15741 = the 計数器 the worker resets per roll
     { keys: ['rollTemp', 'rollTempTarget'], label: 'ロール温度 / 目標', en: 'Roll temp', unit: '°C' }
 ];
 // Every number kept on a reading (metersRun = the miniPC's own meters counter)
