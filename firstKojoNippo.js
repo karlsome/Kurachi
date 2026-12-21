@@ -8414,6 +8414,7 @@ function openHistoryDetailModal(itemId, event) {
         ${row('S引長', val(doc.shiki, ' m'))}
         ${row('実長', val(doc.bicho ?? doc.meters, ' m'))}
         ${row('実巻長 (完了時)', val(doc.meters ?? doc.rollMeters, ' m'))}
+        ${doc.counterMeters != null ? row('計数器 (PLC)', `${val(doc.counterMeters, ' m')}${doc.labelMeters != null && Number(doc.labelMeters) !== Number(doc.counterMeters) ? ` <span class="hd-muted">ラベル ${escapeHtml(doc.labelMeters)} m</span>` : ''}`) : ''}
 
         <div class="hd-section">作業者 (Workers)</div>
         ${row('投入登録 (タブレット1)', `${val(doc.feederWorker || doc.worker)}${fedAt ? ` <span class="hd-muted">${fedAt}</span>` : ''}`)}
@@ -8738,7 +8739,9 @@ function renderHistoryList() {
             status: doc.status || 'completed',
             orderIndex: Number(orderIndex) || (qIdx + 1),
             kizai: (matchedSched && (matchedSched.kizai || matchedSched.hinban)) || getScheduleDisplayName(doc) || '材料',
-            meters: doc.bicho || doc.rollMeters || doc.meters || 0,
+            // PSA2: the winder counter (計数器) is the roll's real meters; else the raw label's 実長
+            meters: Number.isFinite(Number(doc.counterMeters)) && Number(doc.counterMeters) > 0 ? Number(doc.counterMeters) : (doc.bicho || doc.rollMeters || doc.meters || 0),
+            fromCounter: Number.isFinite(Number(doc.counterMeters)) && Number(doc.counterMeters) > 0,
             lotNo: doc.lotNo || '',
             photoUrl: doc.imageUrl || doc.photoUrl || '',
             thumbUrl: getThumbUrl(doc, getItemEdits()[doc.itemId] || null),
@@ -8843,7 +8846,7 @@ function renderHistoryList() {
                         <div style="width: 34px; height: 34px; border-radius: 6px; background: #F3F4F6; border: 1px dashed #D1D5DB; display: flex; align-items: center; justify-content: center; color: #9CA3AF; font-size: 0.65rem; flex-shrink: 0;">-</div>
                     `}
                     <span class="history-item-hinban" style="font-weight: 700; color: #0F172A; font-size: 0.95rem;">${it.kizai}</span>
-                    <span class="tag-pill meter-tag" style="font-size: 0.8rem; padding: 2px 8px;">${it.meters ? it.meters + ' m' : '0 m'}</span>
+                    <span class="tag-pill meter-tag ${it.fromCounter ? 'is-counter' : ''}" style="font-size: 0.8rem; padding: 2px 8px;" title="${it.fromCounter ? '計数器 (PLC) の実測メーター' : '材料ラベルの実長 (入力値)'}">${it.meters ? (it.fromCounter ? Number(it.meters).toFixed(1) : it.meters) + ' m' : '0 m'}</span>
                     ${statusTagHTML}
                 </div>
 
