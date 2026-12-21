@@ -635,6 +635,16 @@ function openPhotoModal(photoUrl, captionText) {
 // POST /api/firstkojo/roll-photo. Works for the active roll and for finished rolls (history).
 // =====================================================
 const rollPhotoState = { item: null, base64: '', busy: false, after: null };
+// Photos saved from this tablet, by roll id: shown even when a queue refresh that started before
+// the save comes back with the old data (the server has them; the next refresh brings them too).
+const savedRollPhotos = {};
+
+function rollExtraPhotos(item) {
+    const fromDoc = Array.isArray(item.extraPhotos) ? item.extraPhotos.filter(p => p && p.url) : [];
+    const local = savedRollPhotos[String(item._id || item.queueId || '')] || [];
+    const urls = new Set(fromDoc.map(p => p.url));
+    return [...fromDoc, ...local.filter(p => !urls.has(p.url))];
+}
 
 function findRollById(id) {
     if (!id) return null;
@@ -647,7 +657,7 @@ function rollPhotoList(item) {
     const list = [];
     const first = item.imageUrl || item.photoUrl || '';
     if (first) list.push({ url: first, thumbUrl: item.imageThumbUrl || first, label: '投入時 (タブレット1)', note: '', takenAt: item.startedAt || item.createdAt || '' });
-    (Array.isArray(item.extraPhotos) ? item.extraPhotos : []).forEach((p, i) => {
+    rollExtraPhotos(item).forEach((p, i) => {
         if (p && p.url) list.push({ url: p.url, thumbUrl: p.thumbUrl || p.url, label: `追加 ${i + 1} (${p.tablet === 'tablet1' ? 'タブレット1' : 'タブレット2'})`, note: p.note || '', takenAt: p.takenAt || '', worker: p.worker || '' });
     });
     return list;
@@ -794,12 +804,13 @@ async function saveRollPhoto() {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
-        item.extraPhotos = [...(Array.isArray(item.extraPhotos) ? item.extraPhotos : []), data.photo];
+        const rid = String(item._id || item.queueId || '');
+        savedRollPhotos[rid] = [...(savedRollPhotos[rid] || []), data.photo];
         closeRollPhotoModal();
         showToast('追加写真を保存しました', 'success', 3000);
         renderHeroCard();
         if (document.getElementById('historyDetailModal')?.classList.contains('open')) {
-            handleHistoryItemClick(String(item._id || item.queueId || item.itemId));
+            handleHistoryItemClick(rid);
         }
     } catch (err) {
         console.error('roll photo save failed', err);

@@ -8463,12 +8463,17 @@ function openHistoryDetailModal(itemId, event) {
 // The feeding photo (imageUrl) stays.
 // -----------------------------------------------------
 const t1RollPhoto = { itemId: null, doc: null, base64: '', busy: false };
+// Photos saved from this tablet, by roll id (a history refresh that started before the save may
+// come back with the old data; these stay visible until the server data has them)
+const t1SavedRollPhotos = {};
 
 function t1RollPhotoList(doc, it) {
     const list = [];
     const first = doc.imageUrl || doc.photoUrl || it?.photoUrl || '';
     if (first) list.push({ url: first, thumbUrl: it?.thumbUrl || doc.imageThumbUrl || first, short: 'T1', label: '投入時 (タブレット1)', note: '', takenAt: doc.createdAt || '' });
-    (Array.isArray(doc.extraPhotos) ? doc.extraPhotos : []).forEach((p, i) => {
+    const fromDoc = (Array.isArray(doc.extraPhotos) ? doc.extraPhotos : []).filter(p => p && p.url);
+    const urls = new Set(fromDoc.map(p => p.url));
+    [...fromDoc, ...(t1SavedRollPhotos[String(doc._id)] || []).filter(p => !urls.has(p.url))].forEach((p, i) => {
         if (p && p.url) list.push({
             url: p.url, thumbUrl: p.thumbUrl || p.url, short: `+${i + 1}`,
             label: `追加 ${i + 1} (${p.tablet === 'tablet1' ? 'タブレット1' : 'タブレット2'})`,
@@ -8595,7 +8600,7 @@ async function saveT1RollPhoto() {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
-        doc.extraPhotos = [...(Array.isArray(doc.extraPhotos) ? doc.extraPhotos : []), data.photo];
+        t1SavedRollPhotos[String(doc._id)] = [...(t1SavedRollPhotos[String(doc._id)] || []), data.photo];
         closeT1RollPhotoModal();
         showToast('追加写真を保存しました', 'success', 3000);
         if (document.getElementById('historyDetailOverlay')?.style.display === 'flex') openHistoryDetailModal(t1RollPhoto.itemId);
