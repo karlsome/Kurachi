@@ -6687,6 +6687,8 @@ async function submitModalRollToQueue(snapArg) {
     if (state.currentModalRollContext === ctx) hideMaterialFeedModal();
     if (!state.enqueuingItemIds) state.enqueuingItemIds = new Set();
     state.enqueuingItemIds.add(itemId);
+    // hide this roll from the list right away (it comes back if adding fails)
+    try { renderScheduleList(state.scheduledItems, state.dailySchedule?.startTime || '08:00'); } catch (e) { console.warn('list refresh failed', e); }
     const task = showQueueAddingModal(item, ctx, snap.photoBase64 || edit?.photoBase64 || dbPhoto?.base64 || edit.photoUrl);
     const finishModal = () => { if (state.currentModalRollContext === ctx) closeMaterialFeedModal(); };
 
@@ -6821,6 +6823,9 @@ async function submitModalRollToQueue(snapArg) {
         // stays on screen until tapped; the roll is not in the queue, so it can be fed again
         setQueueAddingModalError(`投入エラー: ${err.message}（もう一度投入してください）`, task);
         showToast(`投入エラー #${item.orderIndex || ''}: ${err.message}`, 'error', 6000);
+        // show the roll on the list again so it can be fed again
+        state.enqueuingItemIds.delete(itemId);
+        try { renderScheduleList(state.scheduledItems, state.dailySchedule?.startTime || '08:00'); } catch (e) { console.warn('list refresh failed', e); }
     } finally {
         state.enqueuingItemIds.delete(itemId);
     }
