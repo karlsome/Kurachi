@@ -6922,9 +6922,13 @@ async function fetchProductionQueue() {
 const TRW_IP_LOOKUP_URL = 'https://script.google.com/macros/s/AKfycbyC6-KiT3xwGiahhzhB-L-OOL8ufG0WqnT5mjEelGBKGnbiqVAS6qjT78FlzBUHqTn3Gg/exec';
 const TRW_PORT = 5056;
 const TRW_FETCH_TIMEOUT_MS = 2500;
-// Production tab display only (no saving): one read every 15 s while the tab is open.
+// Production tab display only (no saving): one read every second while the tab is open.
+// Tablet -> miniPC over the factory LAN (no cloud): the miniPC answers from memory, it reads
+// the PLC once a second. Only the numbers and the status line are updated on each read.
 // Start / end readings never use this: they read the recorder fresh at that exact moment.
-const TRW_LIVE_POLL_MS = 15000;
+const TRW_LIVE_POLL_MS = 1000;
+// When the miniPC does not answer, look its IP up again (IP sheet, cloud) at most this often
+const TRW_IP_RELOOKUP_MS = 60 * 1000;
 // A finished roll gets an end reading only if the tablet sees it finish within this time.
 // Later than that the oven may have changed, so no reading is better than a wrong one.
 const TRW_END_WINDOW_MS = 5 * 60 * 1000;
@@ -6965,7 +6969,9 @@ const trw = {
     online: false,
     error: '',
     pending: new Set(), // "<rollId>:<phase>" being saved
-    pollTimer: null
+    pollTimer: null,
+    liveBusy: false,    // a live read is in flight (reads never overlap)
+    lastIpLookupAt: 0
 };
 
 async function resolveTrwIp(force = false) {
@@ -7014,7 +7020,11 @@ async function fetchTrwLive() {
     } catch (err) {
         trw.online = false;
         trw.error = `miniPC ${ip}:${TRW_PORT} 接続不可 (${err.name === 'AbortError' ? 'timeout' : err.message})`;
-        resolveTrwIp(true); // the miniPC may have a new IP: look it up again for next time
+        // the miniPC may have a new IP: look it up again (not more than once a minute)
+        if (Date.now() - trw.lastIpLookupAt > TRW_IP_RELOOKUP_MS) {
+            trw.lastIpLookupAt = Date.now();
+            resolveTrwIp(true);
+        }
         return null;
     }
 }
@@ -7139,16 +7149,20 @@ function trwCheckQueue(queue) {
 function startTrwLivePolling(readNow = true) {
     if (trw.pollTimer) return;
     const tick = async () => {
-        if (document.visibilityState === 'visible') {
+        if (document.visibilityState !== 'visible' || trw.liveBusy) return;
+        trw.liveBusy = true;
+        try {
             await fetchTrwLive();
-            if (state.currentMainTab === 5) renderProductionTab();
+        } finally {
+            trw.liveBusy = false;
         }
+        if (state.currentMainTab === 5) updateTrwLiveTiles();
     };
     if (readNow) tick();
     trw.pollTimer = setInterval(tick, TRW_LIVE_POLL_MS);
 }
 
-// Production tab 更新 button: read now and restart the 15 s timer from this moment
+// Production tab 更新 button: read now and restart the 1 s timer from this moment
 let trwManualRefreshBusy = false;
 async function refreshTrwNow() {
     if (trwManualRefreshBusy) return;
@@ -7182,26 +7196,56 @@ function trwReadingCells(r) {
     return `<span class="trw-reading-time">${escapeHtml(time)}</span> <span class="trw-reading-vals">${escapeHtml(vals)}</span>`;
 }
 
+// What the live tiles and status line show right now
+function trwLiveView() {
+    const values = trw.live?.values || {};
+    const fresh = trw.liveAt && (Date.now() - trw.liveAt) < 7000; // ~6 missed reads -> show as not live
+    const ok = Boolean(trw.online && fresh);
+    return {
+        statusClass: ok ? 'ok' : (trw.liveAt ? 'bad' : 'wait'),
+        statusText: ok
+            ? `接続中 (Live) · ${new Date(trw.liveAt).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+            : (trw.error || '接続中... (Connecting)'),
+        text: (keys) => keys.map(k => ok ? fmtTrwValue(values[k]) : '—').join(' / ')
+    };
+}
+
+// Every second: change only the numbers + status line (no full re-render, the roll table keeps its scroll)
+function updateTrwLiveTiles() {
+    const box = document.getElementById('productionTrwContent');
+    if (!box) return;
+    const statusEl = document.getElementById('trwLiveStatus');
+    if (!statusEl) { renderProductionTab(); return; }
+    const live = trwLiveView();
+    statusEl.className = `trw-status trw-status-${live.statusClass}`;
+    const textEl = statusEl.querySelector('.trw-status-text');
+    if (textEl) textEl.textContent = live.statusText;
+    box.querySelectorAll('[data-trw-keys]').forEach(el => {
+        const valueNode = el.firstChild;
+        const text = live.text(el.dataset.trwKeys.split(','));
+        if (valueNode && valueNode.nodeType === Node.TEXT_NODE) {
+            if (valueNode.nodeValue !== text) valueNode.nodeValue = text;
+        } else {
+            el.insertBefore(document.createTextNode(text), el.firstChild);
+        }
+    });
+}
+
 function renderProductionTab() {
     const box = document.getElementById('productionTrwContent');
     if (!box) return;
 
-    // Live tiles
-    const values = trw.live?.values || {};
-    const fresh = trw.liveAt && (Date.now() - trw.liveAt) < TRW_LIVE_POLL_MS * 2 + 5000; // 2 missed polls -> show as not live
-    const statusClass = trw.online && fresh ? 'ok' : (trw.liveAt ? 'bad' : 'wait');
-    const statusText = trw.online && fresh
-        ? `接続中 (Live) · ${new Date(trw.liveAt).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
-        : (trw.error || '接続中... (Connecting)');
+    // Live tiles (updateTrwLiveTiles changes only their numbers every second)
+    const live = trwLiveView();
     const tiles = TRW_FIELDS.map(f => `
         <div class="trw-tile">
             <div class="trw-tile-label">${f.label} <span>(${f.en})</span></div>
-            <div class="trw-tile-value">${trw.online && fresh ? fmtTrwValue(values[f.key]) : '—'}<small>${f.unit}</small></div>
+            <div class="trw-tile-value" data-trw-keys="${f.key}">${live.text([f.key])}<small>${f.unit}</small></div>
         </div>`).join('');
     const lineTiles = PSA_LINE_TILES.map(t => `
         <div class="trw-tile">
             <div class="trw-tile-label">${t.label} <span>(${t.en})</span></div>
-            <div class="trw-tile-value">${t.keys.map(k => trw.online && fresh ? fmtTrwValue(values[k]) : '—').join(' / ')}<small>${t.unit}</small></div>
+            <div class="trw-tile-value" data-trw-keys="${t.keys.join(',')}">${live.text(t.keys)}<small>${t.unit}</small></div>
         </div>`).join('');
 
     // Rolls of the selected day that are running or finished
@@ -7229,7 +7273,7 @@ function renderProductionTab() {
 
     box.innerHTML = `
         <div class="trw-status-row">
-            <div class="trw-status trw-status-${statusClass}"><span class="trw-dot"></span>${escapeHtml(statusText)}</div>
+            <div id="trwLiveStatus" class="trw-status trw-status-${live.statusClass}"><span class="trw-dot"></span><span class="trw-status-text">${escapeHtml(live.statusText)}</span></div>
             <button type="button" class="trw-refresh-btn" onclick="refreshTrwNow()" ${trwManualRefreshBusy ? 'disabled' : ''}>
                 ${trwManualRefreshBusy ? '読込中... (Loading)' : '⟳ 更新 (Refresh)'}
             </button>
