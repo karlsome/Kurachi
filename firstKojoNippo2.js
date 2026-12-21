@@ -398,8 +398,9 @@ function psaPickRollMeters(data, item) {
         return Number(c.peak) > 0 && Number.isFinite(peakAt) && (!startMs || peakAt > startMs + PSA_CUT_MIN_ROLL_MS);
     });
     if (cuts.length) {
+        // the LAST reset is this roll's meters; earlier resets inside the roll were restarts/scrap
         const cut = cuts[cuts.length - 1];
-        const meters = psaCounterLength(Number(cut.peak), item);
+        const meters = cuts.length === 1 ? psaCounterLength(Number(cut.peak), item) : Math.round(Number(cut.peak) * 10) / 10;
         if (meters > 0) return { meters, cut: { at: cut.at, peak: cut.peak, peakAt: cut.peakAt, after: cut.after ?? null }, via: data.via, kind: 'reset' };
     }
     const cur = Number(data.current);

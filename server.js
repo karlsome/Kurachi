@@ -50299,12 +50299,23 @@ app.post('/api/production/queue/advance', async (req, res) => {
       if (req.body.counterCut && typeof req.body.counterCut === 'object') {
         completionUpdate.counterCut = psaCleanCut(req.body.counterCut);
       }
-    } else if (Number.isFinite(Number(item.counterMeters)) && !req.body.finishedEarly) {
-      completionUpdate.meterSource = item.meterSource || 'counter';
+    } else if (!req.body.finishedEarly && (item.machine || '').toUpperCase() === 'PSA2') {
+      // Tablet 2 sent no counter value (old page, miniPC unreachable): use the cuts the server has
+      try {
+        const calc = await psaRecalcRollCounter(db, item);
+        if (calc) {
+          completionUpdate.counterMeters = calc.lengthM;
+          completionUpdate.counterCut = calc.cut;
+          completionUpdate.counterCuts = calc.cuts;
+          completionUpdate.meterSource = 'counter';
+        } else if (req.body.meterSource) {
+          completionUpdate.meterSource = String(req.body.meterSource).slice(0, 20);
+        }
+      } catch (e) { console.warn('advance: counter recalc failed', e.message); }
     } else if (req.body.meterSource) {
       completionUpdate.meterSource = String(req.body.meterSource).slice(0, 20);
     }
-    const realMeters = completionUpdate.counterMeters ?? (req.body.finishedEarly ? null : Number(item.counterMeters));
+    const realMeters = completionUpdate.counterMeters ?? null;
     if (Number.isFinite(realMeters) && realMeters > 0 && !req.body.finishedEarly) {
       completionUpdate.meters = realMeters;
       completionUpdate.rollMeters = realMeters;
@@ -50719,6 +50730,40 @@ function psaCounterLength(peak, startWind) {
   return Math.round(peak * 10) / 10;
 }
 
+// A roll's counter meters from all cuts saved for its machine: the LAST reset whose peak came
+// at least 1 min after the roll started and no later than its print (endEpoch, or now while
+// running). Earlier resets inside the roll were restarts/scrap. Only when that last reset is
+// the roll's only one AND the counter was not reset at roll start: peak - counter at start.
+async function psaRecalcRollCounter(db, roll, nowMs = Date.now()) {
+  const startMs = Number(roll.startEpoch);
+  if (!Number.isFinite(startMs)) return null;
+  const endMs = Number(roll.endEpoch) || nowMs;
+  const cuts = await db.collection('psaRollCuts').find({
+    machine: roll.machine,
+    peakAt: { $gt: new Date(startMs + PSA_CUT_MIN_ROLL_SEC * 1000), $lte: new Date(endMs + 5000) },
+  }).sort({ at: 1 }).toArray();
+  if (!cuts.length) return null;
+  const last = cuts[cuts.length - 1];
+  const lengthM = cuts.length === 1
+    ? psaCounterLength(last.peak, roll.trwReadings?.start?.windLength)
+    : Math.round(last.peak * 10) / 10;
+  return {
+    lengthM,
+    cut: { at: last.at, peak: last.peak, peakAt: last.peakAt, after: last.after ?? null },
+    cuts: cuts.map((c) => ({ at: c.at, peak: c.peak })),
+  };
+}
+
+async function psaApplyRollCounter(db, roll, calc) {
+  const set = {
+    counterMeters: calc.lengthM, counterCut: calc.cut, counterCuts: calc.cuts, meterSource: 'counter',
+    'trwReadings.lengthM': calc.lengthM, updatedAt: new Date(),
+  };
+  if (roll.status === 'completed') { set.meters = calc.lengthM; set.rollMeters = calc.lengthM; }
+  await db.collection('firstFactoryProduction').updateOne({ _id: roll._id }, { $set: set });
+  await db.collection('firstFactoryQueue').updateOne({ _id: roll._id }, { $set: set });
+}
+
 app.post('/api/psa-line/roll-cut', async (req, res) => {
   try {
     const { factory, machine } = req.body || {};
@@ -50728,31 +50773,25 @@ app.post('/api/psa-line/roll-cut', async (req, res) => {
     const db = client.db('submittedDB');
     const cutsCol = db.collection('psaRollCuts');
     const dup = await cutsCol.findOne({ machine: m, at: cut.at });
-    if (dup) return res.json({ ok: true, duplicate: true, rollId: dup.rollId || null });
+    if (!dup) await cutsCol.insertOne({ factory: String(factory || '').slice(0, 40), machine: m, ...cut, receivedAt: new Date() });
 
-    // The roll this cut ends: the latest roll of this machine that started well before the peak
-    // and was still running at the reset (or finished a moment before it).
+    // The roll this reset belongs to: the latest roll that started well before the peak and was
+    // not yet printed at the reset (RESET first, then print).
     const prod = db.collection('firstFactoryProduction');
     const roll = await prod.find({
       machine: m,
       startEpoch: { $lte: cut.peakAt.getTime() - PSA_CUT_MIN_ROLL_SEC * 1000, $gte: cut.at.getTime() - 12 * 3600 * 1000 },
       status: { $in: ['in-progress', 'active', 'completed'] },
-    }).sort({ startEpoch: -1 }).limit(1).project({ _id: 1, status: 1, endEpoch: 1, counterMeters: 1, 'trwReadings.start.windLength': 1, hinban: 1, rollIndex: 1 }).next();
-    const fits = roll && (roll.status !== 'completed' || !roll.endEpoch || roll.endEpoch >= cut.at.getTime() - 5 * 60 * 1000);
+    }).sort({ startEpoch: -1 }).limit(1).project({ _id: 1, machine: 1, status: 1, startEpoch: 1, endEpoch: 1, 'trwReadings.start.windLength': 1, hinban: 1, rollIndex: 1 }).next();
+    const fits = roll && (roll.status !== 'completed' || !roll.endEpoch || roll.endEpoch >= cut.peakAt.getTime() - 5000);
     let lengthM = null;
     if (fits) {
-      lengthM = psaCounterLength(cut.peak, roll.trwReadings?.start?.windLength);
-      if (!Number.isFinite(Number(roll.counterMeters))) {
-        const set = { counterMeters: lengthM, counterCut: cut, meterSource: 'counter', 'trwReadings.lengthM': lengthM, updatedAt: new Date() };
-        // a finished roll gets its real meters now; a running roll gets them at print (advance)
-        if (roll.status === 'completed') { set.meters = lengthM; set.rollMeters = lengthM; }
-        await prod.updateOne({ _id: roll._id }, { $set: set });
-        await db.collection('firstFactoryQueue').updateOne({ _id: roll._id }, { $set: set });
-      }
+      const calc = await psaRecalcRollCounter(db, roll);
+      if (calc) { await psaApplyRollCounter(db, roll, calc); lengthM = calc.lengthM; }
     }
-    await cutsCol.insertOne({ factory: String(factory || '').slice(0, 40), machine: m, ...cut, rollId: fits ? roll._id : null, lengthM, receivedAt: new Date() });
-    console.log(`📏 ${m} roll cut ${cut.peak} m at ${cut.at.toISOString()} -> ${fits ? `${roll.hinban} #${roll.rollIndex} = ${lengthM} m` : 'no roll'}`);
-    res.json({ ok: true, rollId: fits ? roll._id : null, lengthM });
+    await cutsCol.updateOne({ machine: m, at: cut.at }, { $set: { rollId: fits ? roll._id : null, lengthM } });
+    console.log(`📏 ${m} roll cut ${cut.peak} m at ${cut.at.toISOString()}${dup ? ' (again)' : ''} -> ${fits ? `${roll.hinban} #${roll.rollIndex} = ${lengthM} m` : 'no roll'}`);
+    res.json({ ok: true, duplicate: Boolean(dup), rollId: fits ? roll._id : null, lengthM });
   } catch (err) {
     console.error('❌ POST /api/psa-line/roll-cut:', err);
     res.status(500).json({ error: 'roll-cut failed' });
