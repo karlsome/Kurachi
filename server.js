@@ -50471,8 +50471,54 @@ app.post('/api/psa-line/live', (req, res) => {
     lastSuccessfulRead: readAt && !isNaN(readAt.getTime()) ? readAt.toISOString() : null,
     receivedAt: new Date().toISOString(),
   });
-  res.json({ ok: true });
+  // Rolls of this machine that still miss PLC data: the miniPC fills them from its minute log
+  // (POST /api/production/queue/trw-reading, once per roll), so no tablet has to be awake.
+  psaLinePendingRolls(m)
+    .then((pendingRolls) => res.json({ ok: true, pendingRolls }))
+    .catch((err) => {
+      console.error('psa-line pendingRolls failed:', err.message);
+      res.json({ ok: true, pendingRolls: [] });
+    });
 });
+
+// Running / finished rolls of the last 2 days without start reading, end reading or minutes.
+const PSA_PENDING_DAYS_MS = 2 * 24 * 3600 * 1000;
+async function psaLinePendingRolls(machine) {
+  const since = Date.now() - PSA_PENDING_DAYS_MS;
+  const docs = await client.db('submittedDB').collection('firstFactoryProduction')
+    .find({
+      machine,
+      startEpoch: { $gte: since },
+      status: { $in: ['in-progress', 'active', 'completed', 'scrapped'] },
+      $or: [
+        { 'trwReadings.start': { $exists: false } },
+        { status: { $in: ['completed', 'scrapped'] }, 'trwReadings.end': { $exists: false } },
+        { status: { $in: ['completed', 'scrapped'] }, 'trwReadings.perMinuteCount': { $exists: false } },
+        { status: { $in: ['completed', 'scrapped'] }, 'trwReadings.perMinuteCount': null },
+      ],
+    })
+    .project({ status: 1, startEpoch: 1, endEpoch: 1, completedAt: 1, scrappedAt: 1, 'trwReadings.start.capturedAt': 1, 'trwReadings.end.capturedAt': 1, 'trwReadings.perMinuteCount': 1 })
+    .sort({ startEpoch: 1 })
+    .limit(10)
+    .toArray();
+  return docs.map((d) => {
+    const done = d.status === 'completed' || d.status === 'scrapped';
+    let endEpoch = Number(d.endEpoch) || null;
+    if (!endEpoch && done) {
+      const t = Date.parse(d.completedAt || d.scrappedAt || '');
+      endEpoch = isNaN(t) ? null : t;
+    }
+    const t = d.trwReadings || {};
+    return {
+      _id: String(d._id),
+      startEpoch: Number(d.startEpoch) || null,
+      endEpoch: done ? endEpoch : null,
+      needStart: !t.start,
+      needEnd: done && !t.end,
+      needMinutes: done && (t.perMinuteCount === undefined || t.perMinuteCount === null),
+    };
+  }).filter((r) => r.startEpoch);
+}
 
 // { PSA2: { values, plcStatus, lastSuccessfulRead, receivedAt, stale } } for one factory
 function psaLinesForFactory(factory, nowMs = Date.now()) {
