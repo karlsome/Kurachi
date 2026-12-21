@@ -3583,6 +3583,28 @@
             transform: scale(1.04);
         }
 
+        /* ---------------- Adding to Queue: background cards (no overlay) ---------------- */
+        .queue-bg-tasks { position: fixed; left: 16px; bottom: 16px; z-index: 99998; display: flex; flex-direction: column;
+            gap: 8px; pointer-events: none; max-width: min(360px, calc(100vw - 32px)); }
+        .queue-bg-card { display: flex; align-items: center; gap: 10px; padding: 8px 12px 8px 8px; border-radius: 14px;
+            background: #FFFFFF; border: 1px solid #E2E8F0; box-shadow: 0 10px 25px -8px rgba(15, 23, 42, 0.35);
+            animation: queueBgIn 0.22s ease-out; transition: opacity 0.3s, transform 0.3s; }
+        .queue-bg-card.is-done { border-color: #34D399; }
+        .queue-bg-card.is-error { border-color: #F87171; background: #FEF2F2; pointer-events: auto; cursor: pointer; }
+        .queue-bg-card.is-leaving { opacity: 0; transform: translateX(-20px); }
+        .queue-bg-thumb { width: 40px; height: 40px; border-radius: 8px; object-fit: cover; flex: none; background: #F1F5F9; }
+        .queue-bg-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; text-align: left; }
+        .queue-bg-title { font-weight: 800; font-size: 0.85rem; color: #0F172A; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .queue-bg-status { display: flex; align-items: center; gap: 6px; font-size: 0.78rem; font-weight: 600; color: #475569; }
+        .queue-bg-card.is-done .queue-bg-status { color: #047857; }
+        .queue-bg-card.is-error .queue-bg-status { color: #B91C1C; }
+        .queue-bg-spinner { width: 12px; height: 12px; border-radius: 50%; border: 2px solid #CBD5E1; border-top-color: #2563EB;
+            animation: queueBgSpin 0.8s linear infinite; flex: none; }
+        .queue-bg-card.is-done .queue-bg-spinner { border: none; width: 8px; height: 8px; background: #10B981; animation: none; }
+        .queue-bg-card.is-error .queue-bg-spinner { border: none; width: 8px; height: 8px; background: #EF4444; animation: none; }
+        @keyframes queueBgSpin { to { transform: rotate(360deg); } }
+        @keyframes queueBgIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+
         /* ---------------- Adding to Queue Modal ---------------- */
         #queueAddingModal {
             display: none;

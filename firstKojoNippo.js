@@ -1811,6 +1811,7 @@ function isRollEnqueuedOrProcessed(rollItem, group, gIdx, rIdx) {
     if (!rollItem) return false;
     const itemId = getItemKey(rollItem, gIdx, rIdx);
     const edit = getItemEdit(itemId, rollItem);
+    if (state.enqueuingItemIds && state.enqueuingItemIds.has(itemId)) return true; // being added in the background
 
     if (!state.stagingQueue || !Array.isArray(state.stagingQueue) || state.stagingQueue.length === 0) {
         return Boolean(edit.enqueued);
@@ -5970,61 +5971,66 @@ function hideMaterialFeedModal() {
     closeMaterialKeypad();
 }
 
-function showQueueAddingModal(item, ctx, photoSrc) {
-    const modal = document.getElementById('queueAddingModal');
-    if (!modal) return;
+// "Adding to queue" runs in the background (2026-12-21): a small card per roll in the corner,
+// no overlay, so the worker can take the next label photo right away.
+// Rolls being added are kept in state.enqueuingItemIds (counted as fed by the order check,
+// blocked as duplicates).
+function queueBgContainer() {
+    let box = document.getElementById('queueBgTasks');
+    if (!box) {
+        box = document.createElement('div');
+        box.id = 'queueBgTasks';
+        box.className = 'queue-bg-tasks';
+        document.body.appendChild(box);
+    }
+    return box;
+}
 
+function showQueueAddingModal(item, ctx, photoSrc) {
     const rollIdx = item?.rollIndex || (ctx?.rIdx !== undefined ? ctx.rIdx + 1 : 1);
     const orderIdx = item?.orderIndex || ctx?.item?.orderIndex || rollIdx;
     const hinban = item?.kizai || item?.hinban || ctx?.item?.kizai || ctx?.item?.hinban || '材料';
+    const src = photoSrc || ctx?.photoUrl || '';
 
-    const rollIdEl = document.getElementById('queueAddingRollId');
-    if (rollIdEl) {
-        rollIdEl.textContent = `#${orderIdx} ${hinban}`;
-    }
-
-    const thumbImg = document.getElementById('queueAddingThumbImg');
-    const placeholder = document.getElementById('queueAddingThumbPlaceholder');
-    const src = photoSrc || state.capturedPhotoBase64 || ctx?.photoUrl;
-    if (src && thumbImg && placeholder) {
-        thumbImg.src = src;
-        thumbImg.style.display = 'block';
-        placeholder.style.display = 'none';
-    } else if (thumbImg && placeholder) {
-        thumbImg.style.display = 'none';
-        placeholder.style.display = 'flex';
-    }
-
-    const spinnerRow = document.getElementById('queueAddingSpinnerRow');
-    const successRow = document.getElementById('queueAddingSuccessRow');
-    const statusText = document.getElementById('queueAddingStatusText');
-    const subText = document.getElementById('queueAddingSubText');
-
-    if (spinnerRow) spinnerRow.style.display = 'flex';
-    if (successRow) successRow.style.display = 'none';
-    if (statusText) statusText.textContent = _t('fk_queue_adding_status') || '投入キューに追加中...';
-    if (subText) subText.textContent = _t('fk_queue_adding_server') || 'サーバーへ登録しています...';
-
-    modal.classList.add('open', 'active');
-    modal.style.display = 'flex';
+    const card = document.createElement('div');
+    card.className = 'queue-bg-card is-busy';
+    card.innerHTML = `
+        ${src ? `<img class="queue-bg-thumb" alt="">` : `<div class="queue-bg-thumb queue-bg-thumb--empty"></div>`}
+        <div class="queue-bg-text">
+            <div class="queue-bg-title"></div>
+            <div class="queue-bg-status"><span class="queue-bg-spinner"></span><span class="queue-bg-msg"></span></div>
+        </div>`;
+    if (src) card.querySelector('img').src = src;
+    card.querySelector('.queue-bg-title').textContent = `#${orderIdx} ${hinban}`;
+    card.querySelector('.queue-bg-msg').textContent = _t('fk_queue_adding_status') || '投入キューに追加中...';
+    queueBgContainer().appendChild(card);
+    return card;
 }
 
-function setQueueAddingModalSuccess(msg) {
-    const spinnerRow = document.getElementById('queueAddingSpinnerRow');
-    const successRow = document.getElementById('queueAddingSuccessRow');
-    const successText = document.querySelector('.queue-adding-success-text');
-
-    if (spinnerRow) spinnerRow.style.display = 'none';
-    if (successRow) successRow.style.display = 'flex';
-    if (successText) successText.textContent = msg || _t('fk_queue_adding_success') || '投入完了！キュー一覧へ移動します';
+function setQueueAddingModalSuccess(msg, card) {
+    if (!card) return;
+    card.classList.remove('is-busy');
+    card.classList.add('is-done');
+    const m = card.querySelector('.queue-bg-msg');
+    if (m) m.textContent = (msg || _t('fk_queue_adding_success') || '投入完了').replace(/^[✓ℹ️\s]+/u, '');
 }
 
-function closeQueueAddingModal() {
-    const modal = document.getElementById('queueAddingModal');
-    if (modal) {
-        modal.classList.remove('open', 'active');
-        modal.style.display = 'none';
-    }
+function setQueueAddingModalError(msg, card) {
+    if (!card) return;
+    card.classList.remove('is-busy');
+    card.classList.add('is-error');
+    const m = card.querySelector('.queue-bg-msg');
+    if (m) m.textContent = msg;
+    card.title = 'タップで閉じる';
+    card.addEventListener('click', () => card.remove(), { once: true });
+}
+
+function closeQueueAddingModal(card, delayMs = 0) {
+    if (!card) return;
+    setTimeout(() => {
+        card.classList.add('is-leaving');
+        setTimeout(() => card.remove(), 300);
+    }, delayMs);
 }
 
 // -----------------------------------------------------
@@ -6459,9 +6465,10 @@ async function savePhotoAndEnqueue(ctx, base64) {
     const { itemId, rIdx, item, group } = ctx;
     const lotNoVal = getItemEdit(itemId, item).lotNo || `${(state.selectedDate || '').replace(/-/g, '').slice(2)}-${item.rollIndex || rIdx + 1}`;
 
-    // 0. Instantly close the material input modal and show the dedicated "Adding to Queue" modal
-    hideMaterialFeedModal();
-    showQueueAddingModal(item, ctx, base64);
+    // 0. Take a copy of this roll's modal values now: the worker may open the next roll
+    //    while this one is still being added in the background.
+    const snap = captureModalSnapshot(ctx);
+    snap.photoBase64 = base64;
 
     // 1. Save directly into IndexedDB (zero localStorage bloat)
     await firstKojoPhotoDB.savePhoto(itemId, {
@@ -6496,8 +6503,8 @@ async function savePhotoAndEnqueue(ctx, base64) {
         tableRow.title = '処理済み (キューに追加済)';
     }
 
-    // 4. Submit and enqueue roll
-    await submitModalRollToQueue();
+    // 4. Submit and enqueue roll (in the background card)
+    await submitModalRollToQueue(snap);
 
     // 5. Enqueue background upload to Firebase Storage with auto-retry
     enqueueBackgroundPhotoUpload(itemId);
@@ -6605,9 +6612,25 @@ function handleThumbImgError(imgEl, originalUrl, itemId) {
     }, delay);
 }
 
+// Copy of the material modal's values for one roll (the modal may be reused for the next roll
+// while this one is still being added).
+function captureModalSnapshot(ctx = state.currentModalRollContext) {
+    return {
+        ctx,
+        lotNo: state.currentModalLotNo,
+        rawQR: state.currentModalRawQR || document.getElementById('feedRawQRInput')?.value?.trim() || '',
+        bicho: state.currentModalBicho,
+        hinban: state.currentModalHinban,
+        socho: state.currentModalSocho,
+        shiki: state.currentModalShiki,
+        photoBase64: state.capturedPhotoBase64
+    };
+}
+
 // --- Enqueue Roll from Modal ---
-async function submitModalRollToQueue() {
-    const ctx = state.currentModalRollContext;
+async function submitModalRollToQueue(snapArg) {
+    const snap = (snapArg && snapArg.ctx) ? snapArg : captureModalSnapshot();
+    const ctx = snap.ctx;
     if (!ctx || !ctx.item) {
         alert('対象の巻きが選択されていません。');
         return;
@@ -6659,19 +6682,23 @@ async function submitModalRollToQueue() {
         return;
     }
 
-    try {
-        // Ensure input modal is hidden and dedicated progress modal is showing
-        hideMaterialFeedModal();
-        showQueueAddingModal(item, ctx, state.capturedPhotoBase64 || edit?.photoBase64 || dbPhoto?.base64 || edit.photoUrl);
+    // From here on it runs in the background: close the input modal (only if it still shows
+    // this roll) and show a small progress card; the worker can go on with the next roll.
+    if (state.currentModalRollContext === ctx) hideMaterialFeedModal();
+    if (!state.enqueuingItemIds) state.enqueuingItemIds = new Set();
+    state.enqueuingItemIds.add(itemId);
+    const task = showQueueAddingModal(item, ctx, snap.photoBase64 || edit?.photoBase64 || dbPhoto?.base64 || edit.photoUrl);
+    const finishModal = () => { if (state.currentModalRollContext === ctx) closeMaterialFeedModal(); };
 
+    try {
         let photoUrl = edit.photoUrl || dbPhoto?.photoUrl || '';
-        const lotNoVal = (state.currentModalLotNo || edit.lotNo || '').trim();
-        const kizaiCode = group?.kizai || item.kizai || group?.hinban || item.hinban || state.currentModalHinban || '';
+        const lotNoVal = (snap.lotNo || edit.lotNo || '').trim();
+        const kizaiCode = group?.kizai || item.kizai || group?.hinban || item.hinban || snap.hinban || '';
         const rollIdx = item.rollIndex || (rIdx + 1);
 
         // Upload photo to Firebase immediately if not yet uploaded, ensuring MongoDB gets the URL
-        if ((!photoUrl || !photoUrl.startsWith('http')) && (dbPhoto?.base64 || edit?.photoBase64 || state.capturedPhotoBase64)) {
-            const rawBase64 = dbPhoto?.base64 || edit?.photoBase64 || state.capturedPhotoBase64;
+        if ((!photoUrl || !photoUrl.startsWith('http')) && (dbPhoto?.base64 || edit?.photoBase64 || snap.photoBase64)) {
+            const rawBase64 = dbPhoto?.base64 || edit?.photoBase64 || snap.photoBase64;
             try {
                 photoUrl = await uploadLabelPhotoToServer(rawBase64, lotNoVal, kizaiCode, itemId);
             } catch (upErr) {
@@ -6679,9 +6706,9 @@ async function submitModalRollToQueue() {
             }
         }
 
-        const rawQRVal = state.currentModalRawQR || document.getElementById('feedRawQRInput')?.value?.trim() || edit.qrScanned || '';
+        const rawQRVal = snap.rawQR || edit.qrScanned || '';
 
-        const parsedBicho = parseFloat(state.currentModalBicho);
+        const parsedBicho = parseFloat(snap.bicho);
         const bichoVal = !isNaN(parsedBicho) ? parsedBicho : (parseFloat(edit?.bicho || edit?.meters || item?.meters) || 0);
 
         const enqueuePayload = {
@@ -6692,7 +6719,7 @@ async function submitModalRollToQueue() {
             groupId: group?.groupId || item.groupId || item.id,
             itemId: itemId,
             orderIndex: item.orderIndex || (rIdx + 1),
-            hinban: group?.hinban || item.hinban || state.currentModalHinban || '',
+            hinban: group?.hinban || item.hinban || snap.hinban || '',
             hinmei: item.hinmei || '',
             kizai: kizaiCode,
             color: item.color || group?.color || '',
@@ -6704,8 +6731,8 @@ async function submitModalRollToQueue() {
             totalMeters: Number(group?.totalMeters) || bichoVal,
             rollMeters: bichoVal,
             meters: bichoVal,
-            socho: state.currentModalSocho || '',
-            shiki: state.currentModalShiki || '0',
+            socho: snap.socho || '',
+            shiki: snap.shiki || '0',
             bicho: bichoVal,
             rollIndex: rollIdx,
             lotNo: lotNoVal,
@@ -6749,10 +6776,9 @@ async function submitModalRollToQueue() {
                 status: assignedStatus,
                 photoUrl: data.item?.photoUrl || photoUrl || ''
             });
-            setQueueAddingModalSuccess(`ℹ️ #${item.orderIndex || rollIdx} は既にキューに追加されています`);
-            await new Promise(r => setTimeout(r, 450));
-            closeQueueAddingModal();
-            closeMaterialFeedModal();
+            setQueueAddingModalSuccess(`#${item.orderIndex || rollIdx} は既にキューに追加されています`, task);
+            closeQueueAddingModal(task, 2500);
+            finishModal();
             await fetchProductionQueue();
             renderScheduleList(state.scheduledItems, state.dailySchedule?.startTime || '08:00');
             updateHistoryBadges();
@@ -6767,12 +6793,12 @@ async function submitModalRollToQueue() {
             uniqueID: assignedUniqueID,
             status: assignedStatus,
             lotNo: lotNoVal,
-            hinban: state.currentModalHinban || item.hinban || '',
+            hinban: snap.hinban || item.hinban || '',
             kizai: kizaiCode,
             orderIndex: item.orderIndex || (rIdx + 1),
             rollIndex: rollIdx,
-            socho: state.currentModalSocho || '',
-            shiki: state.currentModalShiki || '0',
+            socho: snap.socho || '',
+            shiki: snap.shiki || '0',
             bicho: bichoVal,
             meters: bichoVal,
             rawMaterialQR: rawQRVal,
@@ -6782,21 +6808,21 @@ async function submitModalRollToQueue() {
 
         notifyPdfDisplayer(item, item.zuban);
 
-        setQueueAddingModalSuccess(`✓ #${item.orderIndex || rollIdx} をキューに追加しました`);
+        setQueueAddingModalSuccess(`#${item.orderIndex || rollIdx} をキューに追加しました`, task);
+        closeQueueAddingModal(task, 2500);
+        finishModal();
 
         await fetchProductionQueue();
         renderScheduleList(state.scheduledItems, state.dailySchedule?.startTime || '08:00');
         updateHistoryBadges();
 
-        await new Promise(r => setTimeout(r, 450));
-        closeQueueAddingModal();
-        closeMaterialFeedModal();
-        showToast(`✓ #${item.orderIndex || rollIdx} をキューに追加しました`, 'success', 3000);
-
     } catch (err) {
-        closeQueueAddingModal();
         console.error('Error submitting modal roll to queue:', err);
-        alert(`投入エラー: ${err.message}`);
+        // stays on screen until tapped; the roll is not in the queue, so it can be fed again
+        setQueueAddingModalError(`投入エラー: ${err.message}（もう一度投入してください）`, task);
+        showToast(`投入エラー #${item.orderIndex || ''}: ${err.message}`, 'error', 6000);
+    } finally {
+        state.enqueuingItemIds.delete(itemId);
     }
 }
 
