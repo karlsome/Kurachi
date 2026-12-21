@@ -6935,6 +6935,11 @@ const TRW_END_WINDOW_MS = 5 * 60 * 1000;
 // Per-minute readings are uploaded ONCE per roll, when it has finished (trwReadings.perMinute).
 // If this tablet missed the end, it fills them in later while the miniPC still has its log.
 const TRW_MINUTES_BACKFILL_MS = 2 * 24 * 3600 * 1000;
+// Tablet vs server clock difference allowed when deciding a roll has finished
+const TRW_CLOCK_SKEW_MS = 2 * 60 * 1000;
+// Re-check the queue already on the tablet this often, so a missed start/end/minutes save is
+// retried even when no queue update arrives (the server keeps what is already stored).
+const TRW_RECHECK_MS = 30 * 1000;
 const TRW_FIELDS = [
     { key: 'ambientTemp', label: '室温', en: 'Ambient', unit: '°C' },
     { key: 'ambientHumidity', label: '湿度', en: 'Humidity', unit: '%' },
@@ -7132,7 +7137,9 @@ function trwCheckQueue(queue) {
             saveTrwReading(it, 'start', it.startEpoch || null);
         } else if (it.status === 'completed' || it.status === 'scrapped') {
             const endEpoch = trwRollEndEpoch(it);
-            if (!endEpoch || now < endEpoch) continue;
+            // endEpoch comes from the server clock; the tablet clock can be a few seconds behind
+            // (seen 2026-12-21: ~4 s), so only a clearly future end time is skipped.
+            if (!endEpoch || now < endEpoch - TRW_CLOCK_SKEW_MS) continue;
             // End reading: only right after the end (later the oven may have changed)
             const needEnd = !readings.end && now - endEpoch <= TRW_END_WINDOW_MS;
             // Per-minute: any time while the miniPC still has the log (it keeps 3 days)
@@ -7144,6 +7151,13 @@ function trwCheckQueue(queue) {
         }
     }
 }
+
+// Retry missed TR-W / PLC saves without waiting for a queue update (any tab, screen on)
+setInterval(() => {
+    if (document.visibilityState === 'visible' && Array.isArray(state.stagingQueue) && state.stagingQueue.length) {
+        trwCheckQueue(state.stagingQueue);
+    }
+}, TRW_RECHECK_MS);
 
 // Live values while the Production tab is open
 function startTrwLivePolling(readNow = true) {
