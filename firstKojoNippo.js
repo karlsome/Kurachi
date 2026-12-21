@@ -8426,6 +8426,11 @@ function openHistoryDetailModal(itemId, event) {
         ${row('周囲温度 / 湿度', `${temp('ambientTemp')} / ${val(doc.ambientHumidity ?? t.ambientHumidity, '%')}`)}
         ` : ''}
 
+        ${doc._id ? `
+        <div class="hd-section">ラベル写真 (Label photos)</div>
+        ${t1RollPhotoStripHtml(doc, it)}
+        ` : ''}
+
         ${isLocalExcluded ? '<div class="hd-muted" style="margin-top: 10px;">※ 投入前に除外された巻きです (Excluded before feeding — no production record)</div>' : ''}
     `;
 
@@ -8450,6 +8455,175 @@ function openHistoryDetailModal(itemId, event) {
     `;
     overlay.style.display = 'flex';
     overlay.onclick = (e) => { if (e.target === overlay) closeHistoryDetailModal(); };
+}
+
+// -----------------------------------------------------
+// Extra label photos from the history detail (2026-12-21), same as Tablet 2:
+// POST /api/firstkojo/roll-photo (mode 'add', tablet 'tablet1') -> roll.extraPhotos.
+// The feeding photo (imageUrl) stays.
+// -----------------------------------------------------
+const t1RollPhoto = { itemId: null, doc: null, base64: '', busy: false };
+
+function t1RollPhotoList(doc, it) {
+    const list = [];
+    const first = doc.imageUrl || doc.photoUrl || it?.photoUrl || '';
+    if (first) list.push({ url: first, thumbUrl: it?.thumbUrl || doc.imageThumbUrl || first, short: 'T1', label: '投入時 (タブレット1)', note: '', takenAt: doc.createdAt || '' });
+    (Array.isArray(doc.extraPhotos) ? doc.extraPhotos : []).forEach((p, i) => {
+        if (p && p.url) list.push({
+            url: p.url, thumbUrl: p.thumbUrl || p.url, short: `+${i + 1}`,
+            label: `追加 ${i + 1} (${p.tablet === 'tablet1' ? 'タブレット1' : 'タブレット2'})`,
+            note: p.note || '', takenAt: p.takenAt || '', worker: p.worker || ''
+        });
+    });
+    return list;
+}
+
+function t1RollPhotoStripHtml(doc, it) {
+    const key = escapeHtml(String(it?.itemId || doc.itemId || doc._id));
+    const photos = t1RollPhotoList(doc, it);
+    return `
+        <div class="t1-photo-strip">
+            ${photos.map((p, i) => `
+                <button type="button" class="t1-photo-thumb ${i === 0 && p.short === 'T1' ? '' : 'is-extra'}" onclick="openT1RollGallery('${key}', ${i})" title="${escapeHtml(p.label)}">
+                    <img src="${escapeHtml(p.thumbUrl)}" alt=""><span>${p.short}</span>
+                </button>`).join('')}
+            <button type="button" class="t1-photo-add" onclick="startT1RollPhoto('${key}')" title="ラベルに書き込みがある時など、追加の写真を撮影します">
+                <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+                写真追加
+            </button>
+        </div>
+        ${photos.filter(p => p.note).map(p => `<div class="t1-photo-note"><strong>${escapeHtml(p.short)}</strong> ${escapeHtml(p.note)}</div>`).join('')}`;
+}
+
+function ensureT1RollPhotoUi() {
+    if (document.getElementById('t1RollPhotoInput')) return;
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = 'image/*'; input.setAttribute('capture', 'environment');
+    input.id = 't1RollPhotoInput'; input.style.display = 'none';
+    input.addEventListener('change', onT1RollPhotoCaptured);
+    document.body.appendChild(input);
+
+    const modal = document.createElement('div');
+    modal.id = 't1RollPhotoModal';
+    modal.className = 't1-photo-modal';
+    modal.innerHTML = `
+        <div class="t1-photo-dialog">
+            <div class="t1-photo-head"><strong>追加写真の保存</strong><span id="t1RollPhotoTarget"></span></div>
+            <img id="t1RollPhotoPreview" alt="">
+            <label for="t1RollPhotoNote" class="t1-photo-label">メモ (任意)</label>
+            <textarea id="t1RollPhotoNote" rows="2" maxlength="300" placeholder="例: 5m 廃棄、ラベルに記入"></textarea>
+            <div class="t1-photo-actions">
+                <button type="button" class="t1-photo-btn" onclick="document.getElementById('t1RollPhotoInput').click()">撮り直す</button>
+                <button type="button" class="t1-photo-btn" onclick="closeT1RollPhotoModal()">キャンセル</button>
+                <button type="button" class="t1-photo-btn is-primary" id="t1RollPhotoSave" onclick="saveT1RollPhoto()">保存</button>
+            </div>
+        </div>`;
+    document.body.appendChild(modal);
+
+    const gal = document.createElement('div');
+    gal.id = 't1RollGallery';
+    gal.className = 't1-photo-modal';
+    gal.innerHTML = `
+        <div class="t1-photo-dialog is-gallery">
+            <div class="t1-photo-head"><strong id="t1RollGalleryTitle">写真</strong>
+                <button type="button" class="t1-photo-btn" onclick="document.getElementById('t1RollGallery').classList.remove('open')">閉じる</button></div>
+            <div id="t1RollGalleryBody" class="t1-gallery-body"></div>
+        </div>`;
+    gal.addEventListener('click', (e) => { if (e.target === gal) gal.classList.remove('open'); });
+    document.body.appendChild(gal);
+}
+
+function startT1RollPhoto(itemKey) {
+    const it = state.historyItemsById?.[String(itemKey)];
+    const doc = it?.rawDoc;
+    if (!doc || !doc._id) { showToast('対象のロールが見つかりません', 'warning'); return; }
+    ensureT1RollPhotoUi();
+    t1RollPhoto.itemId = String(itemKey);
+    t1RollPhoto.doc = doc;
+    document.getElementById('t1RollPhotoInput').click();
+}
+
+function onT1RollPhotoCaptured(ev) {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (!file || !t1RollPhoto.doc) return;
+    const reader = new FileReader();
+    reader.onload = async (e) => {
+        const raw = e.target?.result;
+        if (!raw) return;
+        const show = async () => {
+            t1RollPhoto.base64 = await makePhotoThumbnail(raw, 1600, 0.85) || raw;
+            const d = t1RollPhoto.doc;
+            document.getElementById('t1RollPhotoPreview').src = t1RollPhoto.base64;
+            document.getElementById('t1RollPhotoTarget').textContent = `${d.kizai || d.hinban || ''}  Roll ${d.rollIndex || 1} / ${d.totalRolls || 1}`;
+            document.getElementById('t1RollPhotoModal').classList.add('open');
+        };
+        const blur = await detectBlur(raw, 60);
+        if (blur.isBlurry) showBlurWarning(blur.score, () => document.getElementById('t1RollPhotoInput').click(), show);
+        else show();
+    };
+    reader.readAsDataURL(file);
+}
+
+function closeT1RollPhotoModal() {
+    document.getElementById('t1RollPhotoModal')?.classList.remove('open');
+    t1RollPhoto.base64 = '';
+    const n = document.getElementById('t1RollPhotoNote');
+    if (n) n.value = '';
+}
+
+async function saveT1RollPhoto() {
+    const doc = t1RollPhoto.doc;
+    if (!doc || !t1RollPhoto.base64 || t1RollPhoto.busy) return;
+    t1RollPhoto.busy = true;
+    const btn = document.getElementById('t1RollPhotoSave');
+    if (btn) { btn.disabled = true; btn.textContent = '保存中...'; }
+    try {
+        const res = await fetch(`${serverURL}/api/firstkojo/roll-photo`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                rollId: doc._id,
+                base64: t1RollPhoto.base64,
+                thumbBase64: await makePhotoThumbnail(t1RollPhoto.base64, 200, 0.7),
+                worker: state.workerName || '',
+                machine: state.machineName || '',
+                date: state.selectedDate,
+                note: document.getElementById('t1RollPhotoNote')?.value || '',
+                tablet: 'tablet1'
+            })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
+        doc.extraPhotos = [...(Array.isArray(doc.extraPhotos) ? doc.extraPhotos : []), data.photo];
+        closeT1RollPhotoModal();
+        showToast('追加写真を保存しました', 'success', 3000);
+        if (document.getElementById('historyDetailOverlay')?.style.display === 'flex') openHistoryDetailModal(t1RollPhoto.itemId);
+    } catch (err) {
+        console.error('extra photo save failed', err);
+        showToast(`写真の保存に失敗しました: ${err.message}`, 'error', 6000);
+    } finally {
+        t1RollPhoto.busy = false;
+        if (btn) { btn.disabled = false; btn.textContent = '保存'; }
+    }
+}
+
+function openT1RollGallery(itemKey, startIndex = 0) {
+    const it = state.historyItemsById?.[String(itemKey)];
+    const doc = it?.rawDoc;
+    if (!doc) return;
+    ensureT1RollPhotoUi();
+    const photos = t1RollPhotoList(doc, it);
+    document.getElementById('t1RollGalleryTitle').textContent = `${doc.kizai || doc.hinban || ''} の写真 (${photos.length})`;
+    const fmt = (t) => { const d = t ? new Date(t) : null; return d && !isNaN(d.getTime()) ? d.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }) : ''; };
+    document.getElementById('t1RollGalleryBody').innerHTML = photos.map((p, i) => `
+        <figure class="t1-gallery-item" id="t1GalleryItem${i}">
+            <img src="${escapeHtml(p.url)}" alt="">
+            <figcaption><strong>${escapeHtml(p.label)}</strong>${p.takenAt ? ` · ${escapeHtml(fmt(p.takenAt))}` : ''}${p.worker ? ` · ${escapeHtml(p.worker)}` : ''}
+                ${p.note ? `<div class="t1-photo-note">${escapeHtml(p.note)}</div>` : ''}</figcaption>
+        </figure>`).join('') || '<p>写真はありません</p>';
+    document.getElementById('t1RollGallery').classList.add('open');
+    setTimeout(() => document.getElementById(`t1GalleryItem${startIndex}`)?.scrollIntoView({ block: 'start' }), 50);
 }
 
 function closeHistoryDetailModal() {

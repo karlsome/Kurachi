@@ -1919,8 +1919,16 @@
     <div id="toastContainer"></div>
 
     <!-- Script imports -->
-    <script src="i18n.js"></script>
-    <script src="firstKojoNippo2.js"></script>
+    <!-- Scripts load with ?v=<time> so a reload always gets the newest code (GitHub Pages caches 10 min) -->
+    <script>
+        window.TABLET_UPDATE_SCRIPT = 'firstKojoNippo2.js';
+        (function () {
+            var v = Date.now();
+            document.write(['i18n.js', 'firstKojoNippo2.js', 'tabletUpdateCheck.js'].map(function (src) {
+                return '<script src="' + src + '?v=' + v + '"><\/script>';
+            }).join(''));
+        })();
+    </script>
 </body>
 
 </html>

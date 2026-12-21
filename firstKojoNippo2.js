@@ -648,7 +648,7 @@ function rollPhotoList(item) {
     const first = item.imageUrl || item.photoUrl || '';
     if (first) list.push({ url: first, thumbUrl: item.imageThumbUrl || first, label: '投入時 (タブレット1)', note: '', takenAt: item.startedAt || item.createdAt || '' });
     (Array.isArray(item.extraPhotos) ? item.extraPhotos : []).forEach((p, i) => {
-        if (p && p.url) list.push({ url: p.url, thumbUrl: p.thumbUrl || p.url, label: `追加 ${i + 1} (タブレット2)`, note: p.note || '', takenAt: p.takenAt || '', worker: p.worker || '' });
+        if (p && p.url) list.push({ url: p.url, thumbUrl: p.thumbUrl || p.url, label: `追加 ${i + 1} (${p.tablet === 'tablet1' ? 'タブレット1' : 'タブレット2'})`, note: p.note || '', takenAt: p.takenAt || '', worker: p.worker || '' });
     });
     return list;
 }
