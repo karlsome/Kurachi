@@ -3583,6 +3583,16 @@
             transform: scale(1.04);
         }
 
+        /* Queue row ⋯ menu (retake label photo) */
+        .btn-queue-more { width: 40px; height: 40px; border-radius: 10px; border: 1px solid #CBD5E1; background: #FFFFFF;
+            color: #475569; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: none; }
+        .btn-queue-more:active { background: #F1F5F9; }
+        .queue-row-menu { position: fixed; z-index: 100000; min-width: 220px; background: #FFFFFF; border: 1px solid #E2E8F0;
+            border-radius: 12px; box-shadow: 0 16px 32px -10px rgba(15, 23, 42, 0.35); padding: 6px; }
+        .queue-row-menu button { width: 100%; display: flex; align-items: center; gap: 10px; padding: 12px 14px; border: none;
+            background: none; border-radius: 8px; font-size: 0.95rem; font-weight: 700; color: #0F172A; cursor: pointer; text-align: left; }
+        .queue-row-menu button:active, .queue-row-menu button:hover { background: #F1F5F9; }
+
         /* ---------------- Adding to Queue: background cards (no overlay) ---------------- */
         .queue-bg-tasks { position: fixed; left: 16px; bottom: 16px; z-index: 99998; display: flex; flex-direction: column;
             gap: 8px; pointer-events: none; max-width: min(360px, calc(100vw - 32px)); }

@@ -7523,6 +7523,9 @@ function renderStagingQueue() {
                         </svg>
                     </button>
                     <button type="button" class="btn-staging-action btn-staging-cancel" onclick="cancelQueueItem('${item._id}', '${kizaiCode}')" title="${_t('fk_btn_cancel')}">${_t('fk_btn_cancel')}</button>
+                    <button type="button" class="btn-queue-more" onclick="openQueueRowMenu('${item._id}', this, event)" title="その他 (写真の撮り直しなど)" aria-label="その他">
+                        <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><circle cx="5" cy="12" r="2.2"/><circle cx="12" cy="12" r="2.2"/><circle cx="19" cy="12" r="2.2"/></svg>
+                    </button>
                 </div>
             </div>
         `;
@@ -7530,6 +7533,114 @@ function renderStagingQueue() {
 
     queueContainer.innerHTML = rowsHTML;
     initQueueDragAndDrop();
+}
+
+// -----------------------------------------------------
+// Queue row menu (⋯) — retake the raw material label photo while the roll is still waiting
+// (2026-12-21). Tablet 2 adds photos only to the running/finished roll, so a wrong or changed
+// label photo of a waiting roll is redone here. The new photo replaces imageUrl on the server
+// (POST /api/firstkojo/roll-photo mode 'replace'); the old one is kept in previousPhotos.
+// -----------------------------------------------------
+function closeQueueRowMenu() {
+    document.getElementById('queueRowMenu')?.remove();
+    document.removeEventListener('click', closeQueueRowMenu, true);
+}
+
+function openQueueRowMenu(queueId, btn, event) {
+    if (event) event.stopPropagation();
+    closeQueueRowMenu();
+    const menu = document.createElement('div');
+    menu.id = 'queueRowMenu';
+    menu.className = 'queue-row-menu';
+    menu.innerHTML = `
+        <button type="button" data-act="retake">
+            <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+            ラベル写真を撮り直す
+        </button>`;
+    menu.querySelector('[data-act="retake"]').addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeQueueRowMenu();
+        startQueuePhotoRetake(queueId);
+    });
+    document.body.appendChild(menu);
+    const r = btn.getBoundingClientRect();
+    const w = menu.offsetWidth || 220;
+    menu.style.top = `${Math.min(window.innerHeight - menu.offsetHeight - 8, r.bottom + 6)}px`;
+    menu.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w))}px`;
+    setTimeout(() => document.addEventListener('click', closeQueueRowMenu, true), 0);
+}
+
+let queueRetakeTarget = null;
+
+function startQueuePhotoRetake(queueId) {
+    const item = (state.stagingQueue || []).find(d => String(d._id) === String(queueId));
+    if (!item) { showToast('対象のロールが見つかりません', 'warning'); return; }
+    queueRetakeTarget = item;
+    let input = document.getElementById('queueRetakeInput');
+    if (!input) {
+        input = document.createElement('input');
+        input.type = 'file'; input.accept = 'image/*'; input.setAttribute('capture', 'environment');
+        input.id = 'queueRetakeInput'; input.style.display = 'none';
+        input.addEventListener('change', onQueueRetakeCaptured);
+        document.body.appendChild(input);
+    }
+    input.click();
+}
+
+function onQueueRetakeCaptured(ev) {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    const item = queueRetakeTarget;
+    if (!file || !item) return;
+    const reader = new FileReader();
+    reader.onload = async (e) => {
+        const base64 = e.target?.result;
+        if (!base64) return;
+        const blur = await detectBlur(base64, 60);
+        if (blur.isBlurry) {
+            showBlurWarning(blur.score, () => startQueuePhotoRetake(item._id), () => saveQueuePhotoRetake(item, base64));
+        } else {
+            saveQueuePhotoRetake(item, base64);
+        }
+    };
+    reader.readAsDataURL(file);
+}
+
+async function saveQueuePhotoRetake(item, base64) {
+    // runs in the background (corner card), like adding to the queue
+    const card = showQueueAddingModal(item, null, base64);
+    const msg = card.querySelector('.queue-bg-msg');
+    if (msg) msg.textContent = 'ラベル写真を差し替え中...';
+    try {
+        const res = await fetch(`${serverURL}/api/firstkojo/roll-photo`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                rollId: item._id,
+                mode: 'replace',
+                base64,
+                thumbBase64: await makePhotoThumbnail(base64),
+                worker: state.workerName || '',
+                machine: state.machineName || '',
+                date: state.selectedDate,
+                tablet: 'tablet1'
+            })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
+        item.imageUrl = data.photo.url;
+        item.imageThumbUrl = data.photo.thumbUrl || '';
+        if (item.itemId) {
+            setItemEdit(item.itemId, { photoUrl: data.photo.url, photoThumbUrl: data.photo.thumbUrl || '', hasPhoto: true });
+            try { await firstKojoPhotoDB.updatePhoto(item.itemId, { base64, photoUrl: data.photo.url, status: 'uploaded' }); } catch (e) { }
+        }
+        setQueueAddingModalSuccess(`#${item.orderIndex || ''} ラベル写真を差し替えました`, card);
+        closeQueueAddingModal(card, 2500);
+        renderStagingQueue();
+    } catch (err) {
+        console.error('label photo retake failed', err);
+        setQueueAddingModalError(`写真の差し替えに失敗: ${err.message}`, card);
+    }
 }
 
 // Re-stamp the real production start of the first roll (after 準備 / machine setup)

@@ -49639,20 +49639,23 @@ app.delete('/api/firstkojo/learned-qr/:id', async (req, res) => {
 app.post('/api/firstkojo/roll-photo', async (req, res) => {
   try {
     const { rollId, base64, thumbBase64, worker, machine, date, note, tablet } = req.body || {};
+    // mode 'replace' (Tablet 1, roll still waiting in the queue): the new photo becomes the roll's
+    // label photo (imageUrl); the old one is kept in previousPhotos. Default 'add' -> extraPhotos.
+    const replace = req.body && req.body.mode === 'replace';
     if (!rollId || !base64) return res.status(400).json({ error: 'rollId and base64 are required' });
     let id = rollId;
     try { if (ObjectId.isValid(rollId)) id = new ObjectId(rollId); } catch { id = rollId; }
     const db = client.db('submittedDB');
     const prod = db.collection('firstFactoryProduction');
     const queue = db.collection('firstFactoryQueue');
-    const roll = await prod.findOne({ _id: id }, { projection: { _id: 1, date: 1, machine: 1, lotNo: 1, hinban: 1, rollIndex: 1 } })
-      || await queue.findOne({ _id: id }, { projection: { _id: 1, date: 1, machine: 1, lotNo: 1, hinban: 1, rollIndex: 1 } });
+    const rollProj = { projection: { _id: 1, date: 1, machine: 1, lotNo: 1, hinban: 1, rollIndex: 1, imageUrl: 1, imageThumbUrl: 1 } };
+    const roll = await prod.findOne({ _id: id }, rollProj) || await queue.findOne({ _id: id }, rollProj);
     if (!roll) return res.status(404).json({ error: 'Roll not found' });
 
     const bucket = admin.storage().bucket();
     const token = 'masterDBToken69';
     const safe = (v) => String(v || '').replace(/[^\w.\-ぁ-んァ-ヶ一-龠]/g, '_').slice(0, 40);
-    const base = `firstKojo/${roll.date || date || new Date().toISOString().slice(0, 10)}/${safe(roll.machine || machine || 'PSA2')}/extra_${safe(roll.lotNo || 'nolot')}_${String(roll._id)}_${Date.now()}`;
+    const base = `firstKojo/${roll.date || date || new Date().toISOString().slice(0, 10)}/${safe(roll.machine || machine || 'PSA2')}/${replace ? 'retake' : 'extra'}_${safe(roll.lotNo || 'nolot')}_${String(roll._id)}_${Date.now()}`;
     const up = async (path, b64, extra = {}) => {
       const buf = Buffer.from(String(b64).replace(/^data:image\/\w+;base64,/, ''), 'base64');
       await uploadToFirebaseWithRetry(bucket.file(path), buf, {
@@ -49675,10 +49678,16 @@ app.post('/api/firstkojo/roll-photo', async (req, res) => {
       tablet: String(tablet || 'tablet2').slice(0, 20),
       note: String(note || '').trim().slice(0, 300),
     };
-    const upd = { $push: { extraPhotos: photo }, $set: { updatedAt: new Date() } };
+    let upd = { $push: { extraPhotos: photo }, $set: { updatedAt: new Date() } };
+    if (replace) {
+      upd = { $set: { imageUrl: url, ...(thumbUrl ? { imageThumbUrl: thumbUrl } : { imageThumbUrl: '' }), photoRetakenAt: new Date(), updatedAt: new Date() } };
+      if (roll.imageUrl) {
+        upd.$push = { previousPhotos: { url: roll.imageUrl, thumbUrl: roll.imageThumbUrl || '', replacedAt: new Date(), replacedBy: photo.worker } };
+      }
+    }
     await prod.updateOne({ _id: roll._id }, upd);
     await queue.updateOne({ _id: roll._id }, upd);
-    console.log(`📸 Extra roll photo for ${roll.hinban} #${roll.rollIndex} (${roll._id}) by ${photo.worker}${photo.note ? `: ${photo.note}` : ''}`);
+    console.log(`📸 ${replace ? 'Retaken label' : 'Extra roll'} photo for ${roll.hinban} #${roll.rollIndex} (${roll._id}) by ${photo.worker}${photo.note ? `: ${photo.note}` : ''}`);
     try { broadcastProductionEvent({ type: 'queue_updated', date: roll.date }); } catch (e) { /* optional */ }
     res.json({ success: true, photo });
   } catch (err) {
