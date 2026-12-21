@@ -1629,6 +1629,38 @@
         .psa-counter-chip strong { font-size: 1.25rem; font-variant-numeric: tabular-nums; color: #15803d; }
         .psa-counter-chip.is-offline { background: #F1F5F9; border-color: #CBD5E1; color: #64748B; }
         .psa-counter-chip.is-offline strong { color: #64748B; }
+        /* Extra label photos (Tablet 2) */
+        .roll-photo-strip { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+        .roll-photo-thumb { position: relative; width: 52px; height: 52px; padding: 0; border-radius: 10px; overflow: hidden;
+            border: 2px solid #CBD5E1; background: #F1F5F9; cursor: pointer; flex: none; }
+        .roll-photo-thumb.is-extra { border-color: #F59E0B; }
+        .roll-photo-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+        .roll-photo-thumb span { position: absolute; left: 0; right: 0; bottom: 0; font-size: 10px; font-weight: 800; color: #fff;
+            background: rgba(15, 23, 42, 0.65); text-align: center; line-height: 15px; }
+        .roll-photo-thumb.is-extra span { background: rgba(217, 119, 6, 0.9); }
+        .roll-photo-add { display: inline-flex; align-items: center; gap: 6px; height: 52px; padding: 0 16px; border-radius: 10px;
+            border: 2px dashed #F59E0B; background: #FFFBEB; color: #B45309; font-weight: 800; font-size: 0.95rem; cursor: pointer; }
+        .roll-photo-add:active { transform: scale(0.97); }
+        .roll-photo-modal { position: fixed; inset: 0; z-index: 100000; display: none; align-items: center; justify-content: center;
+            background: rgba(15, 23, 42, 0.7); padding: 16px; }
+        .roll-photo-modal.open { display: flex; }
+        .roll-photo-dialog { background: #fff; border-radius: 18px; padding: 16px; width: min(560px, 100%); max-height: 92vh;
+            display: flex; flex-direction: column; gap: 10px; overflow: auto; }
+        .roll-photo-dialog.is-gallery { width: min(760px, 100%); }
+        .roll-photo-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+        .roll-photo-head span { color: #475569; font-weight: 700; font-size: 0.85rem; }
+        #rollPhotoPreview { width: 100%; max-height: 52vh; object-fit: contain; border-radius: 10px; background: #0F172A; }
+        .roll-photo-label { font-weight: 700; font-size: 0.85rem; color: #475569; }
+        #rollPhotoNote { width: 100%; border: 1px solid #CBD5E1; border-radius: 10px; padding: 8px 10px; font-size: 1rem; resize: vertical; box-sizing: border-box; }
+        .roll-photo-actions { display: flex; gap: 8px; justify-content: flex-end; }
+        .roll-photo-btn { padding: 10px 16px; border-radius: 10px; border: 1px solid #CBD5E1; background: #fff; font-weight: 700; font-size: 0.95rem; cursor: pointer; }
+        .roll-photo-btn.is-primary { background: #2563EB; border-color: #2563EB; color: #fff; }
+        .roll-photo-btn:disabled { opacity: 0.6; }
+        .roll-gallery-body { display: flex; flex-direction: column; gap: 14px; }
+        .roll-gallery-item { margin: 0; }
+        .roll-gallery-item img { width: 100%; max-height: 70vh; object-fit: contain; border-radius: 10px; background: #0F172A; }
+        .roll-gallery-item figcaption { font-size: 0.85rem; color: #334155; margin-top: 4px; }
+        .roll-gallery-note { margin-top: 4px; padding: 6px 10px; border-radius: 8px; background: #FFFBEB; border: 1px solid #FCD34D; color: #92400E; font-weight: 700; }
 </style>
 </head>
 

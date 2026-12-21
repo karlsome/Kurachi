@@ -49632,6 +49632,61 @@ app.delete('/api/firstkojo/learned-qr/:id', async (req, res) => {
 // ---------------------------------------------------------------------------
 
 // 1. Dedicated Firebase Storage label photo upload
+// Extra label photos for one roll (2026-12-21). Tablet 2 (packing/printing) takes them when
+// something happened to the raw material (e.g. meters thrown away and written on the label).
+// The roll keeps its Tablet 1 photo (imageUrl) and gets extraPhotos:
+// [{ url, thumbUrl, takenAt, worker, machine, tablet, note }] in firstFactoryProduction + firstFactoryQueue.
+app.post('/api/firstkojo/roll-photo', async (req, res) => {
+  try {
+    const { rollId, base64, thumbBase64, worker, machine, date, note, tablet } = req.body || {};
+    if (!rollId || !base64) return res.status(400).json({ error: 'rollId and base64 are required' });
+    let id = rollId;
+    try { if (ObjectId.isValid(rollId)) id = new ObjectId(rollId); } catch { id = rollId; }
+    const db = client.db('submittedDB');
+    const prod = db.collection('firstFactoryProduction');
+    const queue = db.collection('firstFactoryQueue');
+    const roll = await prod.findOne({ _id: id }, { projection: { _id: 1, date: 1, machine: 1, lotNo: 1, hinban: 1, rollIndex: 1 } })
+      || await queue.findOne({ _id: id }, { projection: { _id: 1, date: 1, machine: 1, lotNo: 1, hinban: 1, rollIndex: 1 } });
+    if (!roll) return res.status(404).json({ error: 'Roll not found' });
+
+    const bucket = admin.storage().bucket();
+    const token = 'masterDBToken69';
+    const safe = (v) => String(v || '').replace(/[^\w.\-ぁ-んァ-ヶ一-龠]/g, '_').slice(0, 40);
+    const base = `firstKojo/${roll.date || date || new Date().toISOString().slice(0, 10)}/${safe(roll.machine || machine || 'PSA2')}/extra_${safe(roll.lotNo || 'nolot')}_${String(roll._id)}_${Date.now()}`;
+    const up = async (path, b64, extra = {}) => {
+      const buf = Buffer.from(String(b64).replace(/^data:image\/\w+;base64,/, ''), 'base64');
+      await uploadToFirebaseWithRetry(bucket.file(path), buf, {
+        metadata: { contentType: 'image/jpeg', ...extra, metadata: { firebaseStorageDownloadTokens: token } },
+        validation: false
+      });
+      return `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/${encodeURIComponent(path)}?alt=media&token=${token}`;
+    };
+    const url = await up(`${base}.jpg`, base64);
+    let thumbUrl = '';
+    if (thumbBase64) {
+      try { thumbUrl = await up(`${base}_thumb.jpg`, thumbBase64, { cacheControl: 'public, max-age=31536000' }); } catch (e) { console.warn('roll-photo thumb failed:', e.message); }
+    }
+    const photo = {
+      url,
+      thumbUrl,
+      takenAt: new Date(),
+      worker: String(worker || '').slice(0, 60),
+      machine: String(machine || roll.machine || '').slice(0, 20),
+      tablet: String(tablet || 'tablet2').slice(0, 20),
+      note: String(note || '').trim().slice(0, 300),
+    };
+    const upd = { $push: { extraPhotos: photo }, $set: { updatedAt: new Date() } };
+    await prod.updateOne({ _id: roll._id }, upd);
+    await queue.updateOne({ _id: roll._id }, upd);
+    console.log(`📸 Extra roll photo for ${roll.hinban} #${roll.rollIndex} (${roll._id}) by ${photo.worker}${photo.note ? `: ${photo.note}` : ''}`);
+    try { broadcastProductionEvent({ type: 'queue_updated', date: roll.date }); } catch (e) { /* optional */ }
+    res.json({ success: true, photo });
+  } catch (err) {
+    console.error('❌ POST /api/firstkojo/roll-photo:', err);
+    res.status(500).json({ error: 'Failed to save the photo' });
+  }
+});
+
 app.post(['/api/firstkojo/upload-label-photo', '/api/firstkojo/upload-photo'], async (req, res) => {
   try {
     const { base64, date, machine, worker, lotNo, hinban, queueId, itemId } = req.body;

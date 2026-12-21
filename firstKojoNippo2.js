@@ -626,6 +626,207 @@ function openPhotoModal(photoUrl, captionText) {
     if (modal) modal.classList.add('open');
 }
 
+// =====================================================
+// Extra label photos (2026-12-21)
+// When something happens at packing (e.g. meters thrown away, written on the raw material
+// label), the worker takes another photo here. Tablet 1's photo stays (imageUrl); extra photos
+// go to roll.extraPhotos [{url, thumbUrl, takenAt, worker, tablet, note}] via
+// POST /api/firstkojo/roll-photo. Works for the active roll and for finished rolls (history).
+// =====================================================
+const rollPhotoState = { item: null, base64: '', busy: false, after: null };
+
+function findRollById(id) {
+    if (!id) return null;
+    const same = (d) => d && (String(d._id) === String(id) || String(d.queueId) === String(id) || String(d.itemId) === String(id));
+    if (same(state.activeItem)) return state.activeItem;
+    return (state.completedItems || []).find(same) || (state.productionQueue || []).find?.(same) || null;
+}
+
+function rollPhotoList(item) {
+    const list = [];
+    const first = item.imageUrl || item.photoUrl || '';
+    if (first) list.push({ url: first, thumbUrl: item.imageThumbUrl || first, label: '投入時 (タブレット1)', note: '', takenAt: item.startedAt || item.createdAt || '' });
+    (Array.isArray(item.extraPhotos) ? item.extraPhotos : []).forEach((p, i) => {
+        if (p && p.url) list.push({ url: p.url, thumbUrl: p.thumbUrl || p.url, label: `追加 ${i + 1} (タブレット2)`, note: p.note || '', takenAt: p.takenAt || '', worker: p.worker || '' });
+    });
+    return list;
+}
+
+function fmtPhotoTime(t) {
+    const d = t ? new Date(t) : null;
+    return d && !isNaN(d.getTime()) ? d.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }) : '';
+}
+
+// Small strip of all photos of a roll + the add button (used on the active card and in history)
+function rollPhotoStripHtml(item) {
+    const id = escapeHtml(String(item._id || item.queueId || item.itemId || ''));
+    const photos = rollPhotoList(item);
+    const thumbs = photos.map((p, i) => `
+        <button type="button" class="roll-photo-thumb ${i === 0 && p.label.startsWith('投入時') ? 'is-first' : 'is-extra'}" onclick="openRollPhotoGallery('${id}', ${i})" title="${escapeHtml(p.label)}">
+            <img src="${escapeHtml(p.thumbUrl)}" alt="">
+            <span>${i === 0 && p.label.startsWith('投入時') ? 'T1' : `+${i}`}</span>
+        </button>`).join('');
+    return `
+        <div class="roll-photo-strip">
+            ${thumbs}
+            <button type="button" class="roll-photo-add" onclick="startRollPhoto('${id}')" title="ラベルに書き込みがある時など、追加の写真を撮影します">
+                <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+                写真追加
+            </button>
+        </div>`;
+}
+
+function ensureRollPhotoUi() {
+    if (document.getElementById('rollPhotoInput')) return;
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = 'image/*'; input.setAttribute('capture', 'environment');
+    input.id = 'rollPhotoInput'; input.style.display = 'none';
+    input.addEventListener('change', onRollPhotoCaptured);
+    document.body.appendChild(input);
+
+    const modal = document.createElement('div');
+    modal.id = 'rollPhotoModal';
+    modal.className = 'roll-photo-modal';
+    modal.innerHTML = `
+        <div class="roll-photo-dialog">
+            <div class="roll-photo-head">
+                <strong>追加写真の保存</strong>
+                <span id="rollPhotoTarget"></span>
+            </div>
+            <img id="rollPhotoPreview" alt="">
+            <label class="roll-photo-label" for="rollPhotoNote">メモ (任意)</label>
+            <textarea id="rollPhotoNote" rows="2" maxlength="300" placeholder="例: 5m 廃棄、ラベルに記入"></textarea>
+            <div class="roll-photo-actions">
+                <button type="button" class="roll-photo-btn" onclick="retakeRollPhoto()">撮り直す</button>
+                <button type="button" class="roll-photo-btn" onclick="closeRollPhotoModal()">キャンセル</button>
+                <button type="button" class="roll-photo-btn is-primary" id="rollPhotoSaveBtn" onclick="saveRollPhoto()">保存</button>
+            </div>
+        </div>`;
+    document.body.appendChild(modal);
+
+    const gal = document.createElement('div');
+    gal.id = 'rollPhotoGallery';
+    gal.className = 'roll-photo-modal';
+    gal.innerHTML = `
+        <div class="roll-photo-dialog is-gallery">
+            <div class="roll-photo-head"><strong id="rollGalleryTitle">写真</strong>
+                <button type="button" class="roll-photo-btn" onclick="document.getElementById('rollPhotoGallery').classList.remove('open')">閉じる</button></div>
+            <div id="rollGalleryBody" class="roll-gallery-body"></div>
+        </div>`;
+    gal.addEventListener('click', (e) => { if (e.target === gal) gal.classList.remove('open'); });
+    document.body.appendChild(gal);
+}
+
+function startRollPhoto(rollId) {
+    const item = findRollById(rollId);
+    if (!item || !(item._id || item.queueId)) { showToast('対象のロールが見つかりません', 'warning'); return; }
+    ensureRollPhotoUi();
+    rollPhotoState.item = item;
+    document.getElementById('rollPhotoInput').click();
+}
+
+function retakeRollPhoto() {
+    document.getElementById('rollPhotoInput')?.click();
+}
+
+function downscalePhoto(base64, maxSize, quality) {
+    return new Promise(resolve => {
+        const img = new Image();
+        img.onload = () => {
+            try {
+                const scale = Math.min(1, maxSize / Math.max(img.width, img.height));
+                const c = document.createElement('canvas');
+                c.width = Math.max(1, Math.round(img.width * scale));
+                c.height = Math.max(1, Math.round(img.height * scale));
+                c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+                resolve(c.toDataURL('image/jpeg', quality));
+            } catch (e) { resolve(base64); }
+        };
+        img.onerror = () => resolve(base64);
+        img.src = base64;
+    });
+}
+
+function onRollPhotoCaptured(ev) {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (!file || !rollPhotoState.item) return;
+    const reader = new FileReader();
+    reader.onload = async (e) => {
+        rollPhotoState.base64 = await downscalePhoto(e.target.result, 1600, 0.85);
+        const item = rollPhotoState.item;
+        document.getElementById('rollPhotoPreview').src = rollPhotoState.base64;
+        document.getElementById('rollPhotoTarget').textContent =
+            `${getTablet1Hinban(item) || item.hinban || ''}  Roll ${item.currentRollIndex || item.rollIndex || 1} / ${item.totalRolls || 1}`;
+        document.getElementById('rollPhotoModal').classList.add('open');
+    };
+    reader.readAsDataURL(file);
+}
+
+function closeRollPhotoModal() {
+    document.getElementById('rollPhotoModal')?.classList.remove('open');
+    rollPhotoState.base64 = '';
+    const note = document.getElementById('rollPhotoNote');
+    if (note) note.value = '';
+}
+
+async function saveRollPhoto() {
+    const item = rollPhotoState.item;
+    if (!item || !rollPhotoState.base64 || rollPhotoState.busy) return;
+    rollPhotoState.busy = true;
+    const btn = document.getElementById('rollPhotoSaveBtn');
+    if (btn) { btn.disabled = true; btn.textContent = '保存中...'; }
+    try {
+        const res = await fetch(`${serverURL}/api/firstkojo/roll-photo`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                rollId: item._id || item.queueId,
+                base64: rollPhotoState.base64,
+                thumbBase64: await downscalePhoto(rollPhotoState.base64, 200, 0.7),
+                worker: state.workerName || '',
+                machine: state.machineName || '',
+                date: state.selectedDate,
+                note: document.getElementById('rollPhotoNote')?.value || '',
+                tablet: 'tablet2'
+            })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
+        item.extraPhotos = [...(Array.isArray(item.extraPhotos) ? item.extraPhotos : []), data.photo];
+        closeRollPhotoModal();
+        showToast('追加写真を保存しました', 'success', 3000);
+        renderHeroCard();
+        if (document.getElementById('historyDetailModal')?.classList.contains('open')) {
+            handleHistoryItemClick(String(item._id || item.queueId || item.itemId));
+        }
+    } catch (err) {
+        console.error('roll photo save failed', err);
+        showToast(`写真の保存に失敗しました: ${err.message}`, 'error', 6000);
+    } finally {
+        rollPhotoState.busy = false;
+        if (btn) { btn.disabled = false; btn.textContent = '保存'; }
+    }
+}
+
+function openRollPhotoGallery(rollId, startIndex = 0) {
+    const item = findRollById(rollId);
+    if (!item) return;
+    ensureRollPhotoUi();
+    const photos = rollPhotoList(item);
+    document.getElementById('rollGalleryTitle').textContent = `${getTablet1Hinban(item) || item.hinban || ''} の写真 (${photos.length})`;
+    const body = document.getElementById('rollGalleryBody');
+    body.innerHTML = photos.map((p, i) => `
+        <figure class="roll-gallery-item" id="rollGalleryItem${i}">
+            <img src="${escapeHtml(p.url)}" alt="">
+            <figcaption><strong>${escapeHtml(p.label)}</strong>
+                ${p.takenAt ? ` · ${escapeHtml(fmtPhotoTime(p.takenAt))}` : ''}${p.worker ? ` · ${escapeHtml(p.worker)}` : ''}
+                ${p.note ? `<div class="roll-gallery-note">${escapeHtml(p.note)}</div>` : ''}</figcaption>
+        </figure>`).join('') || '<p>写真はありません</p>';
+    document.getElementById('rollPhotoGallery').classList.add('open');
+    setTimeout(() => document.getElementById(`rollGalleryItem${startIndex}`)?.scrollIntoView({ block: 'start' }), 50);
+}
+
 function closePhotoModal() {
     const modal = document.getElementById('photoModal');
     if (modal) modal.classList.remove('open');
@@ -1089,6 +1290,7 @@ function renderHeroCard() {
 
                 <!-- Print Action & Edge Controls -->
                 <div class="hero-actions-box">
+                    ${rollPhotoStripHtml(item)}
                     <button type="button" class="btn-massive-print" id="btnPrintRollLabel" onclick="handlePrintRollLabel()">
                         <span class="print-icon">🖨️</span>
                         <div class="print-text-group">
@@ -1687,6 +1889,10 @@ function handleHistoryItemClick(itemId) {
                 ${item.uniqueID ? `<div style="grid-column: 1 / -1;"><span style="color: var(--text-soft); font-weight: 700;">固有ID (UID):</span> <code style="font-size: 0.9rem; font-weight: 800; color: #1E293B; background: #E2E8F0; padding: 2px 8px; border-radius: 4px; letter-spacing: 0.5px;">${escapeHtml(item.uniqueID)}</code></div>` : ''}
             </div>
 
+            <div style="display: flex; flex-direction: column; gap: 6px;">
+                <span style="font-size: 0.825rem; font-weight: 700; color: var(--text-soft);">写真 (${rollPhotoList(item).length}):</span>
+                ${rollPhotoStripHtml(item)}
+            </div>
             ${photoUrl ? `
                 <div style="display: flex; flex-direction: column; gap: 6px;">
                     <span style="font-size: 0.825rem; font-weight: 700; color: var(--text-soft);">${escapeHtml(photoCaption)}:</span>
