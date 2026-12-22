@@ -7747,6 +7747,132 @@ app.get('/api/factory/space-summary', async (req, res) => {
   }
 });
 
+// Factory List "Space view" 材料在庫: material rolls printed in the last N days (default 30)
+// by firstKojoLabelPrinter (materialRequestDB.PrintLog) that no DCP record has scanned yet.
+// GET /api/factory/material-stock[?days=30]
+// A roll is (材料背番号, lot). Lot numbers repeat across materials, so a roll only counts as
+// used when both match: the material comes from the scan (Lot_Details.materialSeiban), or,
+// for records that saved only the lot, from the product's masterDB 材料背番号.
+app.get('/api/factory/material-stock', async (req, res) => {
+  try {
+    const days = Math.min(Math.max(parseInt(req.query.days, 10) || 30, 1), 120);
+    const since = new Date(Date.now() - days * 86400000);
+    const sinceDay = new Date(since.getTime() + 9 * 3600000 - 86400000).toISOString().slice(0, 10); // JST, 1 day margin
+    const submitted = client.db("submittedDB");
+    const master = client.db("Sasaki_Coating_MasterDB");
+    const clean = (v) => String(v ?? "").trim();
+    const splitList = (v) => clean(v).split(/[,、]/).map((x) => x.trim()).filter(Boolean);
+
+    // 1) printed rolls; the label's QR carries 材料背番号, or 品番 when it is blank
+    const orders = await submitted.collection("materialRequestDB")
+      .find({ LastPrintTimestamp: { $gte: since } })
+      .project({ 材料背番号: 1, 品番: 1, 材料品番: 1, 作業日: 1, 納期: 1, 生産順番: 1, PrintLog: 1 })
+      .toArray();
+    const rolls = new Map(); // "seiban|lot" -> roll
+    orders.forEach((o) => {
+      const seiban = clean(o.材料背番号) || clean(o.品番);
+      if (!seiban) return;
+      (o.PrintLog || []).forEach((p) => {
+        const at = new Date(p.timestamp);
+        if (!(at >= since)) return;
+        (p.lotNumbers || []).forEach((lotRaw) => {
+          const lot = clean(lotRaw);
+          if (!lot) return;
+          const key = `${seiban}|${lot}`;
+          const prev = rolls.get(key);
+          if (prev && prev.printedAt <= at) return; // reprint: keep the first print
+          rolls.set(key, {
+            seiban,
+            lot,
+            printedAt: at,
+            hinban: clean(o.品番),
+            materialHinban: clean(o.材料品番),
+            workDay: clean(o.作業日),
+            factory: clean(p.factory),
+            printedBy: clean(p.printedBy),
+            orderId: String(o._id),
+          });
+        });
+      });
+    });
+
+    const printedSeibans = new Set([...rolls.values()].map((r) => r.seiban));
+
+    // 2) lots scanned in DCP (any process record that lists material lots)
+    const products = await master.collection("masterDB")
+      .find({ 材料背番号: { $exists: true, $ne: "" } })
+      .project({ 背番号: 1, 品番: 1, 材料背番号: 1 })
+      .toArray();
+    const matBySeban = new Map();
+    const matByHinban = new Map();
+    products.forEach((p) => {
+      const mats = splitList(p.材料背番号);
+      if (clean(p.背番号)) matBySeban.set(clean(p.背番号), mats);
+      if (clean(p.品番)) matByHinban.set(clean(p.品番), mats);
+    });
+    const used = new Map(); // "seiban|lot" -> first scan { process, sebanggo, date, factory }
+    const markUsed = (seiban, lot, info) => {
+      const key = `${seiban}|${lot}`;
+      if (rolls.has(key) && !used.has(key)) used.set(key, info);
+    };
+    for (const col of ["pressDB", "kensaDB", "SRSDB", "slitDB"]) {
+      const docs = await submitted.collection(col)
+        .find({ Date: { $gte: sinceDay }, $or: [{ 材料ロット: { $exists: true, $ne: "" } }, { "Lot_Details.0": { $exists: true } }] })
+        .project({ 材料ロット: 1, Lot_Details: 1, 背番号: 1, 品番: 1, Date: 1, 工場: 1 })
+        .toArray();
+      docs.forEach((d) => {
+        const info = { process: col, sebanggo: clean(d.背番号), date: clean(d.Date), factory: clean(d.工場) };
+        const productMats = matBySeban.get(clean(d.背番号)) || matByHinban.get(clean(d.品番)) || [];
+        const seibanOfLot = new Map(); // lot -> materials the scan saved
+        (Array.isArray(d.Lot_Details) ? d.Lot_Details : []).forEach((x) => {
+          const lot = clean(x?.lotNumber);
+          if (!lot) return;
+          const mats = splitList(x.materialSeiban || x.材料背番号);
+          const qrMat = clean(String(x.scannedQR || "").split(",")[0]);
+          if (qrMat) mats.push(qrMat);
+          if (mats.length) seibanOfLot.set(lot, [...(seibanOfLot.get(lot) || []), ...mats]);
+          else if (!seibanOfLot.has(lot)) seibanOfLot.set(lot, []);
+        });
+        splitList(d.材料ロット).forEach((lot) => { if (!seibanOfLot.has(lot)) seibanOfLot.set(lot, []); });
+        seibanOfLot.forEach((mats, lot) => {
+          // trust the material the scan saved; old fallbacks saved the product's own 背番号,
+          // so a saved value no printed roll uses falls back to the product's material
+          const known = mats.filter((m) => printedSeibans.has(m));
+          (known.length ? known : productMats).forEach((m) => markUsed(m, lot, info));
+        });
+      });
+    }
+
+    // 3) what is left = brand-new rolls, grouped by material
+    const groups = new Map();
+    rolls.forEach((r, key) => {
+      if (used.has(key)) return;
+      if (!groups.has(r.seiban)) groups.set(r.seiban, { seiban: r.seiban, materialHinban: r.materialHinban, rolls: [] });
+      const g = groups.get(r.seiban);
+      if (!g.materialHinban && r.materialHinban) g.materialHinban = r.materialHinban;
+      g.rolls.push(r);
+    });
+    const lotSort = (a, b) => a.printedAt - b.printedAt || a.lot.localeCompare(b.lot, "ja", { numeric: true });
+    const materials = [...groups.values()].map((g) => {
+      g.rolls.sort(lotSort);
+      return { ...g, count: g.rolls.length, oldest: g.rolls[0]?.printedAt || null, newest: g.rolls[g.rolls.length - 1]?.printedAt || null };
+    }).sort((a, b) => b.count - a.count || a.seiban.localeCompare(b.seiban, "ja"));
+
+    res.json({
+      days,
+      since: since.toISOString(),
+      generatedAt: new Date().toISOString(),
+      printedRolls: rolls.size,
+      usedRolls: used.size,
+      stockRolls: materials.reduce((s, m) => s + m.count, 0),
+      materials,
+    });
+  } catch (error) {
+    console.error("❌ Error building material stock:", error);
+    res.status(500).json({ error: "Failed to build material stock" });
+  }
+});
+
 app.get('/api/factory/sensors/:factoryName/:date', async (req, res) => {
   try {
     const { factoryName, date } = req.params;
