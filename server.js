@@ -7800,11 +7800,27 @@ app.get('/api/factory/material-stock', async (req, res) => {
 
     // 2) lots scanned in DCP (any process record that lists material lots)
     const products = await master.collection("masterDB")
-      .find({ 材料背番号: { $exists: true, $ne: "" } })
-      .project({ 背番号: 1, 品番: 1, 材料背番号: 1 })
+      .find({ $or: [{ 材料背番号: { $exists: true, $ne: "" } }, { 材料品番: { $exists: true, $ne: "" } }] })
+      .project({ 背番号: 1, 品番: 1, 材料背番号: 1, 材料品番: 1, 工場: 1 })
       .toArray();
     const matBySeban = new Map();
     const matByHinban = new Map();
+    // which factory a material belongs to: the 工場 of the products that use it
+    // (by 材料背番号, else the print order's 品番 = the product's 材料品番); NFKC so ﾓ10 = モ10
+    const nk = (v) => clean(v).normalize("NFKC");
+    const factoriesBySeiban = new Map(); // material -> { 工場: product count }
+    const factoriesByMatHinban = new Map();
+    const countFactory = (map, key, factory) => {
+      if (!key || !factory) return;
+      const m = map.get(key) || {};
+      m[factory] = (m[factory] || 0) + 1;
+      map.set(key, m);
+    };
+    products.forEach((p) => {
+      const factory = clean(p.工場);
+      splitList(nk(p.材料背番号)).forEach((m) => countFactory(factoriesBySeiban, m, factory));
+      countFactory(factoriesByMatHinban, nk(p.材料品番), factory);
+    });
     products.forEach((p) => {
       const mats = splitList(p.材料背番号);
       if (clean(p.背番号)) matBySeban.set(clean(p.背番号), mats);
@@ -7855,7 +7871,16 @@ app.get('/api/factory/material-stock', async (req, res) => {
     const lotSort = (a, b) => a.printedAt - b.printedAt || a.lot.localeCompare(b.lot, "ja", { numeric: true });
     const materials = [...groups.values()].map((g) => {
       g.rolls.sort(lotSort);
-      return { ...g, count: g.rolls.length, oldest: g.rolls[0]?.printedAt || null, newest: g.rolls[g.rolls.length - 1]?.printedAt || null };
+      let counts = factoriesBySeiban.get(nk(g.seiban));
+      if (!counts) {
+        for (const r of g.rolls) {
+          counts = factoriesByMatHinban.get(nk(r.hinban));
+          if (counts) break;
+        }
+      }
+      // shared material: the factory with the most products using it
+      const ranked = Object.entries(counts || {}).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "ja"));
+      return { ...g, factory: ranked[0]?.[0] || null, factoryCounts: counts || {}, count: g.rolls.length, oldest: g.rolls[0]?.printedAt || null, newest: g.rolls[g.rolls.length - 1]?.printedAt || null };
     }).sort((a, b) => b.count - a.count || a.seiban.localeCompare(b.seiban, "ja"));
 
     res.json({
