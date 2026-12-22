@@ -7859,6 +7859,20 @@ app.get('/api/factory/material-stock', async (req, res) => {
       });
     }
 
+    // roll length: materialMasterDB2.梱包数 of the order 品番 (what the printer puts in the label QR).
+    // It is in centimetres (E1CM 4000 = 40 m; real E1CM rolls run out at ~38-41 m in DCP).
+    // Values under 100 are not lengths (e.g. sheet counts) -> unknown.
+    const orderHinbans = [...new Set([...rolls.values()].map((r) => r.hinban).filter(Boolean))];
+    const lengthDocs = orderHinbans.length
+      ? await master.collection("materialMasterDB2").find({ 品番: { $in: orderHinbans } }).project({ 品番: 1, 梱包数: 1 }).toArray()
+      : [];
+    const metersByHinban = new Map();
+    lengthDocs.forEach((d) => {
+      const cm = Number(d.梱包数);
+      if (Number.isFinite(cm) && cm >= 100 && !metersByHinban.has(clean(d.品番))) metersByHinban.set(clean(d.品番), cm / 100);
+    });
+    rolls.forEach((r) => { r.meters = metersByHinban.get(r.hinban) ?? null; });
+
     // 3) what is left = brand-new rolls, grouped by material
     const groups = new Map();
     rolls.forEach((r, key) => {
@@ -7880,7 +7894,9 @@ app.get('/api/factory/material-stock', async (req, res) => {
       }
       // shared material: the factory with the most products using it
       const ranked = Object.entries(counts || {}).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "ja"));
-      return { ...g, factory: ranked[0]?.[0] || null, factoryCounts: counts || {}, count: g.rolls.length, oldest: g.rolls[0]?.printedAt || null, newest: g.rolls[g.rolls.length - 1]?.printedAt || null };
+      const known = g.rolls.filter((r) => r.meters != null);
+      const meters = known.length ? Math.round(known.reduce((s, r) => s + r.meters, 0) * 10) / 10 : null;
+      return { ...g, factory: ranked[0]?.[0] || null, factoryCounts: counts || {}, meters, metersUnknown: g.rolls.length - known.length, count: g.rolls.length, oldest: g.rolls[0]?.printedAt || null, newest: g.rolls[g.rolls.length - 1]?.printedAt || null };
     }).sort((a, b) => b.count - a.count || a.seiban.localeCompare(b.seiban, "ja"));
 
     res.json({
