@@ -2786,13 +2786,24 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       // a hold box takes no NG and no spare: those go with the next normal box
       var sinceNg = hold ? [] : defectsSinceLastBox(), ngBox = sinceNg.reduce(function (n, x) { return n + x.count; }, 0);
       var L = S.lastLive || {}, boxLots = [];
+      // material lots on the cutter(s) now. MULTI (3+ machines): S.lastLive stays empty, every lane keeps its own
+      // lastLive -> take the lots of all lanes (before this, MULTI boxes were saved with lots: []).
+      var liveLots = MULTI
+        ? laneList().reduce(function (a, x) { return a.concat((x.l.lastLive && x.l.lastLive.lots) || []); }, [])
+        : (L.lots || []);
+      liveLots = liveLots.filter(function (l, i, a) {
+        return l && l.lotNumber && a.findIndex(function (m) { return m && m.lotNumber === l.lotNumber && (m.machine || null) === (l.machine || null); }) === i;
+      });
+      var liveWorker = MULTI
+        ? laneList().map(function (x) { return x.l.lastLive && x.l.lastLive.worker; }).filter(function (w, i, a) { return w && a.indexOf(w) === i; }).join(', ')
+        : (L.worker || '');
       // every spare waiting goes into this box (then the spare card shows it as used)
       var useSpare = hold ? [] : (S.spare || []).slice(), usePcs = useSpare.reduce(function (n, x) { return n + num(x.qty); }, 0);
       var body = {
         boxUid: uid('kbox'), runId: (MULTI ? ((laneList()[0] || {}).l || {}).runId : S.runId) || null, 背番号: S.背番号, 品番: S.品番, モデル: S.モデル,
-        machines: UNIT_MACHINES, factory: FACTORY, worker: L.worker || '', printedAt: new Date().toISOString(),
+        machines: UNIT_MACHINES, factory: FACTORY, worker: liveWorker, printedAt: new Date().toISOString(),
         qtyLabel: qty, qtyFull: S.収容数 || null, partial: partial, sparePieces: usePcs, productionLot: S.date || jstDate(),
-        lots: (PRESS ? pressBoxLots().map(function (n) { return { lotNumber: n }; }) : ((L.lots) || [])).map(function (l) { return { source: 'material', lotNumber: l.lotNumber, machine: l.machine || null }; })
+        lots: (PRESS ? pressBoxLots().map(function (n) { return { lotNumber: n }; }) : liveLots).map(function (l) { return { source: 'material', lotNumber: l.lotNumber, machine: l.machine || null }; })
           .concat(useSpare.map(function (x) { return { source: 'spare', lotNumber: x.lotNumber || null, sourceBoxId: x.sourceBoxId || null, qty: x.qty, prodDate: x.prodDate || null }; })),
         stage: { stageUid: uid('kst'), process: 'kensa', kind: SAI ? 'sai' : SOLO ? 'solo' : 'inline', workers: S.workers, sessionId: S.sessionId, machine: UNIT,
           qtyIn: qty + ngBox - usePcs, ngTotal: ngBox, defects: sinceNg, qtyOut: qty,
