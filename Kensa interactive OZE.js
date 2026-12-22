@@ -1013,6 +1013,77 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
     if (MULTI) { lots = []; laneList().forEach(function (x) { if ((!onlyLane || onlyLane === x.u) && x.l.lastLive) lots = lots.concat(x.l.lastLive.lots || []); }); }
     return lots.map(function (l) { return l.lotNumber; }).filter(function (v, i, a) { return v && a.indexOf(v) === i; });
   }
+
+  /* ---- pieces per material lot in each box (inline, cutter link) ----------------------------------------------
+     Same idea as DCP interactive SCNA (sliceBox): each machine's cutter pieces are a line in lot order; every box
+     takes the next pieces of that line (oldest first), the rest waits for the next box.
+       made per machine  = (cycles total now - first total seen in this run) x pieces per cycle   (live.cycles)
+       lot sizes         = closed lots' pieces (live.lots); the newest lot of a machine is open: it takes the rest
+       box takes qtyIn (good + its NG - spare) split over the machines by what each made since the last box
+     An estimate (pieces from several machines mix on the table): saved with approx: true.
+     State: S.lotBase / S.lotPos, keyed '<runId>|<machine>' (kept in localStorage with S). */
+  function noteCycles(L) {
+    if (!L || !L.runId || !Array.isArray(L.cycles)) return;
+    S.lotBase = S.lotBase || {};
+    L.cycles.forEach(function (c) {
+      if (!c || !c.machine || c.total == null || !isFinite(Number(c.total))) return;
+      var k = L.runId + '|' + c.machine;
+      if (S.lotBase[k] == null || Number(c.total) < S.lotBase[k]) S.lotBase[k] = Number(c.total);   // smaller = counter reset / earlier reading
+    });
+  }
+  // [{ L (live block), runId }] of the cutter run(s) behind this kensa
+  function liveBlocks() {
+    if (MULTI) return laneList().map(function (x) { return x.l.lastLive; }).filter(function (L) { return L && L.runId; });
+    return S.lastLive && S.lastLive.runId ? [S.lastLive] : [];
+  }
+  // split n over keys by weight (largest remainder, whole pieces)
+  function splitWhole(n, items) {
+    var tw = items.reduce(function (a, x) { return a + x.w; }, 0);
+    if (!(tw > 0)) items.forEach(function (x) { x.w = 1; }), tw = items.length;
+    var out = items.map(function (x) { var e = n * x.w / tw; return { x: x, n: Math.floor(e), r: e - Math.floor(e) }; });
+    var left = n - out.reduce(function (a, o) { return a + o.n; }, 0);
+    out.slice().sort(function (a, b) { return b.r - a.r; }).forEach(function (o) { if (left > 0) { o.n++; left--; } });
+    return out.map(function (o) { return { x: o.x, n: o.n }; });
+  }
+  // plan for a box of qtyIn cutter pieces, goodCut of them good. Returns null when there is no lot to give.
+  // { lots: [{ lotNumber, machine, pieces }], moves: { key: newPos } } (moves are applied after the box is saved)
+  function lotPiecesForBox(qtyIn, goodCut) {
+    var blocks = liveBlocks(), mach = [];
+    blocks.forEach(function (L) {
+      var byM = {};
+      (L.lots || []).forEach(function (l) {
+        if (!l || !l.lotNumber) return;
+        var m = l.machine || (UNIT_MACHINES.length === 1 ? UNIT_MACHINES[0] : '');
+        (byM[m] = byM[m] || []).push(l);
+      });
+      Object.keys(byM).forEach(function (m) {
+        var k = L.runId + '|' + m, c = (L.cycles || []).filter(function (x) { return x && x.machine === m; })[0];
+        var base = S.lotBase && S.lotBase[k], made = null;
+        if (c && c.total != null && base != null && num(c.pc) > 0) made = Math.max(0, (Number(c.total) - base) * num(c.pc));
+        mach.push({ k: k, m: m, lots: byM[m], made: made, pos: num(S.lotPos && S.lotPos[k]) });
+      });
+    });
+    if (!mach.length || !(qtyIn > 0)) return null;
+    // weight: pieces each machine made since its last box (all unknown -> equal)
+    var known = mach.every(function (x) { return x.made != null; });
+    mach.forEach(function (x) { x.w = known ? Math.max(0, x.made - x.pos) : 1; });
+    var share = splitWhole(qtyIn, mach);
+    var take = {}, moves = {};
+    share.forEach(function (o) {
+      var x = o.x, from = x.pos, n = o.n, at = 0;
+      moves[x.k] = from + n;
+      x.lots.forEach(function (l, i) {
+        var size = i === x.lots.length - 1 ? Infinity : num(l.pieces);    // newest lot is open: no end
+        var a = Math.max(from, at), b = Math.min(from + n, at + size);
+        if (b > a) { var key = x.m + '|' + l.lotNumber; take[key] = (take[key] || 0) + (b - a); }
+        at += size;
+      });
+    });
+    var parts = Object.keys(take).map(function (key) { var i = key.indexOf('|'); return { machine: key.slice(0, i), lotNumber: key.slice(i + 1), w: take[key] }; });
+    if (!parts.length) return null;
+    var good = splitWhole(Math.max(0, goodCut), parts);
+    return { lots: good.map(function (g) { return { lotNumber: g.x.lotNumber, machine: g.x.machine || null, pieces: g.n }; }), moves: moves };
+  }
   function snapshot() {
     return {
       runId: S.runId, 背番号: S.背番号, 品番: S.品番, モデル: S.モデル, workers: S.workers, timeStart: S.timeStart, date: S.date,
@@ -1141,7 +1212,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       var ours = S.runId ? L.runId === S.runId : (!S.背番号 || S.背番号 === L.背番号);
       if (ours) {
         var had = manualActive();
-        S.lastLive = L; mcSync(); setProduct(L.背番号, L.品番); syncDcpSpare(L);
+        S.lastLive = L; noteCycles(L); mcSync(); setProduct(L.背番号, L.品番); syncDcpSpare(L);
         if (L.at && v.serverNow) {
           var at = Date.now() - Math.max(0, v.serverNow - L.at);
           if (at > num(S.dcpAt)) S.dcpAt = at;
@@ -1243,7 +1314,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
           scheduleHeartbeat();               // the covered DCP learns our run on it (spare marks) without waiting 20 s
         }
         if (l.runId === L.runId) {
-          l.lastLive = L; mclSync(u); setProduct(L.背番号, L.品番);
+          l.lastLive = L; noteCycles(L); mclSync(u); setProduct(L.背番号, L.品番);
           if (L.at && v.serverNow) { var at = Date.now() - Math.max(0, v.serverNow - L.at); if (at > num(l.dcpAt)) l.dcpAt = at; }
         } else view.next[u] = L.背番号 || '?';
       }
@@ -2794,6 +2865,8 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       liveLots = liveLots.filter(function (l, i, a) {
         return l && l.lotNumber && a.findIndex(function (m) { return m && m.lotNumber === l.lotNumber && (m.machine || null) === (l.machine || null); }) === i;
       });
+      // pieces per lot in this box (estimate, see lotPiecesForBox); without it the box keeps the plain lot list
+      var lotPlan = (!PRESS && !SOLO && !SAI) ? lotPiecesForBox(qty + ngBox - usePcs, qty - usePcs) : null;
       var liveWorker = MULTI
         ? laneList().map(function (x) { return x.l.lastLive && x.l.lastLive.worker; }).filter(function (w, i, a) { return w && a.indexOf(w) === i; }).join(', ')
         : (L.worker || '');
@@ -2803,7 +2876,8 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
         boxUid: uid('kbox'), runId: (MULTI ? ((laneList()[0] || {}).l || {}).runId : S.runId) || null, 背番号: S.背番号, 品番: S.品番, モデル: S.モデル,
         machines: UNIT_MACHINES, factory: FACTORY, worker: liveWorker, printedAt: new Date().toISOString(),
         qtyLabel: qty, qtyFull: S.収容数 || null, partial: partial, sparePieces: usePcs, productionLot: S.date || jstDate(),
-        lots: (PRESS ? pressBoxLots().map(function (n) { return { lotNumber: n }; }) : liveLots).map(function (l) { return { source: 'material', lotNumber: l.lotNumber, machine: l.machine || null }; })
+        lots: (lotPlan ? lotPlan.lots.filter(function (l) { return l.pieces > 0; }).map(function (l) { return { source: 'material', lotNumber: l.lotNumber, machine: l.machine, pieces: l.pieces, approx: true }; })
+          : (PRESS ? pressBoxLots().map(function (n) { return { lotNumber: n }; }) : liveLots).map(function (l) { return { source: 'material', lotNumber: l.lotNumber, machine: l.machine || null }; }))
           .concat(useSpare.map(function (x) { return { source: 'spare', lotNumber: x.lotNumber || null, sourceBoxId: x.sourceBoxId || null, qty: x.qty, prodDate: x.prodDate || null }; })),
         stage: { stageUid: uid('kst'), process: 'kensa', kind: SAI ? 'sai' : SOLO ? 'solo' : 'inline', workers: S.workers, sessionId: S.sessionId, machine: UNIT,
           qtyIn: qty + ngBox - usePcs, ngTotal: ngBox, defects: sinceNg, qtyOut: qty,
@@ -2838,6 +2912,7 @@ voidedBox: 'Este ID de caixa foi anulado. Jogue a etiqueta fora: {0}', voidLabel
       if (nbLots) nb.lots = nbLots;
       if (hold) { nb.hold = true; nb.holdReason = d.reason; nb.holdNote = d.note || ''; }
       S.boxes.push(nb);
+      if (lotPlan) { S.lotPos = S.lotPos || {}; Object.keys(lotPlan.moves).forEach(function (k) { S.lotPos[k] = lotPlan.moves[k]; }); }
       S.spareUsed = num(S.spareUsed) + usePcs; S.spare = (S.spare || []).filter(function (x) { return useSpare.indexOf(x) < 0; });
       if (!hold) { S.ngAtLastBox = {}; defectsPayload().forEach(function (x) { S.ngAtLastBox[x.id] = x.count; }); }
       save(); render(); scheduleHeartbeat();
